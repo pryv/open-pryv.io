@@ -2,10 +2,46 @@
 
 ## Unreleased
 
-### Cluster CA: node keys, certificate requests and the join route (groundwork for joining by certificate request)
+### Cluster CA: node keys, certificate requests, the join route and bundle version 8 (joining by certificate request)
 
-No change for today's join bundles or the join flow; these are the parts the request-based join, the renewal of
-node certificates and the removal of a core will use.
+- `Bundle.ts`: `BUNDLE_VERSION` 8; `assembleRequest` (version 8: `cluster.{domain, joinUrl, joinToken, ca.certPem}`,
+  `node.{id, ip, hosting, url}`, `rqlite`), `isRequestBundle`; `validate` checks a version 8 bundle as a request
+  ticket (join URL http(s) without credentials, a join token, a core id) and refuses one carrying `platformSecrets`,
+  `node.certPem` / `keyPem` or `cluster.ackUrl`; versions 1 to 7 are validated as before (`assemble` kept for them).
+  `SECRETS_VERSION` 7 bounds `validatePlatformSecrets` (bundle versions above 7 hold no secrets).
+- `cliOps.newCore`: no node certificate signed at issuance; `TokenStore.mintJoin({ coreId, san: { ip, hostname } })`;
+  `Bundle.assembleRequest` with the join URL (`JOIN_PATH`); this core's secrets checked with
+  `validatePlatformSecrets` first; returns `joinUrl` and `caHandedTo`; a rollback revokes the join token
+  (`TokenStore.revokeJoin`). `nodeCertDays` is no longer an option of `newCore` (the join route reads it).
+  `handCaToServerUser` (run as root: CA directory and its regular files chowned to the owner of the token store's
+  directory; links left; nothing when not root or that owner is root), called by `newCore` and `initCaHolder` (new
+  `tokensPath` option).
+- `cliOps.revokeToken`: `TokenStore.usageByCoreId` before revoking; returns `cases` (`back-out`, `earlier-bundle`,
+  `used`, `none`) and the matching `warning` text (`REVOKE_BACKOUT`, `REVOKE_WARNING` reworded for bundles of the
+  earlier form, `REVOKE_USED`, `REVOKE_NONE`).
+- `applyBundle.stageBundle` returns `kind: 'credential'` (versions 1 to 7, unchanged) or `kind: 'request'`: the node
+  key generated in the staging directory (`NodeKey.createKeyAndRequest`), `csrPem`, `joinUrl`, and `applyGrant`
+  (`checkGrant`: certificate parses, issued and verified by the bundle's CA, subject `CN=<core id>`, matches the
+  staged key, valid now with 5 minutes of tolerance on its start, the answer's CA certificate the bundle's,
+  `secretsVersion` 1 to 7, secrets through `validatePlatformSecrets`; then CA certificate, node certificate,
+  `renewals.json` and `bootstrap-config.yml` staged). `commit` refuses a request staging without a grant, moves
+  `renewals.json` for a request join and removes a stale one for a join of the earlier form. The override-config.yml
+  check of a request bundle counts every key a grant may set. `applyBundle` (stage and commit at once) refuses a
+  version 8 bundle.
+- `renewals.json` (`RENEWALS_FILE_NAME`, `readRenewals`, `renewalsText`): `{ version: 1, keyGeneratedHere, chain }`,
+  fingerprints oldest first. `appliedBundle` accepts a node certificate other than the recorded one when the chain
+  leads from the recorded fingerprint to the one in place.
+- `consumer.consume`: for a request bundle, `checkClockAndJoin` (clock check on the join URL's origin,
+  `JoinGrant.createJoinRequest` once, the same request resent after a network error up to 3 times with
+  `joinRetryDelayMs` between, `openGrant`), then `applyGrant`, then commit; messages by case (503 and 404: token not
+  used; an answer refused or lost: token used, `new-core --replace`). `appliedIdentityCheck` handles a version 8
+  bundle (no certificate: the same core id and another file is a new join) and accepts a bundle of the earlier form
+  whose certificate is the recorded one (renewed since). `ConsumeResult.joinedCertFingerprint`; `ackResponse` null
+  for a version 8 join. Warnings about the bundle on disk worded by kind.
+- `TokenStore`: `usageByCoreId` (unused, expired and used, join and ack entries), `revokeJoin`.
+- Tests: `bootstrap-e2e.test.js` rewritten for the version 8 join (real join route, token store, CA and ledger over
+  HTTP); the earlier-form flow moved to `bootstrap-e2e-v7.test.js` with an issuer of version 7 bundles.
+- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools).
 
 - `business/src/bootstrap/JoinGrant.ts` (new, pure): join token `<tokenId>.<secret>` (16 + 32 random bytes),
   its MAC key and seal key (HKDF-SHA256 of the secret, salt the token id); the request MAC (HMAC-SHA256 over the

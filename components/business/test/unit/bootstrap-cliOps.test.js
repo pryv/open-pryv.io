@@ -146,19 +146,25 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(result.outPath, out);
       assert.match(result.passphrase, /^[A-Za-z0-9_-]{4}(-[A-Za-z0-9_-]{1,4})+$/);
       assert.ok(result.expiresAt > Date.now());
-      assert.equal(result.ackUrl, 'https://core-a.mc.example.com/system/admin/cores/ack');
+      assert.equal(result.joinUrl, 'https://core-a.mc.example.com/system/admin/cores/join');
+      assert.equal(result.caHandedTo, null, 'not run as root: the CA directory is left as it is');
 
-      // Bundle on disk decrypts + validates round-trip
+      // Bundle on disk decrypts + validates round-trip: a version 8 request ticket
       assert.ok(fs.existsSync(out));
       const armored = fs.readFileSync(out, 'utf8');
       const decoded = BundleEncryption.decrypt(armored, result.passphrase);
       Bundle.validate(decoded);
+      assert.equal(decoded.version, 8);
       assert.equal(decoded.node.id, 'core-b');
       assert.equal(decoded.node.ip, '203.0.113.7');
       assert.equal(decoded.node.hosting, 'us-east-1');
       assert.equal(decoded.cluster.domain, 'mc.example.com');
-      assert.equal(decoded.cluster.ackUrl, 'https://core-a.mc.example.com/system/admin/cores/ack');
-      assert.equal(decoded.platformSecrets.auth.adminAccessKey, 'admin-key-0123456789abcdef0123');
+      assert.equal(decoded.cluster.joinUrl, 'https://core-a.mc.example.com/system/admin/cores/join');
+      assert.equal(decoded.cluster.ca.certPem, fs.readFileSync(path.join(tmp, 'ca', 'ca.crt'), 'utf8'));
+      assert.equal(decoded.platformSecrets, undefined, 'no platform secret');
+      assert.equal(decoded.node.certPem, undefined, 'no node certificate');
+      assert.equal(decoded.node.keyPem, undefined, 'no node key');
+      assert.ok(!armored.includes('admin-key') && !JSON.stringify(decoded).includes('admin-key'));
 
       // PlatformDB pre-registration
       const info = db._coreInfos.get('core-b');
@@ -178,45 +184,46 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(active[0].coreId, 'core-b');
     });
 
-    it('[BV46] puts the issuing core\'s core-to-core key and rqlite credentials in the bundle; none when it has none', async () => {
-      const peer = { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed' };
-      const rqliteAuth = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false };
-      const ledgerHmacKey = Buffer.alloc(32, 9).toString('base64');
+    it('[BV46] the bundle carries none of the issuing core\'s platform secrets, whatever it holds (they go into the join grant)', async () => {
+      const values = {
+        peer: { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed' },
+        rqliteAuth: { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false },
+        ledgerHmacKey: Buffer.alloc(32, 9).toString('base64'),
+        keyRoot: 'the-key-root-of-core-a-0123456789abcdef',
+        keyRootPrevious: 'the-previous-root-of-core-a-0123456789',
+        totpSecretsKey: Buffer.alloc(32, 7).toString('base64'),
+        transferIdentitySecretsKey: Buffer.alloc(32, 8).toString('base64'),
+        letsEncryptAtRestKey: Buffer.alloc(32, 5).toString('base64'),
+        piiHmacKey: Buffer.alloc(32, 6).toString('base64')
+      };
       const opts = optsIn(tmp, makeFakeDB(), {});
-      const keyRoot = 'the-key-root-of-core-a-0123456789abcdef';
-      opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth, ledgerHmacKey, keyRoot });
+      opts.secrets = Object.assign({}, opts.secrets, values);
       const result = await cliOps.newCore(opts);
-      const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
-      assert.equal(decoded.version, Bundle.BASE_VERSION, 'no field of version 7: stamped 6');
-      assert.deepEqual(decoded.platformSecrets.cluster, peer);
-      assert.deepEqual(decoded.platformSecrets.rqlite, { auth: rqliteAuth });
-      assert.deepEqual(decoded.platformSecrets.accountErasure, { ledger: { hmacKey: ledgerHmacKey } }, 'the erasure ledger key too');
-      assert.equal(decoded.platformSecrets.auth.keyRoot, keyRoot, 'the key root too');
-
-      const dir2 = path.join(tmp, 'second');
-      const opts2 = optsIn(dir2, makeFakeDB(), { caDir: opts.caDir });
-      opts2.secrets = Object.assign({}, opts2.secrets, { peer: null, rqliteAuth: null });
-      const result2 = await cliOps.newCore(opts2);
-      const decoded2 = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts2.outPath, 'utf8'), result2.passphrase));
-      assert.equal(decoded2.platformSecrets.cluster, undefined);
-      assert.equal(decoded2.platformSecrets.rqlite, undefined);
-      assert.equal(decoded2.platformSecrets.accountErasure, undefined);
-      assert.equal(decoded2.platformSecrets.auth.keyRoot, undefined);
+      const armored = fs.readFileSync(opts.outPath, 'utf8');
+      const decoded = Bundle.validate(BundleEncryption.decrypt(armored, result.passphrase));
+      assert.equal(decoded.version, 8);
+      const text = JSON.stringify(decoded);
+      const secretStrings = [opts.secrets.adminAccessKey, opts.secrets.filesReadTokenSecret, values.peer.peerKey, values.rqliteAuth.password,
+        values.ledgerHmacKey, values.keyRoot, values.keyRootPrevious, values.totpSecretsKey, values.transferIdentitySecretsKey,
+        values.letsEncryptAtRestKey, values.piiHmacKey];
+      for (const s of secretStrings) assert.ok(!text.includes(s), 'not in the bundle: ' + s.slice(0, 8));
+      assert.ok(!text.includes('PRIVATE KEY'), 'no private key');
     });
 
-    it('[KRCN] puts the issuing core\'s previous key root and pinned TOTP and identity keys in a version 7 bundle', async () => {
-      const keyRoot = 'the-key-root-of-core-a-0123456789abcdef';
-      const keyRootPrevious = 'the-previous-root-of-core-a-0123456789';
-      const totpSecretsKey = Buffer.alloc(32, 7).toString('base64');
-      const transferIdentitySecretsKey = Buffer.alloc(32, 8).toString('base64');
-      const opts = optsIn(tmp, makeFakeDB(), {});
-      opts.secrets = Object.assign({}, opts.secrets, { keyRoot, keyRootPrevious, totpSecretsKey, transferIdentitySecretsKey });
-      const result = await cliOps.newCore(opts);
-      const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
-      assert.equal(decoded.version, 7);
-      assert.equal(decoded.platformSecrets.auth.keyRootPrevious, keyRootPrevious);
-      assert.deepEqual(decoded.platformSecrets.mfa, { totpSecretsKey });
-      assert.deepEqual(decoded.platformSecrets.account, { transferIdentitySecretsKey });
+    it('[KRCN] this core\'s platform secrets a joining core would refuse are refused before anything is written', async () => {
+      const db = makeFakeDB();
+      for (const bad of [
+        { totpSecretsKey: 'not-a-32-byte-key' },
+        { keyRoot: 'the-same-root-0123456789abcdef01', keyRootPrevious: 'the-same-root-0123456789abcdef01' },
+        { peer: { peerKey: 'k', peerAuth: 'other' } }
+      ]) {
+        const opts = optsIn(tmp, db, {});
+        opts.secrets = Object.assign({}, opts.secrets, bad);
+        await assert.rejects(cliOps.newCore(opts), /new-core: this core's platform secrets are not usable by a joining core: platformSecrets\./, JSON.stringify(bad));
+      }
+      assert.equal(db._coreInfos.size, 0);
+      assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 0);
+      assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
     });
 
     it('[BNCA1] a core that does not hold the cluster CA is refused before anything is written; no CA is created', async () => {
@@ -385,14 +392,49 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.deepEqual(db._dns.get('lsc'), { a: ['198.51.100.1', '203.0.113.8', '203.0.113.9'] });
     });
 
-    it('[BFPR3] records the node certificate fingerprint with the token', async () => {
-      const { sha256Fingerprint } = require('../../src/bootstrap/applyBundle.ts');
+    it('[BFPR3] the token is a join entry: the certificate names fixed at issuance, the derived keys, never the token\'s secret', async () => {
+      const JoinGrant = require('../../src/bootstrap/JoinGrant.ts');
       const db = makeFakeDB();
       const result = await cliOps.newCore(optsIn(tmp, db));
       const decoded = BundleEncryption.decrypt(fs.readFileSync(result.outPath, 'utf8'), result.passphrase);
-      const onDisk = JSON.parse(fs.readFileSync(path.join(tmp, 'tokens.json'), 'utf8'));
-      const [entry] = Object.values(onDisk.tokens);
-      assert.equal(entry.certFingerprint, sha256Fingerprint(decoded.node.certPem));
+      const { tokenId, secret } = JoinGrant.parseJoinToken(decoded.cluster.joinToken);
+      const text = fs.readFileSync(path.join(tmp, 'tokens.json'), 'utf8');
+      const onDisk = JSON.parse(text);
+      assert.deepEqual(Object.keys(onDisk.tokens), ['id:' + tokenId]);
+      const entry = onDisk.tokens['id:' + tokenId];
+      assert.equal(entry.kind, 'join');
+      assert.equal(entry.coreId, 'core-b');
+      assert.deepEqual(entry.san, { ip: '203.0.113.7', hostname: 'core-b.mc.example.com' });
+      assert.equal(entry.macKey, JoinGrant.deriveTokenKeys(tokenId, secret).macKey.toString('base64'));
+      assert.ok(!text.includes(secret), 'the secret is not stored');
+      assert.ok(Math.abs(entry.expiresAt - result.expiresAt) === 0);
+    });
+
+    it('[BCAH1] run as root, the CA directory and its files are handed to the owner of the token store\'s directory; nothing otherwise', async () => {
+      const caDir = path.join(tmp, 'ca');
+      const tokensPath = path.join(tmp, 'tokens', 'tokens.json');
+      fs.mkdirSync(path.dirname(tokensPath));
+      fs.symlinkSync(path.join(caDir, 'ca.crt'), path.join(caDir, 'link.crt'));
+      const real = fs.lstatSync;
+      const SERVER = { uid: 1000, gid: 1000 };
+      const owners = new Map();
+      const lstat = (p) => {
+        const st = real(p);
+        const fake = p === path.dirname(tokensPath) ? SERVER : (owners.get(p) ?? { uid: 0, gid: 0 });
+        return { uid: fake.uid, gid: fake.gid, isFile: () => st.isFile(), isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink() };
+      };
+      const chowned = [];
+      const chown = (p, uid, gid) => { chowned.push(p); owners.set(p, { uid, gid }); };
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 1001, lstat, chown }), null, 'not root: nothing');
+      assert.deepEqual(chowned, []);
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat, chown }), 1000);
+      assert.deepEqual(chowned.sort(), [caDir, path.join(caDir, 'ca.crt'), path.join(caDir, 'ca.key')].sort(), 'the link is left');
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat, chown }), null, 'already handed over');
+      // A token directory of root's, or missing: nothing.
+      const rootOwned = (p) => { const st = real(p); return { uid: 0, gid: 0, isFile: () => st.isFile(), isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink() }; };
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat: rootOwned, chown }), null);
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: path.join(tmp, 'missing', 't.json') }, { uid: 0, lstat, chown }), null);
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: null }, { uid: 0, lstat, chown }), null);
     });
 
     it('rejects ttlMs that is not a positive integer', async () => {
@@ -478,16 +520,50 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.deepEqual(db._dns.get('lsc'), { a: ['203.0.113.7'] });
     });
 
-    it('[BRVK1] revoke-token warns that a delivered bundle is not invalidated', function () {
+    it('[BRVK1] revoke-token says what it undid: the back-out of an unused version 8 bundle, the limits for a bundle of the earlier form, a token already used', async function () {
       this.timeout(60_000);
+      const TokenStore = require('../../src/bootstrap/TokenStore.ts').default;
       assert.match(cliOps.REVOKE_WARNING, /does NOT invalidate/);
       const repoRoot = path.resolve(import.meta.dirname, '../../../..');
-      const out = execFileSync(process.execPath, [
-        path.join(repoRoot, 'bin/bootstrap.js'), 'revoke-token', 'core-x', '--tokens-path', path.join(tmp, 'tokens.json')
+      const tokensPath = path.join(tmp, 'tokens.json');
+      const cli = (coreId) => execFileSync(process.execPath, [
+        path.join(repoRoot, 'bin/bootstrap.js'), 'revoke-token', coreId, '--tokens-path', tokensPath
       ], { cwd: repoRoot, encoding: 'utf8' });
-      assert.match(out, /Revoked 0 active token\(s\) for core-x/);
+      const store = new TokenStore({ path: tokensPath });
+
+      // Nothing for this id.
+      let out = cli('core-x');
+      assert.match(out, /Revoked 0 unused token\(s\) for core-x/);
+      assert.ok(out.includes(cliOps.REVOKE_NONE), out);
+
+      // An unused version 8 token (expired ones included): the whole back-out.
+      await cliOps.newCore(baseOpts({ caDir: path.join(tmp, 'ca'), tokensPath, outPath: path.join(tmp, 'b.age'), platformDB: makeFakeDB() }));
+      store.mintJoin({ coreId: 'core-b', ttlMs: 1, now: Date.now() - 10 });
+      const r1 = await cliOps.revokeToken({ tokensPath, coreId: 'core-b' });
+      assert.equal(r1.tokensRevoked, 2);
+      assert.deepEqual(r1.cases, ['back-out']);
+      assert.equal(r1.warning, cliOps.REVOKE_BACKOUT);
+      assert.match(r1.warning, /worth nothing now/);
+
+      // The token of a bundle of the earlier form: its secrets are not invalidated.
+      store.mint({ coreId: 'core-c' });
+      out = cli('core-c');
+      assert.match(out, /Revoked 1 unused token\(s\) for core-c/);
       assert.ok(out.includes(cliOps.REVOKE_WARNING), out);
       assert.match(out, /If a bundle may have been exposed/);
+
+      // A token already used (a join answered), with an unused one re-issued: revoking does not undo the join.
+      const used = store.mintJoin({ coreId: 'core-d' });
+      assert.deepEqual(store.consumeJoin(used.tokenId, { requestHash: 'a'.repeat(64) }), { ok: true, replay: false });
+      store.mintJoin({ coreId: 'core-d' });
+      const r2 = await cliOps.revokeToken({ tokensPath, coreId: 'core-d' });
+      assert.equal(r2.tokensRevoked, 1);
+      assert.deepEqual(r2.cases, ['used']);
+      assert.match(r2.warning, /already used[\s\S]*does not undo a join/);
+      // A used token of the earlier form too.
+      const legacy = store.mint({ coreId: 'core-e' });
+      store.consume(legacy.token);
+      assert.deepEqual((await cliOps.revokeToken({ tokensPath, coreId: 'core-e' })).cases, ['used']);
     });
 
     it('[BQBS1] bin/bootstrap.js refuses a flag the command does not take, a value flag without its value, and a stray argument', function () {
@@ -511,7 +587,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       // A flag and its value before the core id: still read as such.
       const ok = cli('revoke-token', '--tokens-path', tokensPath, 'core-x');
       assert.equal(ok.status, 0, ok.stderr);
-      assert.match(ok.stdout, /Revoked 0 active token\(s\) for core-x/);
+      assert.match(ok.stdout, /Revoked 0 unused token\(s\) for core-x/);
     });
   });
 

@@ -2,11 +2,13 @@
 
 // NOTE: run `new-core` as the SAME user that runs bin/master.js, not as
 // root. The token store defaults to `/var/lib/pryv/bootstrap-tokens.json`
-// and the CA dir to `/etc/pryv/ca`; if those are created under sudo, the
-// master process fails to consume the token at ack time with an EACCES
-// error that surfaces on the joining core as "HTTP 500 unexpected-error".
-// If the default paths aren't writable by the master user, set
-// `cluster.ca.path` and `cluster.tokens.path` in override-config.yml to
+// and the CA dir to `/etc/pryv/ca`: the server reads both when a new core
+// joins (its join route uses the token and signs the node certificate). Run
+// as root, `new-core` and `init-ca-holder` hand the CA directory to the owner
+// of the token store's directory, as the token store does with its file; a
+// CA the server cannot read answers the joining core "HTTP 503
+// ca-unavailable". If the default paths aren't writable by the master user,
+// set `cluster.ca.path` and `cluster.tokens.path` in override-config.yml to
 // locations under its $HOME.
 
 /**
@@ -114,7 +116,6 @@ async function runNewCore (args) {
   const result = await cliOps.newCore({
     platformDB,
     caDir: ctx.caDir,
-    nodeCertDays: ctx.nodeCertDays,
     tokensPath: ctx.tokensPath,
     dnsDomain: ctx.dnsDomain,
     ackUrlBase: ctx.ackUrlBase,
@@ -137,11 +138,18 @@ async function runNewCore (args) {
   console.log('  file       : ' + result.outPath);
   console.log('  passphrase : ' + result.passphrase);
   console.log('  expires    : ' + new Date(result.expiresAt).toISOString());
-  console.log('  ack URL    : ' + result.ackUrl);
+  console.log('  join URL   : ' + result.joinUrl);
+  if (result.caHandedTo != null) {
+    console.log('  CA dir     : ' + ctx.caDir + ' handed to uid ' + result.caHandedTo + ' (the server signs with it when the core joins)');
+  }
   console.log('');
-  console.log('The bundle and its passphrase together are equivalent to the platform');
-  console.log('admin key plus a cluster node identity: keep them on separate channels');
-  console.log('and delete both once the new core has joined.');
+  console.log('The bundle carries no platform secret and no node key: the new core');
+  console.log('generates its own key and receives its node certificate and the platform');
+  console.log('secrets from this core when it joins (this core must be running and');
+  console.log('reachable at the join URL). Until its single-use join token is used,');
+  console.log('revoked or expired, the bundle and its passphrase together let one host');
+  console.log('join the platform: keep them on separate channels and delete both once');
+  console.log('the new core has joined. To back out before then: revoke-token ' + args.id + '.');
   console.log('');
   console.log('Next steps:');
   console.log('  1. Transfer the bundle file AND passphrase to the new core');
@@ -174,6 +182,7 @@ async function runInitCaHolder (args) {
   const result = await cliOps.initCaHolder({
     caDir,
     nodeCertDays: nodeCertDaysFromConfig(config.get('cluster:ca:nodeCertDays')),
+    tokensPath: config.get('cluster:tokens:path') || DEFAULT_TOKENS_PATH,
     tlsDir,
     coreId,
     ip,
@@ -184,7 +193,8 @@ async function runInitCaHolder (args) {
 
   console.log('init-ca-holder:');
   console.log('  core.id        : ' + coreId);
-  console.log('  CA dir         : ' + caDir + (result.caCreated ? '  (created)' : '  (existing)'));
+  console.log('  CA dir         : ' + caDir + (result.caCreated ? '  (created)' : '  (existing)') +
+    (result.caHandedTo != null ? '  (handed to uid ' + result.caHandedTo + ', the server signs with it)' : ''));
   console.log('  TLS dir        : ' + tlsDir + (result.tlsCreated ? '  (cert+key issued)' : '  (existing)'));
   console.log('  ca cert        : ' + result.tlsPaths.caFile);
   console.log('  node cert      : ' + result.tlsPaths.certFile);
@@ -236,7 +246,7 @@ async function runRevokeToken (args) {
     ip: args.ip || null
   });
 
-  console.log(`Revoked ${result.tokensRevoked} active token(s) for ${args.coreId}.`);
+  console.log(`Revoked ${result.tokensRevoked} unused token(s) for ${args.coreId}.`);
   if (result.unregister) {
     const u = result.unregister;
     console.log(
@@ -412,7 +422,8 @@ Flags:
   --url             explicit core.url for the new core (DNSless multi-core)
   --hosting         hosting region label, surfaced in /reg/hostings
   --out             bundle output path (default: ./bootstrap-<id>.json.age)
-  --token-ttl       join-token lifetime in ms (default: 24h)
+  --token-ttl       join-token lifetime in ms (default: 24h): the time the new
+                     core has to join
   --replace         new-core: re-issue for an id that is already registered
                      (revokes its earlier join tokens, not given back if
                      issuing fails; a previous IP leaves lsc unless another
@@ -430,13 +441,23 @@ Flags:
   -h, --help        print this help
   A flag the command does not take is refused.
 
+new-core:
+  Run on the CA holder. Pre-registers the new core and writes a bundle
+  (version 8) with a single-use join token: no platform secret, no node key.
+  On the new core, bin/master.js --bootstrap <file> generates the node key
+  and asks this core (POST /system/admin/cores/join, which must be reachable)
+  for its node certificate and the platform secrets. The new core runs this
+  release or a later one.
+
 init-ca-holder:
   Run once on the existing (CA-holder) core before issuing the first
   bootstrap bundle to a peer. Generates the cluster CA if absent, mints
   this core's own cluster-CA-signed node cert, writes ca.crt/node.crt/
   node.key into --tls-dir, and merges storages.engines.rqlite.tls.*
   (caFile/certFile/keyFile/verifyClient:true) into override-config.yml.
-  Idempotent — safe to re-run.
+  Run as root, hands the CA directory to the server's user (the owner of
+  the token store's directory): the server signs node certificates when a
+  core joins. Idempotent: safe to re-run.
 
 promote-core:
   Promote a non-voting core to a voter. Run on the leader. Validates the
@@ -453,8 +474,12 @@ applied-index:
   Print the applied Raft index of this core's own rqlite.
 
 revoke-token:
-  Stops the ack and, with --ip, removes the pre-registration. It does not
-  invalidate the secrets or the node certificate a delivered bundle carries;
-  see "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.
+  Revokes the unused join tokens of a core id and, with --ip, removes the
+  pre-registration. For a bundle of version 8 whose token was not used, that
+  is the whole back-out: the bundle carries no secret and no key. It does
+  not undo a join (a token already used), nor invalidate the secrets or the
+  node certificate a bundle of the earlier form (version 7 or below, issued
+  by an earlier release) carries; it says which case applies. See "If a
+  bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.
 `);
 }

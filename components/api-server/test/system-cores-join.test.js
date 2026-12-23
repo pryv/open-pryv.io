@@ -162,4 +162,56 @@ describe('[SCJN] join by certificate request: POST /system/admin/cores/join', fu
     assert.equal(tokenStore.getJoin(minted.tokenId).consumedAt, null);
     assert.equal((await post(request)).status, 200, 'then served once the CA is there');
   });
+
+  it('[SCJN5] new-core issues a version 8 bundle and a joining core consumes it through this route: its own key, this core\'s secrets; revoke-token then reports the token used', async () => {
+    const { cliOps, consumer } = require('business/src/bootstrap/index.ts');
+    const config = await require('@pryv/boiler').getConfig();
+    const joinId = 'scjn-' + cuid().slice(-8).toLowerCase();
+    const tokensPath = tokenStore.path;
+    const issued = await cliOps.newCore({
+      platformDB: db,
+      caDir: ca.dir,
+      tokensPath,
+      dnsDomain: null,
+      ackUrlBase: 'https://ca-holder.example.com',
+      secrets: { adminAccessKey: adminKey, filesReadTokenSecret: config.get('auth:filesReadTokenSecret') },
+      rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: ['10.0.0.1:4002'] },
+      coreId: joinId,
+      ip: '10.0.0.10',
+      outPath: path.join(tmp, joinId + '.age')
+    });
+    try {
+      const urls = [];
+      // The joining core's HTTP client, routed to this core in-process.
+      const httpClient = async (url, payload) => {
+        urls.push(url);
+        const res = await post(payload);
+        return { statusCode: res.status, body: res.body };
+      };
+      const result = await consumer.consume({
+        bundlePath: issued.outPath,
+        passphrase: issued.passphrase,
+        configDir: path.join(tmp, joinId + '-config'),
+        tlsDir: path.join(tmp, joinId + '-tls'),
+        httpClient,
+        clockSkewSeconds: 0,
+        joinRetryDelayMs: 0,
+        log: () => {}
+      });
+      assert.deepEqual(urls, ['https://ca-holder.example.com/system/admin/cores/join']);
+      assert.equal(result.coreId, joinId);
+      const keyPemIn = fs.readFileSync(result.tlsPaths.keyFile, 'utf8');
+      const certPemIn = fs.readFileSync(result.tlsPaths.certFile, 'utf8');
+      assert.equal(NodeKey.certMatchesKey(certPemIn, keyPemIn), true);
+      assert.equal(new crypto.X509Certificate(certPemIn).subjectAltName, `DNS:${joinId}, IP Address:10.0.0.10`);
+      assert.ok(fs.readFileSync(result.configPath, 'utf8').includes(adminKey), 'this core\'s admin key, received in the grant');
+      assert.equal(fs.existsSync(issued.outPath), false, 'the bundle deleted');
+      const revoked = await cliOps.revokeToken({ tokensPath, coreId: joinId, platformDB: db, ip: '10.0.0.10' });
+      assert.deepEqual(revoked.cases, ['used']);
+    } finally {
+      const { unregisterNewCore } = require('business/src/bootstrap/DnsRegistration.ts');
+      await unregisterNewCore({ platformDB: db, coreId: joinId, ip: '10.0.0.10' }).catch(() => {});
+      await db.deleteCoreInfo(joinId);
+    }
+  });
 });

@@ -46,20 +46,38 @@ type PlatformRows = {
 
 const LSC_SUBDOMAIN = 'lsc';
 
-/** Printed by `revoke-token`: what revoking does and does not undo. */
+/**
+ * Printed by `revoke-token` when it revoked the unused token of a bundle of
+ * the earlier form (version 7 or below, issued by an earlier release): what
+ * revoking does and does not undo.
+ */
 const REVOKE_WARNING =
-  'WARNING: revoking stops the ack and (with --ip) removes the pre-registration. ' +
-  'It does NOT invalidate what the bundle carries: the platform admin key, the other ' +
+  'WARNING: a bundle of the earlier form (version 7 or below, issued by an earlier release) was revoked: ' +
+  'revoking stops its ack and (with --ip) removes the pre-registration. ' +
+  'It does NOT invalidate what that bundle carries: the platform admin key, the other ' +
   'platform secrets and a cluster node certificate valid for a year. If the bundle and ' +
   'its passphrase may have been read, or were delivered to a host you no longer trust, ' +
   'follow "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md (rotate the ' +
   'platform secrets, re-issue the cluster CA and node certificates).';
 
+/** Printed by `revoke-token` when it revoked the unused token of a version 8 bundle and no token of the core was used. */
+const REVOKE_BACKOUT =
+  'Back-out complete: the revoked bundle carried no platform secret and no node key, and its join token is ' +
+  'revoked: it is worth nothing now (delete it anyway).';
+
+/** Printed by `revoke-token` when a token of the core was already used. */
+const REVOKE_USED =
+  'WARNING: a join token of this core id was already used: the core that used it may hold a node certificate ' +
+  'signed by the cluster CA and the platform secrets. Revoking does not undo a join. Remove that core from the ' +
+  'cluster (its Raft node and, with --ip, its rows), and if its host is not under your control follow ' +
+  '"If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md (rotate the platform secrets).';
+
+/** Printed by `revoke-token` when the core id has no unused token and none was used. */
+const REVOKE_NONE = 'No unused join token of this core id was found: nothing to revoke.';
+
 interface NewCoreOpts {
   platformDB: PlatformDBLike;
   caDir: string;
-  /** `cluster.ca.nodeCertDays`: lifetime of the node certificate (default 365). */
-  nodeCertDays?: number;
   tokensPath: string;
   dnsDomain?: string | null;
   ackUrlBase: string;
@@ -90,6 +108,8 @@ interface InitCaHolderOpts {
   caDir: string;
   /** `cluster.ca.nodeCertDays`: lifetime of this core's node certificate (default 365). */
   nodeCertDays?: number;
+  /** `cluster.tokens.path`: run as root, the CA directory is handed to the owner of its directory (see `handCaToServerUser`). */
+  tokensPath?: string | null;
   tlsDir: string;
   coreId: string;
   ip?: string | null;
@@ -101,6 +121,7 @@ interface InitCaHolderOpts {
 interface TlsPaths { caFile: string; certFile: string; keyFile: string }
 
 const ACK_PATH = '/system/admin/cores/ack';
+const JOIN_PATH = '/system/admin/cores/join';
 const TLS_FILE_NAMES = { ca: 'ca.crt', cert: 'node.crt', key: 'node.key' };
 const OVERRIDE_HEADER_PREFIX =
   '# Generated/updated by `bin/bootstrap.js init-ca-holder` on ';
@@ -108,44 +129,38 @@ const OVERRIDE_HEADER_SUFFIX =
   '.\n# Other keys (if any) are preserved across re-runs.\n\n';
 
 /**
- * Issue a bootstrap bundle for a new core. Pre-registers the core in
- * PlatformDB + DNS, mints a one-time join token, generates a node cert
- * signed by the cluster CA, encrypts everything with a generated passphrase
- * and writes the armored payload to `outPath`.
+ * Issue a bootstrap bundle (version 8, a request ticket) for a new core.
+ * Pre-registers the core in PlatformDB + DNS, mints a single-use join token
+ * (its entry fixes the names the node certificate will carry), encrypts the
+ * bundle with a generated passphrase and writes the armored payload to
+ * `outPath`. The bundle carries no platform secret and no node key: the new
+ * core generates its key and gets its certificate and the platform secrets
+ * from this core's join route (`POST /system/admin/cores/join`), which reads
+ * them from this core's configuration at that moment.
  *
  * Refuses an invalid core id or url, a core that does not hold the cluster CA
  * (`issuingCaProblem`: no CA in `caDir`, or not the CA this core's rqlited
- * trusts; the CA is created by `init-ca-holder` only), a core id that
- * already has a core-info row unless `replace` is set, and a new core id
- * that an account holds as its name. `replace` revokes the earlier
- * unconsumed tokens for that id (not given back on a rollback). The node
- * cert fingerprint is recorded with the token, so the ack must present it.
+ * trusts; the CA is created by `init-ca-holder` only), platform secrets the
+ * joining core would refuse, a core id that already has a core-info row
+ * unless `replace` is set, and a new core id that an account holds as its
+ * name. `replace` revokes the earlier unused tokens for that id (not given
+ * back on a rollback). Run as root, hands the CA directory to the server's
+ * user (`handCaToServerUser`): its join route signs with it.
  *
  * On any failure once the token is minted, rolls back: revokes the token it
  * minted and restores the previous rows (or unregisters a new core). A
  * rollback failure is swallowed; the original error is thrown.
  *
- * Returns the bundle path, the generated passphrase, the token expiry and the
- * ack URL.
+ * Returns the bundle path, the generated passphrase, the token expiry, the
+ * join URL and the uid the CA directory was handed to (null when unchanged).
  *
  * @param opts.platformDB
  * @param opts.caDir
- * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 365)
  * @param opts.tokensPath
  * @param opts.dnsDomain
- * @param opts.ackUrlBase             - e.g. 'https://core-a.ex.com'
- * @param opts.secrets
- * @param opts.secrets.adminAccessKey
- * @param opts.secrets.filesReadTokenSecret
- * @param [opts.secrets.keyRoot=null] - propagated to bundle.platformSecrets.auth.keyRoot when set
- * @param [opts.secrets.letsEncryptAtRestKey=null] - propagated to bundle.platformSecrets.letsEncrypt.atRestKey when set
- * @param [opts.secrets.piiHmacKey=null] - propagated to bundle.platformSecrets.platform.piiHmacKey when set
- * @param [opts.secrets.peer=null] - propagated to bundle.platformSecrets.cluster when set
- * @param [opts.secrets.rqliteAuth=null] - propagated to bundle.platformSecrets.rqlite.auth when set
- * @param [opts.secrets.ledgerHmacKey=null] - propagated to bundle.platformSecrets.accountErasure.ledger.hmacKey when set
- * @param [opts.secrets.keyRootPrevious=null] - propagated to bundle.platformSecrets.auth.keyRootPrevious when set with keyRoot (v7)
- * @param [opts.secrets.totpSecretsKey=null] - propagated to bundle.platformSecrets.mfa.totpSecretsKey when set (v7)
- * @param [opts.secrets.transferIdentitySecretsKey=null] - propagated to bundle.platformSecrets.account.transferIdentitySecretsKey when set (v7)
+ * @param opts.ackUrlBase             - this core's URL, e.g. 'https://core-a.ex.com' (the join URL is under it)
+ * @param opts.secrets                - this core's platform secrets: checked as a joining core checks
+ *                                      them (they go into the join grant, never into the bundle)
  * @param opts.rqlite
  * @param opts.rqlite.raftPort
  * @param opts.rqlite.httpPort
@@ -164,10 +179,13 @@ const OVERRIDE_HEADER_SUFFIX =
 async function newCore (opts: NewCoreOpts) {
   requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'secrets', 'rqlite', 'coreId', 'ip', 'outPath']);
   const {
-    platformDB, caDir, nodeCertDays, tokensPath, dnsDomain = null, ackUrlBase,
+    platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase,
     secrets, rqlite, coreId, ip, url = null, hosting = null, outPath, ttlMs,
     allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null
   } = opts;
+  if (ttlMs != null && !(Number.isInteger(ttlMs) && ttlMs > 0)) {
+    throw new Error('new-core: ttlMs must be a positive integer');
+  }
   const rows = platformDB as PlatformRows;
 
   // The id becomes a DNS label and a certificate name; the url receives the
@@ -186,12 +204,16 @@ async function newCore (opts: NewCoreOpts) {
       'Raft address to join the platform\'s cluster through. Set core.ip on this core (the address the other cores reach ' +
       'its Raft port on, see SINGLE-TO-MULTIPLE.md), restart it, and issue the bundle again.');
   }
-  // The node certificate must be signed by the platform's cluster CA: the
-  // other cores' Raft TLS refuses any other, after the ack spent the token.
-  // new-core never creates a CA (`init-ca-holder` does, on the CA holder).
-  const ca = new ClusterCA(nodeCertDays != null ? { dir: caDir, nodeValidityDays: nodeCertDays } : { dir: caDir });
+  // The node certificate will be signed here, at the join, by the platform's
+  // cluster CA: the other cores' Raft TLS refuses any other. new-core never
+  // creates a CA (`init-ca-holder` does, on the CA holder).
+  const ca = new ClusterCA({ dir: caDir });
   const caProblem = issuingCaProblem(ca, trustedCaFile);
   if (caProblem != null) throw new Error('new-core: ' + caProblem);
+  // The join grant carries these at the join: refuse now what the joining core would refuse then.
+  Bundle.validatePlatformSecrets(platformSecretsOf(secrets), {
+    version: Bundle.SECRETS_VERSION, context: 'new-core: this core\'s platform secrets are not usable by a joining core', where: 'platformSecrets'
+  });
 
   // An existing row is a live or already issued core: overwriting it would
   // repoint its records, and a rollback would delete them.
@@ -209,36 +231,32 @@ async function newCore (opts: NewCoreOpts) {
     ? null
     : { info: previousInfo, record: await rows.getDnsRecord(coreId), lsc: await rows.getDnsRecord(LSC_SUBDOMAIN) };
 
-  // 1. Node cert signed by the cluster CA (checked above).
-  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
-  const { certPem, keyPem } = ca.issueNodeCert({ coreId, ip, hostname });
+  // The API process signs with the CA at the join: run as root, hand it to the server's user.
+  const caHandedTo = handCaToServerUser({ caDir, tokensPath });
 
-  // 2. One-time join token, bound to the node cert's fingerprint. Its hash is
-  //    persisted to tokensPath; the raw token goes into the bundle only,
-  //    never logged.
+  // 1. Single-use join token. Its entry (derived keys, never the token's
+  //    secret) fixes the names of the node certificate; the token goes into
+  //    the bundle only, never logged.
+  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
   const tokenStore = new TokenStore({ path: tokensPath });
   if (replace) tokenStore.revokeByCoreId(coreId);
-  const certFingerprint = sha256Fingerprint(certPem);
-  const minted = tokenStore.mint(ttlMs != null ? { coreId, ttlMs, certFingerprint } : { coreId, certFingerprint });
+  const minted = tokenStore.mintJoin(ttlMs != null ? { coreId, san: { ip, hostname }, ttlMs } : { coreId, san: { ip, hostname } });
 
-  // 3. Pre-register in PlatformDB + DNS. Past this point we own rollback.
+  // 2. Pre-register in PlatformDB + DNS. Past this point we own rollback.
   let registered = false;
   try {
     registered = true;
     await DnsRegistration.registerNewCore({ platformDB, coreId, ip, url, hosting, replacedIp: typeof previousInfo?.ip === 'string' ? previousInfo.ip : null });
 
-    const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
-    // Bundle v7 is stamped only when one of its fields is present.
-    const platformSecrets = platformSecretsOf(secrets);
-    const bundle = Bundle.assemble({
+    const joinUrl = ackUrlBase.replace(/\/+$/, '') + JOIN_PATH;
+    const bundle = Bundle.assembleRequest({
       cluster: {
         domain: dnsDomain || '',
-        ackUrl,
+        joinUrl,
         joinToken: minted.token,
         caCertPem: ca.getCACertPem()
       },
-      node: { id: coreId, ip, hosting, url, certPem, keyPem },
-      platformSecrets,
+      node: { id: coreId, ip, hosting, url },
       rqlite: { raftPort: rqlite.raftPort, httpPort: rqlite.httpPort, joinAddresses: rqlite.joinAddresses ?? null }
     });
 
@@ -251,7 +269,8 @@ async function newCore (opts: NewCoreOpts) {
       outPath,
       passphrase,
       expiresAt: minted.expiresAt,
-      ackUrl
+      joinUrl,
+      caHandedTo
     };
   } catch (err) {
     if (registered) {
@@ -263,9 +282,53 @@ async function newCore (opts: NewCoreOpts) {
         }
       } catch (_) { /* swallow rollback failure: surface the original error */ }
     }
-    try { tokenStore.revoke(minted.token); } catch (_) { /* same */ }
+    try { tokenStore.revokeJoin(minted.tokenId); } catch (_) { /* same */ }
     throw err;
   }
+}
+
+type OwnerStat = { uid: number; gid: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
+
+/**
+ * On the CA holder, the API process reads the cluster CA at each join (its
+ * join route signs the node certificates). `bin/bootstrap.js` may run as root
+ * (in the Docker image, a `docker exec` without `-u node`), which leaves the
+ * CA directory to root (0700): run as root, this hands the CA directory and
+ * the regular files in it to the owner of the join-token store's directory
+ * (the server's user; the token store hands its own file to that owner the
+ * same way). Nothing is done when not run as root, when that directory is
+ * root's or does not exist, or when everything already belongs to its owner.
+ * Symbolic links are left as they are, never followed.
+ * Returns the uid handed to, or null when nothing changed.
+ *
+ * @param deps - injectable for tests: `uid` (this process's), `lstat`, `chown`
+ */
+function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath: string | null | undefined },
+  { uid = typeof process.getuid === 'function' ? process.getuid() : null, lstat = fs.lstatSync as (p: string) => OwnerStat, chown = fs.chownSync as (p: string, uid: number, gid: number) => void }:
+  { uid?: number | null; lstat?: (p: string) => OwnerStat; chown?: (p: string, uid: number, gid: number) => void } = {}): number | null {
+  if (uid !== 0 || !tokensPath) return null;
+  let owner: OwnerStat;
+  let caStat: OwnerStat;
+  try {
+    owner = lstat(path.dirname(path.resolve(tokensPath)));
+    caStat = lstat(caDir);
+  } catch {
+    return null;
+  }
+  if (owner.uid === 0 || !owner.isDirectory() || !caStat.isDirectory()) return null;
+  let changed = false;
+  const handOver = (p: string, st: OwnerStat) => {
+    if (st.uid === owner.uid && st.gid === owner.gid) return;
+    chown(p, owner.uid, owner.gid);
+    changed = true;
+  };
+  handOver(caDir, caStat);
+  for (const name of fs.readdirSync(caDir) as string[]) {
+    const file = path.join(caDir, name);
+    const st = lstat(file);
+    if (st.isFile() && !st.isSymbolicLink()) handOver(file, st);
+  }
+  return changed ? owner.uid : null;
 }
 
 /**
@@ -334,11 +397,26 @@ function listTokens ({ tokensPath }: { tokensPath: string }) {
   return new TokenStore({ path: tokensPath }).listActive();
 }
 
+/** What `revoke-token` found, one or more of: */
+type RevokeCase =
+  /** unused tokens of version 8 bundles revoked, none of the core used: those bundles are worth nothing now */
+  | 'back-out'
+  /** an unused token of a bundle of the earlier form revoked: that bundle's secrets and node identity stay valid */
+  | 'earlier-bundle'
+  /** a token of the core was used: revoking does not undo a join */
+  | 'used'
+  /** nothing to revoke, nothing used */
+  | 'none';
+
 /**
- * Revoke the unconsumed tokens for `coreId`. When `platformDB` and `ip` are
- * given, also undoes the DNS + PlatformDB pre-registration (see
- * `DnsRegistration.unregisterNewCore`). Nothing the bundle carries is
- * invalidated; `warning` says so for the operator.
+ * Revoke the unused tokens for `coreId` (expired ones included). When
+ * `platformDB` and `ip` are given, also undoes the DNS + PlatformDB
+ * pre-registration (see `DnsRegistration.unregisterNewCore`).
+ * `cases` says what this undid, `warning` says it for the operator: for a
+ * version 8 bundle whose token was not used, revoking is the whole back-out
+ * (the bundle carries no secret and no key); for a bundle of the earlier
+ * form, nothing it carries is invalidated; when a token of the core was
+ * already used, revoking does not undo that join.
  *
  * @param opts.tokensPath
  * @param opts.coreId
@@ -349,13 +427,22 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
   if (!tokensPath) throw new Error('revokeToken: tokensPath is required');
   if (!coreId) throw new Error('revokeToken: coreId is required');
 
-  const tokensRevoked = new TokenStore({ path: tokensPath }).revokeByCoreId(coreId);
+  const tokenStore = new TokenStore({ path: tokensPath });
+  const usage = tokenStore.usageByCoreId(coreId);
+  const tokensRevoked = tokenStore.revokeByCoreId(coreId);
 
   let unregister = null;
   if (platformDB != null && ip != null) {
     unregister = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip });
   }
-  return { tokensRevoked, unregister, warning: REVOKE_WARNING };
+  const cases: RevokeCase[] = [];
+  const used = usage.join.used + usage.ack.used > 0;
+  if (usage.join.unused + usage.join.expired > 0 && !used) cases.push('back-out');
+  if (usage.ack.unused + usage.ack.expired > 0) cases.push('earlier-bundle');
+  if (used) cases.push('used');
+  if (cases.length === 0) cases.push('none');
+  const text: Record<RevokeCase, string> = { 'back-out': REVOKE_BACKOUT, 'earlier-bundle': REVOKE_WARNING, used: REVOKE_USED, none: REVOKE_NONE };
+  return { tokensRevoked, unregister, cases, warning: cases.map((c) => text[c]).join('\n\n') };
 }
 
 /**
@@ -375,6 +462,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  *
  * @param opts.caDir - cluster CA dir (`ClusterCA` ensures this).
  * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 365)
+ * @param [opts.tokensPath=null] - `cluster.tokens.path`: run as root, the CA directory is handed to the owner of its directory
  * @param opts.tlsDir - where ca.crt / node.crt / node.key go.
  * @param opts.coreId - this core's identifier.
  * @param [opts.ip=null] - IP SAN for the node cert (for direct-IP peers).
@@ -386,7 +474,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
 async function initCaHolder (opts: InitCaHolderOpts) {
   requireOpts(opts, ['caDir', 'tlsDir', 'coreId']);
   const {
-    caDir, nodeCertDays, tlsDir, coreId,
+    caDir, nodeCertDays, tokensPath = null, tlsDir, coreId,
     ip = null, hostname = null,
     writeConfig = true, overridePath = null
   } = opts;
@@ -396,6 +484,8 @@ async function initCaHolder (opts: InitCaHolderOpts) {
 
   const ca = new ClusterCA(nodeCertDays != null ? { dir: caDir, nodeValidityDays: nodeCertDays } : { dir: caDir });
   const ensured = ca.ensure();
+  // The API process signs with the CA at each join: run as root, hand it to the server's user.
+  const caHandedTo = handCaToServerUser({ caDir, tokensPath });
 
   const caFile = path.join(tlsDir, TLS_FILE_NAMES.ca);
   const certFile = path.join(tlsDir, TLS_FILE_NAMES.cert);
@@ -421,6 +511,7 @@ async function initCaHolder (opts: InitCaHolderOpts) {
 
   return {
     caCreated: ensured.created,
+    caHandedTo,
     tlsCreated,
     configUpdated,
     tlsPaths
@@ -608,4 +699,8 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
   }
 }
 
-export { ACK_PATH, TLS_FILE_NAMES, REVOKE_WARNING, newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem };
+export {
+  ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE,
+  newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
+};
+export type { RevokeCase };

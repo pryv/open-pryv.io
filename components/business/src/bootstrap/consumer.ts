@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import type { IncomingMessage } from 'node:http';
+import type { StagedBundle, StagedRequest } from './applyBundle.ts';
 const require = createRequire(import.meta.url);
 /**
  * Bootstrap-mode driver for `bin/master.js --bootstrap`.
@@ -14,22 +15,35 @@ const require = createRequire(import.meta.url);
  *   1. Read the armored bundle file from `bundlePath`.
  *   2. Resolve the passphrase from `--bootstrap-passphrase-file` (preferred)
  *      or interactively from a TTY. Tests inject `passphrase` directly.
- *   3. stageBundle(...): decrypt, validate, write bootstrap-config.yml and
- *      the TLS files to a private staging directory (see ./applyBundle.ts).
- *      Before the ack, this core's clock is checked against the issuing
- *      core's (`clockSkewSeconds`).
- *   4. POST {coreId, token, tlsFingerprint} to the bundle's ackUrl, with the
- *      bundled CA cert pinned (`ca:` option on the https request) so we
- *      refuse to ack any TLS endpoint that isn't issued by the cluster CA.
- *      `trustSystemCa` drops the pin and verifies against the system CA
- *      store instead (for cores whose API origin is fronted by a public/ACME
- *      cert); the join token remains the authenticator.
- *   5. On a 200, move the staged files into place; on any failure before
- *      that (clock skew, network, refused ack), remove them, so a refused
- *      join leaves no platform secret and no node key on disk.
- *   6. Delete the original bundle file on success: once acked, the bundle
- *      is spent (the join token has been burned on the issuing core). A
- *      passphrase file is never removed; the operator is told to delete it.
+ *   3. stageBundle(...): decrypt, validate and stage in a private directory
+ *      (see ./applyBundle.ts). Before anything is sent, this core's clock is
+ *      checked against the issuing core's (`clockSkewSeconds`).
+ *   4. A version 8 bundle (a request ticket): staging generated this core's
+ *      node key and a certificate request; POST the request to the bundle's
+ *      joinUrl, authenticated by the MAC of the join token and carrying an
+ *      ephemeral X25519 key (JoinGrant.ts). A network error is retried with
+ *      the same request, 3 times. The answer is opened with the ephemeral key
+ *      and the token, and checked (`applyBundle.checkGrant`: the certificate
+ *      is for this key, from the bundle's CA, for this core id, valid now; the
+ *      secrets well formed) before the certificate, the CA certificate and
+ *      bootstrap-config.yml (with the platform secrets of the answer) are
+ *      staged.
+ *      A bundle of the earlier form (versions 1 to 7): bootstrap-config.yml
+ *      and the TLS files it carries are staged; POST {coreId, token,
+ *      tlsFingerprint} to its ackUrl.
+ *      Either request goes with the bundled CA cert pinned (`ca:` option on
+ *      the https request), so any TLS endpoint not issued by the cluster CA
+ *      is refused. `trustSystemCa` drops the pin and verifies against the
+ *      system CA store instead (for cores whose API origin is fronted by a
+ *      public/ACME cert); the join token remains the authenticator (and, for
+ *      a version 8 join, the answer is sealed to this core's keys).
+ *   5. On an accepted join, move the staged files into place; on any failure
+ *      before that (clock skew, network, refused request, an answer that
+ *      fails the checks), remove them, so a refused join leaves no platform
+ *      secret and no node key on disk.
+ *   6. Delete the original bundle file on success: its join token is used on
+ *      the issuing core. A passphrase file is never removed; the operator is
+ *      told to delete it.
  *   A restart of the same command finds an earlier run's files in place
  *   (`applyBundle.appliedBundle`; `bootstrap-config.yml` records the bundle
  *   file and its node certificate fingerprint): with the bundle file gone and
@@ -51,6 +65,10 @@ const http = require('node:http');
 const { URL } = require('node:url');
 
 const applyBundleMod = require('./applyBundle.ts');
+const JoinGrant = require('./JoinGrant.ts');
+
+/** Retries of a join request after a network error, with the same request. */
+const JOIN_RETRIES = 3;
 
 interface HttpResponse {
   statusCode: number | undefined;
@@ -72,12 +90,17 @@ interface ConsumeOpts {
   force?: boolean;
   clockSkewSeconds?: number;
   clockProbe?: ClockProbe;
+  /** Wait between the retries of a join request (ms, default 2000). */
+  joinRetryDelayMs?: number;
   log?: (msg: string) => void;
 }
 
 interface ConsumeResult {
   coreId: string;
+  /** The ack's answer (a bundle of the earlier form); null for a version 8 join. */
   ackResponse: unknown;
+  /** A version 8 join: the fingerprint of the node certificate the CA holder issued for this core's key. */
+  joinedCertFingerprint?: string;
   configPath: string;
   previousGeneratedOverrideBackup: string | null;
   tlsPaths: Record<string, string>;
@@ -120,6 +143,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
     force = false,
     clockSkewSeconds = 30,
     clockProbe = defaultClockProbe,
+    joinRetryDelayMs = 2000,
     log = (m: string) => console.log('[bootstrap] ' + m)
   } = opts || ({} as ConsumeOpts);
 
@@ -179,70 +203,90 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
   // The operator's passphrase file is never removed here: name it, so the
   // bundle and its passphrase do not stay side by side unnoticed.
   const usesPassphraseFile = !(typeof passphrase === 'string' && passphrase.length > 0) && passphraseFile != null;
-  let applied: Awaited<ReturnType<typeof applyBundleMod.stageBundle>>;
-  let ackResponse: HttpResponse;
+  let applied: StagedBundle | null = null;
+  let ackResponse: HttpResponse | null = null;
+  let joinedCertFingerprint: string | undefined;
   try {
     // Secrets and the node key stay in a staging directory until the issuing
-    // core accepts the ack; any failure before that removes them.
+    // core accepts the join; any failure before that removes them.
     applied = await applyBundleMod.stageBundle({
       armoredBundle, passphrase: resolvedPassphrase, configDir, tlsDir, asNonVoter, force, bundlePath: resolvedBundlePath
-    });
-    log(`Staged the bundle files in ${applied.stagingDir}`);
+    }) as StagedBundle;
+    const staged = applied;
+    log(`Staged the bundle files in ${staged.stagingDir}`);
     try {
-      ackResponse = await checkClockAndAck({ applied, trustSystemCa, clockSkewSeconds, clockProbe, httpClient, log });
+      if (staged.kind === 'request') {
+        log(`Version ${staged.bundle.version} bundle: this core generated its node key; asking the CA holder for its certificate.`);
+        const grant = await checkClockAndJoin({ applied: staged, trustSystemCa, clockSkewSeconds, clockProbe, httpClient, joinRetryDelayMs, log });
+        try {
+          joinedCertFingerprint = staged.applyGrant(grant).tlsFingerprint;
+        } catch (err) {
+          throw new Error(`${(err as Error).message}. ${usedTokenAdvice(staged.coreId)}`);
+        }
+        log(`Join accepted: node certificate ${joinedCertFingerprint} issued for this core's key`);
+      } else {
+        log(`Version ${staged.bundle.version} bundle (the earlier form: it carries the platform secrets and a node key); acking.`);
+        ackResponse = await checkClockAndAck({ applied: staged, trustSystemCa, clockSkewSeconds, clockProbe, httpClient, log });
+      }
     } catch (err) {
       try {
-        applied.discard();
+        staged.discard();
         log('Removed the staged files: nothing was written to ' + configDir + ' or ' + tlsDir);
       } catch (cleanupErr) {
-        log(`Warning: could not remove the staging directory ${applied.stagingDir}: ${(cleanupErr as Error).message}; delete it by hand, it holds platform secrets`);
+        log(`Warning: could not remove the staging directory ${staged.stagingDir}: ${(cleanupErr as Error).message}; delete it by hand, it holds ` +
+          (staged.kind === 'request' ? 'this core\'s node key' : 'platform secrets'));
       }
-      // A run whose ack was accepted and whose move failed (a restart of the
-      // same command lands here: its token is spent, the ack refused) left its
+      // A run whose join was accepted and whose move failed (a restart of the
+      // same command lands here: its token is spent, the join refused) left its
       // files for the operator: name them, they are what finishes the join.
       const kept = applyBundleMod.commitFailedStaging(configDir);
       if (kept.length > 0) {
-        throw new Error(`${(err as Error).message}. An earlier --bootstrap had its ack accepted and could not move its ` +
+        throw new Error(`${(err as Error).message}. An earlier --bootstrap had its join accepted and could not move its ` +
           `files into place: they are kept in ${kept.join(', ')} (see the ${applyBundleMod.COMMIT_FAILED_MARKER} file ` +
-          `there). Move them to ${tlsDir} and ${applied.configPath} by hand, delete that directory, then start the core ` +
+          `there). Move them to ${tlsDir} and ${staged.configPath} by hand, delete that directory, then start the core ` +
           'without --bootstrap.');
       }
       throw err;
     }
 
     try {
-      applied.commit();
+      staged.commit();
     } catch (err) {
       const message = (err as Error).message;
       // Kept by the next runs (the supervisor restarting the same command) until the operator finishes the move.
-      const kept = applyBundleMod.markCommitFailed(applied.stagingDir, message);
-      throw new Error(`ack accepted (the join token is spent) but moving the staged files into place failed: ${message}. ` +
-        `The files are in ${applied.stagingDir}${kept ? ' (kept by later runs)' : ''}: move them to ${tlsDir} and ` +
-        `${applied.configPath} by hand, delete that directory, then start the core without --bootstrap.`);
+      const kept = applyBundleMod.markCommitFailed(staged.stagingDir, message);
+      throw new Error(`${staged.kind === 'request' ? 'join' : 'ack'} accepted (the join token is spent) but moving the staged files into place failed: ${message}. ` +
+        `The files are in ${staged.stagingDir}${kept ? ' (kept by later runs)' : ''}: move them to ${tlsDir} and ` +
+        `${staged.configPath} by hand, delete that directory, then start the core without --bootstrap.`);
     }
   } catch (err) {
     if (usesPassphraseFile) {
       log(`Warning: the bundle ${bundlePath} and its passphrase file ${passphraseFile} are still on this disk: ` +
-        'together they hold the platform admin key and a node identity. Delete both, or keep them on separate media until the retry.');
+        (applied?.kind === 'request'
+          ? 'together they let a host join the platform while the bundle\'s join token is unused. '
+          : 'together they hold the platform admin key and a node identity. ') +
+        'Delete both, or keep them on separate media until the retry.');
     }
     throw err;
   }
   log(`Wrote ${applied.configPath}`);
   log(`Wrote TLS files in ${tlsDir}`);
 
-  const bundleDeleted = deleteSpentBundle(bundlePath, log);
+  const bundleDeleted = deleteSpentBundle(bundlePath, log, applied.kind === 'request');
   if (usesPassphraseFile) {
     log(`The passphrase file ${passphraseFile} is no longer needed and was not removed: delete it.`);
   }
 
-  return {
+  const result: ConsumeResult = {
     coreId: applied.coreId,
-    ackResponse: ackResponse.body,
+    ackResponse: ackResponse?.body ?? null,
     configPath: applied.configPath,
     previousGeneratedOverrideBackup: applied.previousGeneratedOverrideBackup,
-    tlsPaths: applied.tlsPaths,
+    tlsPaths: { ...applied.tlsPaths },
     bundleDeleted
   };
+  if (joinedCertFingerprint != null) result.joinedCertFingerprint = joinedCertFingerprint;
+  return result;
 }
 
 /** What `applyBundle.appliedBundle` finds in place (its non-problem answer). */
@@ -284,7 +328,8 @@ function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphra
   // has matched against the node certificate in place.
   if (inPlace.recordedBundleSha256 != null && inPlace.recordedFingerprint != null &&
       applyBundleMod.bundleFileSha256(armoredBundle) === inPlace.recordedBundleSha256) {
-    const bundleDeleted = deleteSpentBundle(bundlePath, log);
+    // Whether it carried secrets is not known without its passphrase: warned as if it did.
+    const bundleDeleted = deleteSpentBundle(bundlePath, log, false);
     return alreadyAppliedResult(inPlace, bundleDeleted, `The bundle ${bundlePath} is the one an earlier --bootstrap ` +
       `applied: this core already holds it (core ${inPlace.coreId}, the same bundle file)`, log);
   }
@@ -296,12 +341,16 @@ function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphra
       `a bundle an earlier --bootstrap applied (core ${inPlace.coreId}): telling whether it is the same one needs its ` +
       'passphrase. If the earlier join is the one intended, start without --bootstrap (and delete the bundle file).');
   }
-  const bundle = applyBundleMod.decryptBundle(armoredBundle, resolved);
-  const fingerprint = applyBundleMod.sha256Fingerprint(bundle.node.certPem);
-  if (fingerprint === inPlace.nodeCertFingerprint) {
-    const bundleDeleted = deleteSpentBundle(bundlePath, log);
-    return alreadyAppliedResult(inPlace, bundleDeleted, `The bundle ${bundlePath} is the one an earlier --bootstrap ` +
-      `applied: this core already holds it (core ${inPlace.coreId}, the same node certificate)`, log);
+  const bundle = applyBundleMod.decryptBundle(armoredBundle, resolved) as { version: number; node: { id: string; certPem?: string } };
+  const request = typeof bundle.node.certPem !== 'string';
+  if (!request) {
+    // The certificate in place, or the one the apply recorded (renewed since: `appliedBundle` followed the chain).
+    const fingerprint = applyBundleMod.sha256Fingerprint(bundle.node.certPem as string);
+    if (fingerprint === inPlace.nodeCertFingerprint || fingerprint === inPlace.recordedFingerprint) {
+      const bundleDeleted = deleteSpentBundle(bundlePath, log, false);
+      return alreadyAppliedResult(inPlace, bundleDeleted, `The bundle ${bundlePath} is the one an earlier --bootstrap ` +
+        `applied: this core already holds it (core ${inPlace.coreId}, the same node certificate)`, log);
+    }
   }
   if (bundle.node.id !== inPlace.coreId) {
     const was = inPlace.coreId;
@@ -313,6 +362,13 @@ function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphra
       'if it is in the Raft node list, remove it from Raft (see SINGLE-TO-MULTIPLE.md); in either case run ' +
       `\`bin/bootstrap.js revoke-token ${was} --ip <its ip>\` on the issuing core; then move this host's ` +
       'bootstrap-config.yml, TLS files and rqlite data directory aside and run this command again.');
+  }
+  if (request) {
+    // A version 8 bundle carries no certificate: not the recorded file, so another bundle (a re-issue).
+    log(`The bundle ${bundlePath} is a version ${bundle.version} bundle for core ${inPlace.coreId}, not the bundle file ` +
+      'the earlier --bootstrap applied (a re-issued bundle): it is applied as a new join, and replaces the files in place ' +
+      'only once the CA holder answers its join request.');
+    return null;
   }
   log(`The bundle ${bundlePath} carries another node certificate for core ${inPlace.coreId} than the one in place ` +
     '(a re-issued bundle): it is applied as a new join, and replaces the files in place only once the issuing core ' +
@@ -335,18 +391,90 @@ function alreadyAppliedResult (done: AppliedInPlace, bundleDeleted: boolean, wha
   };
 }
 
-/** Delete a bundle whose token was spent; a failure is a warning (the file holds secrets). */
-function deleteSpentBundle (bundlePath: string, log: (msg: string) => void): boolean {
+/**
+ * Delete a bundle whose token was spent; a failure is a warning (a bundle of
+ * the earlier form holds secrets; a version 8 bundle, its token used, holds
+ * nothing of value).
+ */
+function deleteSpentBundle (bundlePath: string, log: (msg: string) => void, requestBundle: boolean): boolean {
   try {
     fs.unlinkSync(bundlePath);
     log(`Deleted bundle file ${bundlePath} (token has been burned).`);
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    log(`Warning: could not delete bundle file ${bundlePath}: ${message}. It holds the platform secrets and a node ` +
-      'identity: remove it from this host (or from the mount it comes from).');
+    log(`Warning: could not delete bundle file ${bundlePath}: ${message}. ` + (requestBundle
+      ? 'Its join token is used and it holds no secret: remove it from this host anyway (or from the mount it comes from).'
+      : 'It holds the platform secrets and a node identity: remove it from this host (or from the mount it comes from).'));
     return false;
   }
+}
+
+/** The transport trust of the requests to the issuing core: the cluster CA pinned, or the system CA store (empty string). */
+function transportCa ({ caCertPem, trustSystemCa, log }: { caCertPem: string; trustSystemCa: boolean; log: (msg: string) => void }): string {
+  if (!trustSystemCa) return caCertPem;
+  log('ack-trust-system-ca: verifying the issuing core against the system CA store ' +
+    '(transport trust = DNS + public CA; join token remains the authenticator)');
+  return '';
+}
+
+/**
+ * The join of a version 8 bundle: the clock check, then the join request
+ * (built once: the MAC of the join token over this core's certificate
+ * request, an ephemeral X25519 key, the time and a nonce), sent to the
+ * bundle's joinUrl and retried as is after a network error (`JOIN_RETRIES`
+ * times), then the answer opened with the ephemeral key and the token.
+ * Throws with what the operator does next; returns the opened grant.
+ */
+async function checkClockAndJoin ({ applied, trustSystemCa, clockSkewSeconds, clockProbe, httpClient, joinRetryDelayMs, log }: {
+  applied: StagedRequest; trustSystemCa: boolean; clockSkewSeconds: number; clockProbe: ClockProbe; httpClient: HttpClient; joinRetryDelayMs: number; log: (msg: string) => void
+}): Promise<Record<string, unknown>> {
+  const ca = transportCa({ caCertPem: applied.bundle.cluster.ca.certPem, trustSystemCa, log });
+  // Before the request: once answered, the token is used.
+  await checkClockSkew({ origin: new URL(applied.joinUrl).origin, caCertPem: ca, clockSkewSeconds, clockProbe, log });
+
+  const { request, ephPrivateKey, sealKey, requestHash } = JoinGrant.createJoinRequest({
+    token: applied.joinToken, coreId: applied.coreId, csrPem: applied.csrPem
+  });
+  log(`Sending the join request to ${applied.joinUrl} ...`);
+  let response: HttpResponse | null = null;
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt <= JOIN_RETRIES && response == null; attempt++) {
+    if (attempt > 0) {
+      log(`join request to ${applied.joinUrl} failed (${lastError?.message}): sending the same request again (retry ${attempt} of ${JOIN_RETRIES})`);
+      if (joinRetryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, joinRetryDelayMs));
+    }
+    try {
+      response = await httpClient(applied.joinUrl, request as unknown as Record<string, unknown>, ca);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+  if (response == null) {
+    throw new Error(`join request to ${applied.joinUrl} failed ${JOIN_RETRIES + 1} times: ${lastError?.message}. If the CA holder ` +
+      'received one of them, the join token is used and running this command again is refused: then issue a new bundle ' +
+      `(\`bin/bootstrap.js new-core --id ${applied.coreId} --ip <ip> --replace\` on the issuing core).`);
+  }
+  if (response.statusCode !== 200) {
+    const what = response.statusCode === 503
+      ? 'the CA holder cannot sign node certificates now (its log says why); the join token was not used: run this command again once it can'
+      : response.statusCode === 404
+        ? 'the issuing core does not serve the join route (it runs an earlier release: upgrade the CA holder first); the join token was not used'
+        : 'the CA holder refused the join request (its log says why: a token unknown, expired, revoked or already used, or a ' +
+          'request it could not verify)';
+    throw new Error(`join refused: HTTP ${response.statusCode}: ${JSON.stringify(response.body)}: ${what}`);
+  }
+  try {
+    return JoinGrant.openGrant(response.body, { ephPrivateKey, sealKey, requestHash });
+  } catch (err) {
+    throw new Error(`join grant refused: ${(err as Error).message}. ${usedTokenAdvice(applied.coreId)}`);
+  }
+}
+
+/** What to do after an answer this core refused: the token is used on the CA holder. */
+function usedTokenAdvice (coreId: string): string {
+  return `The join token is used: issue a new bundle on the issuing core (\`bin/bootstrap.js new-core --id ${coreId} ` +
+    '--ip <ip> --replace`), and find out why: its log names the certificate it issued.';
 }
 
 type StagedLike = { bundle: { cluster: { ca: { certPem: string } } }; ackUrl: string; coreId: string; joinToken: string; tlsFingerprint: string };

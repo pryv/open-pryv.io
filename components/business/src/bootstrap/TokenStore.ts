@@ -11,9 +11,10 @@ const require = createRequire(import.meta.url);
 /**
  * One-time join-token lifecycle.
  *
- * Tokens are minted by the bootstrap CLI on the issuing core and consumed
- * by that same core's ack endpoint when the new core calls back to confirm
- * it has joined. Scope is single-core: tokens are stored in a
+ * Tokens are minted by the bootstrap CLI on the issuing core (the CA holder)
+ * and used by that same core's join route (`mintJoin` / `consumeJoin`, the
+ * token of a version 8 bundle) or, for a bundle of the earlier form, its ack
+ * route (`mint` / `consume`). Scope is single-core: tokens are stored in a
  * local JSON file on the issuing core's filesystem, the same machine that
  * already holds the cluster CA private key (see ClusterCA.ts). No need to
  * put them in PlatformDB: they're never verified anywhere else.
@@ -344,6 +345,46 @@ class TokenStore {
       }
       if (count > 0) this._save(store);
       return count;
+    });
+  }
+
+  /**
+   * What the store holds for `coreId`, by kind: join tokens (`id:` entries,
+   * version 8 bundles) and ack tokens (hash entries, bundles of the earlier
+   * form), each unused (neither consumed nor expired), expired unused, or
+   * used. A used entry is kept until `purge`. Reads only.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  usageByCoreId (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.usageByCoreId: coreId is required');
+    const out = {
+      join: { unused: 0, expired: 0, used: 0 },
+      ack: { unused: 0, expired: 0, used: 0 }
+    };
+    for (const [key, e] of Object.entries(this._load().tokens)) {
+      if (e.coreId !== coreId) continue;
+      const kind = key.startsWith(JOIN_KEY_PREFIX) ? out.join : out.ack;
+      if (e.consumedAt != null) kind.used++;
+      else if (e.expiresAt <= now) kind.expired++;
+      else kind.unused++;
+    }
+    return out;
+  }
+
+  /**
+   * Revoke one join token (by its id) if it has not been used. Returns true
+   * when an entry was removed.
+   */
+  revokeJoin (tokenId: string): boolean {
+    if (!isTokenId(tokenId)) return false;
+    return this._locked(() => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (entry == null || entry.consumedAt != null) return false;
+      delete store.tokens[JOIN_KEY_PREFIX + tokenId];
+      this._save(store);
+      return true;
     });
   }
 

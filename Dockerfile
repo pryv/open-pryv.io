@@ -23,10 +23,14 @@ WORKDIR /app
 # Debian security updates on top of the pinned base (the Node pin above keeps
 # the base image itself from moving), then the build deps for the native
 # modules (better-sqlite3, sharp) and curl for the rqlite download; all three
-# are purged again below.
+# are purged again below. The openssl command stays: the cluster CA holder
+# creates the CA and signs node certificates with it, and a joining core
+# creates its node key and certificate request with it. Installed by name so
+# the autoremove below keeps it whatever the base image or the build tools
+# brought in.
 RUN apt-get update && \
     apt-get upgrade -y && \
-    apt-get install -y python3 build-essential curl && \
+    apt-get install -y python3 build-essential curl openssl && \
     rm -rf /var/lib/apt/lists/*
 
 # rqlite — mandatory (rqlite is the only platform engine in v2).

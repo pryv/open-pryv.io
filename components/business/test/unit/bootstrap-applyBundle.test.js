@@ -622,6 +622,103 @@ describe('[APPLYBUNDLE] applyBundle', function () {
   });
 });
 
+describe('[APGR] a version 8 bundle: staging with this core\'s key, the checks of the grant', function () {
+  this.timeout(20_000);
+  const crypto = require('node:crypto');
+  const NodeKey = require('../../src/bootstrap/NodeKey.ts');
+  const JoinGrant = require('../../src/bootstrap/JoinGrant.ts');
+  let tmp, ca;
+  const SECRETS = { auth: { adminAccessKey: 'admin-key-0123456789abcdef0123', filesReadTokenSecret: 'files-secret-0123456789abcdef0' } };
+
+  before(function () {
+    try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); } catch { this.skip(); }
+  });
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-apply8-'));
+    ca = new ClusterCA({ dir: path.join(tmp, 'ca') });
+    ca.ensure();
+  });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const requestBundle = () => Bundle.assembleRequest({
+    cluster: { domain: 'mc.example.com', joinUrl: 'https://core-a.mc.example.com/system/admin/cores/join', joinToken: JoinGrant.newJoinToken().token, caCertPem: ca.getCACertPem() },
+    node: { id: 'core-b', ip: '203.0.113.7' },
+    rqlite: { raftPort: 4002, httpPort: 4001 }
+  });
+
+  it('[APGR1] staging generates the node key (0600) and a request for it; nothing reaches the TLS directory before a grant; applyBundle refuses the bundle', async () => {
+    const armored = BundleEncryption.encrypt(requestBundle(), PASSPHRASE);
+    const configDir = path.join(tmp, 'config');
+    const tlsDir = path.join(tmp, 'tls');
+    const staged = await applyBundleMod.stageBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir });
+    assert.equal(staged.kind, 'request');
+    assert.equal(staged.joinUrl, 'https://core-a.mc.example.com/system/admin/cores/join');
+    const keyPath = path.join(staged.stagingDir, 'node.key');
+    assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(staged.stagingDir).mode & 0o777, 0o700);
+    const check = NodeKey.checkRequest(staged.csrPem, { coreId: 'core-b' });
+    assert.equal(check.ok, true);
+    assert.equal(check.keyHash, NodeKey.publicKeyHash(crypto.createPublicKey(fs.readFileSync(keyPath, 'utf8'))), 'the request is for the staged key');
+    assert.deepEqual(fs.readdirSync(staged.stagingDir), ['node.key']);
+    assert.equal(fs.existsSync(tlsDir), false);
+    assert.throws(() => staged.commit(), /no join grant was applied: nothing to commit/);
+    staged.discard();
+    assert.equal(fs.existsSync(configDir), false);
+    await assert.rejects(applyBundleMod.applyBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir }),
+      /a version 8 bundle is applied through its join request/);
+    assert.equal(fs.existsSync(configDir), false);
+    assert.equal(fs.existsSync(tlsDir), false);
+  });
+
+  it('[APGR2] checkGrant refuses each defect of the answer; a sound one gives the certificate and the secrets', () => {
+    const bundle = requestBundle();
+    const { keyPem, csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const signed = ca.signCsr({ csrPem, coreId: 'core-b', ip: '203.0.113.7', hostname: 'core-b.mc.example.com', days: 30 });
+    const good = { certPem: signed.certPem, caCertPem: ca.getCACertPem(), secretsVersion: 7, platformSecrets: SECRETS };
+    const ok = applyBundleMod.checkGrant({ grant: good, bundle, keyPem });
+    assert.equal(ok.certPem, signed.certPem);
+    assert.deepEqual(ok.platformSecrets, SECRETS);
+
+    const other = new ClusterCA({ dir: path.join(tmp, 'other-ca') });
+    other.ensure();
+    const otherKey = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const forOtherKey = ca.signCsr({ csrPem: otherKey.csrPem, coreId: 'core-b', days: 30 }).certPem;
+    const fromOtherCa = other.signCsr({ csrPem, coreId: 'core-b', days: 30 }).certPem;
+    const coreC = NodeKey.createKeyAndRequest({ coreId: 'core-c' });
+    const forCoreC = ca.signCsr({ csrPem: coreC.csrPem, coreId: 'core-c', days: 30 }).certPem;
+    const cert = new crypto.X509Certificate(signed.certPem);
+    const refusals = [
+      [{ grant: null }, /the answer is not an object/],
+      [{ grant: { ...good, certPem: undefined } }, /carries no node certificate/],
+      [{ grant: { ...good, certPem: 'nope' } }, /the node certificate cannot be read/],
+      [{ grant: { ...good, certPem: fromOtherCa } }, /not issued by the cluster CA of the bundle/],
+      [{ grant: { ...good, certPem: forCoreC }, keyPem: coreC.keyPem }, /not for core core-b \(subject CN=core-c\)/],
+      [{ grant: { ...good, certPem: forOtherKey } }, /not for the key this core generated/],
+      [{ grant: good, now: Date.parse(cert.validFrom) - 6 * 60 * 1000 }, /not valid now/],
+      [{ grant: good, now: Date.parse(cert.validTo) + 1000 }, /not valid now/],
+      [{ grant: { ...good, caCertPem: other.getCACertPem() } }, /names another cluster CA than the bundle/],
+      [{ grant: { ...good, secretsVersion: 8 } }, /platform secrets of version 8: this binary knows versions 1 to 7/],
+      [{ grant: { ...good, secretsVersion: undefined } }, /platform secrets of version undefined/],
+      [{ grant: { ...good, platformSecrets: { auth: { adminAccessKey: 'x' } } } }, /join grant refused: platformSecrets\.auth\.filesReadTokenSecret is required/],
+      [{ grant: { ...good, secretsVersion: 6, platformSecrets: { ...SECRETS, mfa: { totpSecretsKey: Buffer.alloc(32, 1).toString('base64') } } } }, /a version 6 bundle carries a field of version 7/]
+    ];
+    for (const [over, re] of refusals) {
+      assert.throws(() => applyBundleMod.checkGrant({ bundle, keyPem, ...over }), re, String(re));
+    }
+    // A start of validity a little ahead (the CA holder's clock) is accepted.
+    assert.ok(applyBundleMod.checkGrant({ grant: good, bundle, keyPem, now: Date.parse(cert.validFrom) - 60 * 1000 }));
+  });
+
+  it('[APGR3] applying a bundle of the earlier form removes a renewals.json left by an earlier join by request (its key came in the bundle)', async () => {
+    const tlsDir = path.join(tmp, 'tls');
+    fs.mkdirSync(tlsDir);
+    fs.writeFileSync(path.join(tlsDir, 'renewals.json'), applyBundleMod.renewalsText({ keyGeneratedHere: true, chain: [] }));
+    await applyBundleMod.applyBundle({ armoredBundle: makeArmoredBundle(path.join(tmp, 'ca')), passphrase: PASSPHRASE, configDir: path.join(tmp, 'config'), tlsDir });
+    assert.equal(fs.existsSync(path.join(tlsDir, 'renewals.json')), false);
+    assert.equal(applyBundleMod.readRenewals(tlsDir), null);
+  });
+});
+
 function makeArmoredBundleWithDomain (ca, domain, joinAddresses = null) {
   ca.ensure();
   const { certPem, keyPem } = ca.issueNodeCert({ coreId: 'core-b', ip: '203.0.113.7' });

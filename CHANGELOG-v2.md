@@ -2,8 +2,36 @@
 
 ## Unreleased
 
-### Cluster: the CA holder's join route (join by certificate request; not used by join bundles yet)
+### Cluster: a new core joins by certificate request (bundle version 8, no secret and no key in the bundle)
 
+- **Bundle version 8.** `bin/bootstrap.js new-core` now writes a request ticket: the URL of the CA holder's join
+  route, the cluster CA certificate, the new core's identity and a single-use join token. It carries no platform
+  secret (no admin key) and no node certificate or key. The CLI prints the join URL instead of the ack URL, and
+  checks this core's platform secrets as a joining core checks them before writing anything.
+- **The join.** `bin/master.js --bootstrap <bundle>` on the new core generates its own node key (P-256, 0600) and a
+  certificate request, sends it to `POST /system/admin/cores/join` (below), retries the same request after a
+  network error (3 times), opens the answer and checks it before writing anything: the certificate is for its key,
+  issued by the bundle's cluster CA, for its core id, valid now; the platform secrets are well formed. Then the files
+  are moved into place as before. Any failure leaves no key and no secret on disk. The CA holder must be running and
+  reachable at its join URL during the join, and it sends the platform secrets it runs with at that moment (a secret
+  rotated after `new-core` is the current one). The node certificate's lifetime is `cluster.ca.nodeCertDays` on the
+  CA holder (365 days). `--bootstrap-ack-trust-system-ca` applies to the join request.
+- **`revoke-token` is a real back-out for a bundle not used yet**: the bundle carries nothing else of value. Its
+  output now says which case applies: the back-out of an unused version 8 bundle; a token of that core id already
+  used (revoking does not undo a join: remove the core, rotate if its host is not yours); or the token of a bundle of
+  the earlier form, whose secrets and node certificate stay valid. "Revoked N unused token(s)" replaces "Revoked N
+  active token(s)".
+- **The CA holder's server reads the CA.** It signs the joining core's certificate, so the CA directory must be
+  readable by the server's user. Run as root (in the Docker image, a `docker exec` without `-u node`),
+  `new-core` and `init-ca-holder` hand the CA directory to the owner of the join-token store's directory and say
+  so; a CA the server cannot read answers the joining core `503 ca-unavailable` (the token is not used).
+- **Compatibility.** A core of an earlier release refuses a version 8 bundle (unknown version): the new core runs
+  this release or a later one. A core of this release still joins with a bundle of the earlier form (version 1 to
+  7, an ack to `POST /system/admin/cores/ack`, which stays until the next major). Upgrade the CA holder first: a
+  joining core of this release told by the issuing core that it has no join route (404) says so.
+- `bootstrap-config.yml` of a core joined this way is accompanied by `renewals.json` in its TLS directory (its key
+  was generated here, the fingerprints of its node certificates); a restart with `--bootstrap` accepts a node
+  certificate renewed from the one the join installed.
 - **NEW** `POST /system/admin/cores/join`, served by the core that holds the cluster CA. A joining core sends a
   certificate request for a key it generated itself: `{ v: 1, tokenId, coreId, csrPem, ephPub, ts, nonce, mac }`,
   authenticated by an HMAC-SHA256 under a key derived from its one-time join token (the token itself never
@@ -19,9 +47,10 @@
   reason is in the CA holder's log); `503 ca-unavailable` when the core cannot sign (no readable cluster CA, or not
   the one its rqlited trusts) or holds no usable platform secrets, the token left unused. A refusal is a log line,
   never a stored record; an accepted join is in the platform trail as `system.cores.join`, with the core id only.
-- `bin/bootstrap.js new-core` still issues the current bundle, and `POST /system/admin/cores/ack` is unchanged.
-  The tokens of this route live in the same file (`cluster.tokens.path`), under keys a core of an earlier release
-  never matches, so it keeps reading the file.
+- `POST /system/admin/cores/ack` is unchanged. The tokens of the join route live in the same file
+  (`cluster.tokens.path`), under keys a core of an earlier release never matches, so it keeps reading the file.
+- The Docker image keeps the `openssl` command installed (the CA holder signs with it, a joining core creates its key
+  and request with it).
 
 ### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
 

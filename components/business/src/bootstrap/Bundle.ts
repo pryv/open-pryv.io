@@ -4,22 +4,36 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import type {} from 'node:fs';
+import { parseJoinToken } from './JoinGrant.ts';
+import { HOST_LABELS } from './NodeKey.ts';
 
 /**
  * Bootstrap bundle schema, assembly and validation.
  *
- * The bundle is the trust boundary between an existing core and a new one:
- * it carries the platform-wide secrets, the new core's identity, the mTLS
- * material and a one-time join token. It is produced by the CLI on the
- * existing core, encrypted with a per-invocation passphrase
- * (see BundleEncryption.ts) and consumed on the new core by
+ * The bundle is what an existing core gives a new one to join the platform.
+ * It is produced by the CLI on the CA holder, encrypted with a per-invocation
+ * passphrase (see BundleEncryption.ts) and consumed on the new core by
  * `bin/master.js --bootstrap`.
+ *
+ * Version 8 (`assembleRequest`, what `new-core` issues) is a request ticket:
+ * the URL of the CA holder's join route, the cluster CA certificate (public),
+ * the new core's identity parameters and a single-use join token. No platform
+ * secret, no node key: the new core generates its key, sends a certificate
+ * request authenticated by the token (`POST /system/admin/cores/join`) and
+ * receives its certificate and the platform secrets in a sealed answer
+ * (JoinGrant.ts). Once its token is used, revoked or expired, a version 8
+ * bundle is worth nothing.
+ *
+ * Versions 1 to 7 (`assemble`, the earlier form) carried every platform
+ * secret, the node certificate and its private key, and a token for the ack
+ * (`POST /system/admin/cores/ack`). A joining core still reads them (a CA
+ * holder of an earlier release, a bundle issued before the upgrade); `new-core`
+ * no longer issues them.
  *
  * The schema is versioned. Consumers accept any bundle whose version is in
  * 1..BUNDLE_VERSION (forward-compat is rejected loudly so a downgrade can't
- * silently strip a field). Producers emit version 6, or 7 when the bundle
- * carries a field of v7 (see below).
+ * silently strip a field). Before version 8, producers emitted version 6, or
+ * 7 when the bundle carried a field of v7 (see below).
  *
  * v1: original shape.
  * v2: optional `platformSecrets.letsEncrypt.atRestKey`: base64 32-byte
@@ -69,15 +83,25 @@ import type {} from 'node:fs';
  *     when the issuing core has it set; the joiner copies it into its
  *     bootstrap config.
  *
- * Since v7 the issuer stamps the lowest version that carries what the bundle
+ * Since v7 the issuer stamped the lowest version that carries what the bundle
  * holds (6 when none of the v7 fields is present), so a platform without them
- * keeps joining cores of the release before; a joiner still refuses a version
+ * kept joining cores of the release before; a joiner still refuses a version
  * it does not know, and a bundle carrying a field its version does not have.
+ * v8: the request ticket described above. A joiner of an earlier release
+ *     refuses it (unknown version): the new core runs this release or a later
+ *     one.
  */
 
-const BUNDLE_VERSION = 7;
-/** The version stamped on a bundle without any field of v7. */
+const BUNDLE_VERSION = 8;
+/** The version of a request bundle (`assembleRequest`). */
+const REQUEST_VERSION = 8;
+/** The version stamped on a bundle of the earlier form without any field of v7. */
 const BASE_VERSION = 6;
+/**
+ * The latest version of the platform secrets' fields: those of a version 7
+ * bundle, also what a join grant carries (`secretsVersion`).
+ */
+const SECRETS_VERSION = 7;
 
 // The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
 // (kept here so this module stays free of dependencies).
@@ -90,6 +114,8 @@ const REQUIRED_NODE = ['id', 'certPem', 'keyPem'];
 const REQUIRED_PLATFORM_SECRETS = ['auth'];
 const REQUIRED_AUTH_SECRETS = ['adminAccessKey', 'filesReadTokenSecret'];
 const REQUIRED_RQLITE = ['raftPort', 'httpPort'];
+const REQUIRED_REQUEST_TOP_LEVEL = ['version', 'issuedAt', 'cluster', 'node', 'rqlite'];
+const REQUIRED_REQUEST_CLUSTER = ['domain', 'joinUrl', 'joinToken', 'ca'];
 
 type PeerSecrets = { peerKey: string; peerAuth: string };
 type RqliteAuthSecrets = { username: string; password: string; enforce: boolean };
@@ -121,6 +147,7 @@ type PlatformSecretsAssembled = {
   account?: { transferIdentitySecretsKey: string };
 };
 
+/** A bundle of versions 1 to 7 (the earlier form: secrets, node certificate and key, ack token). */
 type BundleShape = {
   version: number;
   issuedAt: string;
@@ -130,13 +157,30 @@ type BundleShape = {
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
 };
 
+/** A version 8 bundle: a request ticket (no secret, no key). */
+type RequestBundleShape = {
+  version: number;
+  issuedAt: string;
+  cluster: { domain: string; joinUrl: string; joinToken: string; ca: { certPem: string } };
+  node: { id: string; ip: string | null; hosting: string | null; url: string | null };
+  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
+};
+
+type RequestAssembleInput = {
+  cluster: { domain: string; joinUrl: string; joinToken: string; caCertPem: string };
+  node: { id: string; ip?: string | null; hosting?: string | null; url?: string | null };
+  rqlite?: { raftPort?: number; httpPort?: number; joinAddresses?: string[] | null };
+};
+
 // `host:port` (an IPv6 host in brackets): what rqlited's `-join` takes.
 const RAFT_ADDRESS_RE = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):\d{1,5}$/;
 const MAX_JOIN_ADDRESSES = 16;
 
 /**
- * Assemble a bundle object (latest version, `issuedAt` now) from its
- * inputs. No I/O. Throws when a required input is missing.
+ * Assemble a bundle of the earlier form (version 6, or 7 with a field of v7;
+ * `issuedAt` now) from its inputs: what `new-core` issued before version 8,
+ * kept for the joiners' tests of those bundles. No I/O. Throws when a
+ * required input is missing.
  *
  * @param input.cluster
  * @param input.cluster.domain - e.g. 'mc.example.com' ('' for DNSless multi-core)
@@ -244,6 +288,63 @@ function assemble (input: AssembleInput): BundleShape {
   };
 }
 
+/**
+ * Assemble a version 8 bundle (a request ticket, `issuedAt` now): the join
+ * route's URL, the single-use join token (`<tokenId>.<secret>`, see
+ * JoinGrant.ts), the cluster CA certificate, the new core's identity and
+ * its rqlite ports. No I/O. Throws when an input is missing or malformed.
+ *
+ * @param input.cluster.domain - e.g. 'mc.example.com' ('' for DNSless multi-core)
+ * @param input.cluster.joinUrl - `<CA holder URL>/system/admin/cores/join`
+ * @param input.cluster.joinToken - from `TokenStore.mintJoin`
+ * @param input.cluster.caCertPem - cluster CA certificate (PEM)
+ * @param input.node.id - core id
+ * @param [input.node.ip=null]
+ * @param [input.node.hosting=null]
+ * @param [input.node.url=null] - explicit core.url for DNSless multi-core
+ * @param [input.rqlite] - as for `assemble`
+ */
+function assembleRequest (input: RequestAssembleInput): RequestBundleShape {
+  if (!input || typeof input !== 'object') {
+    throw new Error('Bundle.assembleRequest: input is required');
+  }
+  requireAll(input, ['cluster', 'node'], 'input');
+  requireAll(input.cluster, ['domain', 'joinUrl', 'joinToken', 'caCertPem'], 'cluster');
+  requireAll(input.node, ['id'], 'node');
+  const rqlite = input.rqlite || {};
+  const rqliteOut: RequestBundleShape['rqlite'] = {
+    raftPort: rqlite.raftPort ?? 4002,
+    httpPort: rqlite.httpPort ?? 4001
+  };
+  if (rqlite.joinAddresses != null && rqlite.joinAddresses.length > 0) {
+    rqliteOut.joinAddresses = [...rqlite.joinAddresses];
+  }
+  const bundle: RequestBundleShape = {
+    version: REQUEST_VERSION,
+    issuedAt: new Date().toISOString(),
+    cluster: {
+      domain: input.cluster.domain,
+      joinUrl: input.cluster.joinUrl,
+      joinToken: input.cluster.joinToken,
+      ca: { certPem: input.cluster.caCertPem }
+    },
+    node: {
+      id: input.node.id,
+      ip: input.node.ip ?? null,
+      hosting: input.node.hosting ?? null,
+      url: input.node.url ?? null
+    },
+    rqlite: rqliteOut
+  };
+  validateRequest(bundle, 'Bundle.assembleRequest');
+  return bundle;
+}
+
+/** Whether a validated bundle is a version 8 request ticket (no secret, no key). */
+function isRequestBundle (bundle: BundleShape | RequestBundleShape): bundle is RequestBundleShape {
+  return bundle.version >= REQUEST_VERSION;
+}
+
 /** Whether the platform secrets hold a field of v7. */
 function hasV7Fields (platformSecrets: Record<string, unknown>): boolean {
   const auth = platformSecrets.auth as Record<string, unknown> | undefined;
@@ -303,20 +404,28 @@ function validateJoinAddresses (value: unknown, context: string): void {
 }
 
 /**
- * Validate a decoded bundle. Called on the new core before any secret is
- * consumed: refuses malformed payloads and versions this binary does not
- * know (newer than BUNDLE_VERSION). Throws descriptive Errors on failure;
- * returns the bundle as given.
+ * Validate a decoded bundle. Called on the new core before anything is
+ * written or sent: refuses malformed payloads and versions this binary does
+ * not know (newer than BUNDLE_VERSION). A version 8 bundle is checked as a
+ * request ticket (and refused when it carries a secret or a key); versions 1
+ * to 7 as the earlier form. Throws descriptive Errors on failure; returns
+ * the bundle as given.
  */
-function validate (bundleIn: unknown): BundleShape {
+function validate (bundleIn: unknown): BundleShape | RequestBundleShape {
   if (!bundleIn || typeof bundleIn !== 'object') {
     throw new Error('Bundle.validate: not an object');
   }
+  const version = (bundleIn as { version?: unknown }).version;
+  if (version == null) throw new Error('Bundle.validate: bundle.version is required');
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > BUNDLE_VERSION) {
+    throw new Error(`Bundle.validate: unsupported version ${version} (this binary understands versions 1..${BUNDLE_VERSION})`);
+  }
+  if (version === REQUEST_VERSION) {
+    validateRequest(bundleIn, 'Bundle.validate');
+    return bundleIn as RequestBundleShape;
+  }
   const bundle = bundleIn as BundleShape;
   requireAll(bundle, REQUIRED_TOP_LEVEL, 'bundle');
-  if (!Number.isInteger(bundle.version) || bundle.version < 1 || bundle.version > BUNDLE_VERSION) {
-    throw new Error(`Bundle.validate: unsupported version ${bundle.version} (this binary understands versions 1..${BUNDLE_VERSION})`);
-  }
   requireAll(bundle.cluster, REQUIRED_CLUSTER, 'bundle.cluster');
   if (!bundle.cluster.ca || typeof bundle.cluster.ca.certPem !== 'string' || !bundle.cluster.ca.certPem.includes('BEGIN CERTIFICATE')) {
     throw new Error('Bundle.validate: cluster.ca.certPem must be a PEM certificate');
@@ -338,28 +447,62 @@ function validate (bundleIn: unknown): BundleShape {
 }
 
 /**
+ * A version 8 bundle: the request ticket's fields, well formed (the join
+ * URL http(s) without credentials, a join token, the CA certificate, a core
+ * id), and nothing of the earlier form: a platform secret or a node
+ * certificate or key in it is refused (whatever produced it is not this
+ * release's issuer).
+ */
+function validateRequest (bundleIn: unknown, context: string): void {
+  const fail = (message: string): never => { throw new Error(`${context}: ${message}`); };
+  const bundle = bundleIn as RequestBundleShape & Record<string, unknown>;
+  requireAll(bundle, REQUIRED_REQUEST_TOP_LEVEL, 'bundle');
+  if (bundle.version !== REQUEST_VERSION) fail(`a request bundle is version ${REQUEST_VERSION}`);
+  if ('platformSecrets' in bundle) fail(`a version ${REQUEST_VERSION} bundle carries no platform secret (platformSecrets present)`);
+  requireAll(bundle.cluster, REQUIRED_REQUEST_CLUSTER, 'bundle.cluster');
+  if ('ackUrl' in bundle.cluster) fail(`a version ${REQUEST_VERSION} bundle has no ack URL (cluster.ackUrl present)`);
+  if (typeof bundle.cluster.domain !== 'string') fail('cluster.domain must be a string');
+  if (!bundle.cluster.ca || typeof bundle.cluster.ca.certPem !== 'string' || !bundle.cluster.ca.certPem.includes('BEGIN CERTIFICATE')) {
+    fail('cluster.ca.certPem must be a PEM certificate');
+  }
+  let joinUrl: URL | null = null;
+  try { joinUrl = new URL(bundle.cluster.joinUrl); } catch { /* refused below */ }
+  if (joinUrl == null || (joinUrl.protocol !== 'https:' && joinUrl.protocol !== 'http:') || joinUrl.username !== '' || joinUrl.password !== '') {
+    fail('cluster.joinUrl must be an http(s) URL without credentials');
+  }
+  if (parseJoinToken(bundle.cluster.joinToken) == null) fail('cluster.joinToken is not a join token');
+  requireAll(bundle.node, ['id'], 'bundle.node');
+  const node = bundle.node as Record<string, unknown>;
+  if ('certPem' in node || 'keyPem' in node) fail(`a version ${REQUEST_VERSION} bundle carries no node certificate or key (the joining core generates its key)`);
+  if (typeof node.id !== 'string' || !HOST_LABELS.test(node.id)) fail('node.id is not a core id');
+  requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
+  if (bundle.rqlite.joinAddresses !== undefined) validateJoinAddresses(bundle.rqlite.joinAddresses, context);
+}
+
+/**
  * Validate the platform secrets a joining core receives (a bundle's
  * `platformSecrets`, or those of a join grant): `auth.adminAccessKey` and
  * `auth.filesReadTokenSecret` required, every optional field of versions 2
  * to 7 well formed when present, and no field of a version above `version`
- * (the secrets' version: the bundle's, or the grant's `secretsVersion`).
+ * (the secrets' version: the bundle's, or the grant's `secretsVersion`,
+ * 1 to SECRETS_VERSION).
  * Throws descriptive Errors (`<context>: <where>.<field> ...`); returns the
  * secrets as given.
  *
  * @param platformSecrets
- * @param [opts.version=BUNDLE_VERSION]
+ * @param [opts.version=SECRETS_VERSION]
  * @param [opts.context='Bundle.validate'] - start of each error message
  * @param [opts.where='bundle.platformSecrets'] - name of the secrets in the messages
  */
-function validatePlatformSecrets (platformSecrets: unknown, { version = BUNDLE_VERSION, context = 'Bundle.validate', where = 'bundle.platformSecrets' }: { version?: number; context?: string; where?: string } = {}): PlatformSecretsAssembled {
+function validatePlatformSecrets (platformSecrets: unknown, { version = SECRETS_VERSION, context = 'Bundle.validate', where = 'bundle.platformSecrets' }: { version?: number; context?: string; where?: string } = {}): PlatformSecretsAssembled {
   const need = (obj: unknown, keys: readonly string[], at: string): void => {
     if (!obj || typeof obj !== 'object') throw new Error(`${context}: ${at} is not an object`);
     for (const k of keys) {
       if ((obj as Record<string, unknown>)[k] == null) throw new Error(`${context}: ${at}.${k} is required`);
     }
   };
-  if (!Number.isInteger(version) || version < 1 || version > BUNDLE_VERSION) {
-    throw new Error(`${context}: unsupported secrets version ${version} (this binary understands versions 1..${BUNDLE_VERSION})`);
+  if (!Number.isInteger(version) || version < 1 || version > SECRETS_VERSION) {
+    throw new Error(`${context}: unsupported secrets version ${version} (this binary understands versions 1..${SECRETS_VERSION})`);
   }
   need(platformSecrets, REQUIRED_PLATFORM_SECRETS, where);
   const secrets = platformSecrets as PlatformSecretsAssembled;
@@ -456,5 +599,5 @@ function requireAll (obj: unknown, keys: readonly string[], context: string): vo
   }
 }
 
-export { BUNDLE_VERSION, BASE_VERSION, assemble, validate, validatePlatformSecrets, isBase64Key32 };
-export type { PlatformSecretsAssembled };
+export { BUNDLE_VERSION, REQUEST_VERSION, BASE_VERSION, SECRETS_VERSION, assemble, assembleRequest, isRequestBundle, validate, validatePlatformSecrets, isBase64Key32 };
+export type { PlatformSecretsAssembled, BundleShape, RequestBundleShape };

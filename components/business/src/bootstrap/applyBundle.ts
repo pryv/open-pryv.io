@@ -15,6 +15,10 @@ const require = createRequire(import.meta.url);
  *      `bootstrap-config.yml` carrying the cluster identity, platform secrets
  *      and rqlite mTLS pointers in a private directory: inside `configDir`
  *      when this user can write there, else in the system temporary directory.
+ *      A version 8 bundle (a request ticket) carries no certificate, key or
+ *      secret: staging generates this core's node key (0600) and a certificate
+ *      request for it; the files are written once the caller hands in the CA
+ *      holder's answer (`applyGrant`, which checks it first: `checkGrant`).
  *   3. On `commit()`, moves them into `tlsDir` / `configDir`; `discard()`
  *      removes them instead. When `configDir` is not writable (the Docker
  *      image, where it stays root-owned), `bootstrap-config.yml` must already
@@ -22,8 +26,16 @@ const require = createRequire(import.meta.url);
  *      place, then flushed to disk.
  *
  * `stageBundle` leaves the decision to the caller: the consumer commits only
- * after the issuing core accepted the ack, so a refused join leaves no
- * secret and no node key on disk. `applyBundle` stages and commits at once.
+ * after the issuing core accepted the join (the ack of a bundle of the
+ * earlier form, the grant of a version 8 bundle), so a refused join leaves no
+ * secret and no node key on disk. `applyBundle` stages and commits at once (a
+ * bundle of the earlier form only).
+ *
+ * `renewals.json` in `tlsDir` records this core's node certificates after a
+ * join by certificate request: whether its key was generated here and the
+ * chain of certificate fingerprints, oldest first (a renewal appends to it).
+ * `appliedBundle` follows it from the certificate the join recorded to the
+ * one in place.
  *
  * The new core's master process picks the file up automatically: the config
  * loader reads `bootstrap-config.yml` from `baseConfigDir` just below the
@@ -45,23 +57,59 @@ const yaml = require('js-yaml');
 
 const Bundle = require('./Bundle.ts');
 const BundleEncryption = require('./BundleEncryption.ts');
+const NodeKey = require('./NodeKey.ts');
 
-interface BundleShape {
+interface PlatformSecrets {
+  auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
+  letsEncrypt?: { atRestKey?: string };
+  platform?: { piiHmacKey?: string };
+  cluster?: { peerKey: string; peerAuth: string };
+  rqlite?: { auth: { username: string; password: string; enforce: boolean } };
+  accountErasure?: { ledger?: { hmacKey?: string } };
+  mfa?: { totpSecretsKey?: string };
+  account?: { transferIdentitySecretsKey?: string };
+}
+
+/** What `bootstrap-config.yml` is made of: a bundle of the earlier form, or a request bundle with the secrets of its grant. */
+interface ConfigSource {
+  node: { id: string; url?: string | null; ip?: string | null; hosting?: string | null };
+  cluster: { domain?: string };
+  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
+  platformSecrets: PlatformSecrets;
+}
+
+/** A bundle of versions 1 to 7 (the earlier form). */
+interface BundleShape extends ConfigSource {
+  version: number;
   node: { id: string; url: string; ip?: string; hosting?: string; certPem: string; keyPem: string };
   cluster: { ca: { certPem: string }; ackUrl: string; joinToken: string; domain?: string };
-  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
-  platformSecrets: {
-    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
-    letsEncrypt?: { atRestKey?: string };
-    platform?: { piiHmacKey?: string };
-    cluster?: { peerKey: string; peerAuth: string };
-    rqlite?: { auth: { username: string; password: string; enforce: boolean } };
-    accountErasure?: { ledger?: { hmacKey?: string } };
-    mfa?: { totpSecretsKey?: string };
-    account?: { transferIdentitySecretsKey?: string };
-  };
   [k: string]: unknown;
 }
+
+/** A version 8 bundle (a request ticket: no secret, no certificate, no key). */
+interface RequestBundle {
+  version: number;
+  issuedAt: string;
+  node: { id: string; url?: string | null; ip?: string | null; hosting?: string | null };
+  cluster: { ca: { certPem: string }; joinUrl: string; joinToken: string; domain?: string };
+  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
+}
+
+/**
+ * Every platform secret a join grant may carry (placeholder values): the
+ * keys checked against the operator's override-config.yml before a version 8
+ * join, when which of them the CA holder sends is not known yet.
+ */
+const EVERY_GRANT_SECRET: PlatformSecrets = {
+  auth: { adminAccessKey: '-', filesReadTokenSecret: '-', keyRoot: '-', keyRootPrevious: '-' },
+  letsEncrypt: { atRestKey: '-' },
+  platform: { piiHmacKey: '-' },
+  cluster: { peerKey: '-', peerAuth: 'signed' },
+  rqlite: { auth: { username: '-', password: '-', enforce: true } },
+  accountErasure: { ledger: { hmacKey: '-' } },
+  mfa: { totpSecretsKey: '-' },
+  account: { transferIdentitySecretsKey: '-' }
+};
 
 interface TlsPaths { caFile: string; certFile: string; keyFile: string }
 
@@ -90,21 +138,46 @@ const BOOTSTRAP_FILE_NAME = 'bootstrap-config.yml';
 // First line of an override-config.yml written by `--bootstrap` before it had its own file.
 const GENERATED_HEADER = '# Generated by `bin/master.js --bootstrap`';
 const STAGING_PREFIX = '.bootstrap-staging-';
+/** In `tlsDir`: the node certificates of a core joined by certificate request (see the module comment). */
+const RENEWALS_FILE_NAME = 'renewals.json';
+/** How far in the future the start of a granted certificate's validity may be (the CA holder's clock ahead of this one). */
+const GRANT_NOT_BEFORE_SKEW_MS = 5 * 60 * 1000;
 
-interface StagedBundle {
-  bundle: BundleShape;
+interface StagedCommon {
   configPath: string;
   // Set when an override-config.yml generated by an earlier --bootstrap is moved aside on commit.
   previousGeneratedOverrideBackup: string | null;
   tlsPaths: TlsPaths;
   stagingDir: string;
-  tlsFingerprint: string;
-  ackUrl: string;
   joinToken: string;
   coreId: string;
   commit: () => void;
   discard: () => void;
 }
+
+/** A bundle of the earlier form, staged whole: the caller acks, then commits. */
+interface StagedCredential extends StagedCommon {
+  kind: 'credential';
+  bundle: BundleShape;
+  tlsFingerprint: string;
+  ackUrl: string;
+}
+
+/**
+ * A version 8 bundle, staged with this core's new key and its certificate
+ * request: the caller sends the join request, hands the answer to
+ * `applyGrant` (which checks it and writes the files), then commits.
+ */
+interface StagedRequest extends StagedCommon {
+  kind: 'request';
+  bundle: RequestBundle;
+  joinUrl: string;
+  /** The certificate request for the key generated in the staging directory. */
+  csrPem: string;
+  applyGrant: (grant: unknown, opts?: { now?: number }) => { tlsFingerprint: string };
+}
+
+type StagedBundle = StagedCredential | StagedRequest;
 
 /**
  * Decrypt and validate the bundle, then write every file it carries to a
@@ -113,6 +186,10 @@ interface StagedBundle {
  * mode 0700). Nothing reaches `tlsDir` or the live override until `commit()`.
  * Leftover staging directories of an interrupted run are removed first.
  * Refused before anything is staged when a target cannot be written.
+ * A version 8 bundle stages this core's new node key and returns its
+ * certificate request (`kind: 'request'`); the other files are staged by
+ * `applyGrant`. The override-config.yml check then counts every key a join
+ * grant may set.
  *
  * Returned paths (`configPath`, `tlsPaths`) are the final locations.
  */
@@ -126,7 +203,9 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   if (!configDir) throw new Error('applyBundle: configDir is required');
   if (!tlsDir) throw new Error('applyBundle: tlsDir is required');
 
-  const bundle = decryptBundle(armoredBundle, passphrase);
+  const decrypted = decryptBundle(armoredBundle, passphrase);
+  const request: RequestBundle | null = Bundle.isRequestBundle(decrypted) ? decrypted as RequestBundle : null;
+  const bundle: BundleShape | RequestBundle = decrypted;
 
   const tlsPaths = tlsPathsIn(tlsDir);
   const configPath = path.join(configDir, BOOTSTRAP_FILE_NAME);
@@ -141,7 +220,9 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   const joinProblem = raftJoinPathProblem(bundle, operatorOverride);
   if (joinProblem != null) throw new Error(`applyBundle: ${joinProblem} Nothing written, the join token is unused.`);
   if (overrideText != null && !generatedOverride) {
-    const conflicts = overlappingKeys(operatorOverride, bootstrapConfig(bundle, tlsPaths, asNonVoter));
+    // A request bundle's secrets come with the grant: every key a grant may set is counted.
+    const source: ConfigSource = request != null ? { ...request, platformSecrets: EVERY_GRANT_SECRET } : bundle as BundleShape;
+    const conflicts = overlappingKeys(operatorOverride, bootstrapConfig(source, tlsPaths, asNonVoter));
     if (conflicts.length > 0 && !force) {
       throw new Error(`applyBundle: ${overridePath} sets keys the bundle provides, which would keep winning over it: ` +
         conflicts.join(', ') + '. Remove them (or re-run with --bootstrap-force to keep them).');
@@ -171,19 +252,36 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
     fs.rmSync(stagingDir, { recursive: true, force: true });
     if (createdDir != null) removeEmptyDirs(configDir, createdDir);
   };
+  const secretsKey = ownSecretsKey(configPath, operatorOverride);
+  // A request bundle: this core's own node key, generated here, and its certificate request.
+  let generated: { keyPem: string; csrPem: string } | null = null;
   try {
-    writeTlsFiles(stagingDir, bundle);
-    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath, armoredBundle, ownSecretsKey(configPath, operatorOverride));
+    if (request != null) {
+      generated = NodeKey.createKeyAndRequest({ coreId: request.node.id }) as { keyPem: string; csrPem: string };
+      fs.writeFileSync(path.join(stagingDir, TLS_FILE_NAMES.key), generated.keyPem, { mode: 0o600 });
+    } else {
+      const credential = bundle as BundleShape;
+      writeTlsFiles(stagingDir, credential);
+      writeBootstrapConfig(stagingDir, credential, credential.node.certPem, tlsPaths, asNonVoter, bundlePath, armoredBundle, secretsKey);
+    }
   } catch (err) {
     discard();
     throw err;
   }
 
+  // The fingerprint of the certificate a grant brought (request bundles), once applied.
+  let granted: string | null = null;
+  const renewalsPath = path.join(tlsDir, RENEWALS_FILE_NAME);
   const commit = () => {
+    if (request != null && granted == null) throw new Error('applyBundle: no join grant was applied: nothing to commit');
     fs.mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
     moveFile(path.join(stagingDir, TLS_FILE_NAMES.ca), tlsPaths.caFile);
     moveFile(path.join(stagingDir, TLS_FILE_NAMES.cert), tlsPaths.certFile);
     moveFile(path.join(stagingDir, TLS_FILE_NAMES.key), tlsPaths.keyFile);
+    // The record of this core's own key and certificates; one left by an
+    // earlier join by request does not describe a key received in a bundle.
+    if (request != null) moveFile(path.join(stagingDir, RENEWALS_FILE_NAME), renewalsPath);
+    else fs.rmSync(renewalsPath, { force: true });
     // Last: without this file the core does not use the TLS files.
     if (configDirWritable) moveFile(path.join(stagingDir, BOOTSTRAP_FILE_NAME), configPath);
     else writeInPlace(path.join(stagingDir, BOOTSTRAP_FILE_NAME), configPath);
@@ -193,19 +291,122 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
     fs.rmSync(stagingDir, { recursive: true, force: true });
   };
 
-  return {
-    bundle,
+  const common = {
     configPath,
     previousGeneratedOverrideBackup,
     tlsPaths,
     stagingDir,
-    tlsFingerprint: sha256Fingerprint(bundle.node.certPem),
-    ackUrl: bundle.cluster.ackUrl,
     joinToken: bundle.cluster.joinToken,
     coreId: bundle.node.id,
     commit,
     discard
   };
+  if (request != null && generated != null) {
+    const { keyPem, csrPem } = generated;
+    const applyGrant = (grant: unknown, { now = Date.now() }: { now?: number } = {}) => {
+      if (granted != null) throw new Error('applyBundle: a join grant was applied already');
+      const checked = checkGrant({ grant, bundle: request, keyPem, now });
+      const staged = tlsPathsIn(stagingDir);
+      fs.writeFileSync(staged.caFile, request.cluster.ca.certPem, { mode: 0o644 });
+      fs.writeFileSync(staged.certFile, checked.certPem, { mode: 0o644 });
+      const fingerprint = sha256Fingerprint(checked.certPem);
+      fs.writeFileSync(path.join(stagingDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: true, chain: [fingerprint] }), { mode: 0o644 });
+      writeBootstrapConfig(stagingDir, { ...request, platformSecrets: checked.platformSecrets }, checked.certPem, tlsPaths, asNonVoter, bundlePath, armoredBundle, secretsKey);
+      granted = fingerprint;
+      return { tlsFingerprint: fingerprint };
+    };
+    return { kind: 'request', ...common, bundle: request, joinUrl: request.cluster.joinUrl, csrPem, applyGrant };
+  }
+  const credential = bundle as BundleShape;
+  return {
+    kind: 'credential',
+    ...common,
+    bundle: credential,
+    tlsFingerprint: sha256Fingerprint(credential.node.certPem),
+    ackUrl: credential.cluster.ackUrl
+  };
+}
+
+/**
+ * Check the CA holder's answer to a join request (the opened grant) before
+ * anything of it is written: the node certificate parses, is issued and
+ * signed by the bundle's cluster CA, names exactly `CN=<core id>`, is for
+ * the key this core generated (`keyPem`) and is valid now (its start up to
+ * 5 minutes ahead: the CA holder's clock); the CA certificate it names, if
+ * any, is the bundle's; its secrets are of a version this binary knows and
+ * pass the checks of a bundle's (`Bundle.validatePlatformSecrets`).
+ * Throws `join grant refused: ...`; returns the certificate and the secrets.
+ */
+function checkGrant ({ grant, bundle, keyPem, now = Date.now() }: { grant: unknown; bundle: RequestBundle; keyPem: string; now?: number }): { certPem: string; platformSecrets: PlatformSecrets } {
+  const refuse = (message: string): never => { throw new Error('join grant refused: ' + message); };
+  if (grant == null || typeof grant !== 'object' || Array.isArray(grant)) return refuse('the answer is not an object');
+  const g = grant as Record<string, unknown>;
+  if (typeof g.certPem !== 'string') return refuse('the answer carries no node certificate');
+  const certPem = g.certPem;
+  let cert: InstanceType<typeof crypto.X509Certificate>;
+  let caCert: InstanceType<typeof crypto.X509Certificate>;
+  try {
+    cert = new crypto.X509Certificate(certPem);
+  } catch {
+    return refuse('the node certificate cannot be read');
+  }
+  try {
+    caCert = new crypto.X509Certificate(bundle.cluster.ca.certPem);
+  } catch {
+    return refuse('the bundle\'s cluster CA certificate cannot be read');
+  }
+  if (!cert.checkIssued(caCert) || !cert.verify(caCert.publicKey)) return refuse('the node certificate is not issued by the cluster CA of the bundle');
+  if (cert.subject !== `CN=${bundle.node.id}`) return refuse(`the node certificate is not for core ${bundle.node.id} (subject ${cert.subject.replace(/\s+/g, ' ')})`);
+  if (!NodeKey.certMatchesKey(certPem, keyPem)) return refuse('the node certificate is not for the key this core generated');
+  const from = Date.parse(cert.validFrom);
+  const to = Date.parse(cert.validTo);
+  if (!(Number.isFinite(from) && Number.isFinite(to) && from - GRANT_NOT_BEFORE_SKEW_MS <= now && now < to)) {
+    return refuse(`the node certificate is not valid now (${cert.validFrom} to ${cert.validTo})`);
+  }
+  if (g.caCertPem !== undefined && (typeof g.caCertPem !== 'string' || !g.caCertPem.includes('BEGIN CERTIFICATE') ||
+      sha256Fingerprint(g.caCertPem) !== sha256Fingerprint(bundle.cluster.ca.certPem))) {
+    return refuse('the answer names another cluster CA than the bundle');
+  }
+  const version = g.secretsVersion;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > Bundle.SECRETS_VERSION) {
+    return refuse(`platform secrets of version ${JSON.stringify(version)}: this binary knows versions 1 to ${Bundle.SECRETS_VERSION} ` +
+      '(the CA holder runs a later release: run that release on this core)');
+  }
+  Bundle.validatePlatformSecrets(g.platformSecrets, { version, context: 'join grant refused', where: 'platformSecrets' });
+  return { certPem, platformSecrets: g.platformSecrets as PlatformSecrets };
+}
+
+/** A core's record of its node certificates (`renewals.json` in its TLS directory). */
+interface RenewalsRecord {
+  /** The key in place was generated on this core (a join by certificate request, or a renewal). */
+  keyGeneratedHere: boolean;
+  /** SHA-256 fingerprints (`AA:BB:...`) of its node certificates, oldest first; each renewed from the one before. */
+  chain: string[];
+}
+
+/** The content of `renewals.json`. */
+function renewalsText ({ keyGeneratedHere, chain }: RenewalsRecord): string {
+  return JSON.stringify({ version: 1, keyGeneratedHere, chain }, null, 2) + '\n';
+}
+
+/** The `renewals.json` of `tlsDir`: null when there is none, `{ problem }` when it cannot be read. Reads only. */
+function readRenewals (tlsDir: string): RenewalsRecord | null | { problem: string } {
+  const file = path.join(tlsDir, RENEWALS_FILE_NAME);
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return { problem: `${file} cannot be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` };
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { parsed = null; }
+  const r = parsed as { version?: unknown; keyGeneratedHere?: unknown; chain?: unknown } | null;
+  if (r == null || typeof r !== 'object' || r.version !== 1 || typeof r.keyGeneratedHere !== 'boolean' ||
+      !Array.isArray(r.chain) || !r.chain.every((f) => typeof f === 'string' && FINGERPRINT_RE.test(f))) {
+    return { problem: `${file} is not a record of node certificates (version 1)` };
+  }
+  return { keyGeneratedHere: r.keyGeneratedHere, chain: r.chain as string[] };
 }
 
 /**
@@ -221,13 +422,17 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
  */
 async function applyBundle (opts: ApplyBundleOpts) {
   const staged = await stageBundle(opts);
+  if (staged.kind === 'request') {
+    staged.discard();
+    throw new Error('applyBundle: a version 8 bundle is applied through its join request (bin/master.js --bootstrap): nothing written');
+  }
   staged.commit();
   const { commit, discard, stagingDir, ...applied } = staged;
   return applied;
 }
 
 /** The decrypted, schema-validated bundle (throws on a wrong passphrase or a malformed bundle). */
-function decryptBundle (armoredBundle: string, passphrase: string): BundleShape {
+function decryptBundle (armoredBundle: string, passphrase: string): BundleShape | RequestBundle {
   return Bundle.validate(BundleEncryption.decrypt(armoredBundle, passphrase));
 }
 
@@ -417,7 +622,7 @@ function removeEmptyDirs (dir: string, top: string): void {
 }
 
 /** The configuration the bundle sets (cluster identity, platform secrets, rqlite mTLS). */
-function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true): Record<string, unknown> {
+function bootstrapConfig (bundle: ConfigSource, tlsPaths: TlsPaths, asNonVoter: boolean = true): Record<string, unknown> {
   const rqliteOverride: Record<string, unknown> = {
     raftPort: bundle.rqlite.raftPort,
     url: `http://localhost:${bundle.rqlite.httpPort}`,
@@ -539,7 +744,7 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
  * Without one, a non-voter's rqlited exits at its first start and a voter's
  * bootstraps a separate cluster, after the ack spent the token.
  */
-function raftJoinPathProblem (bundle: BundleShape, operatorOverride: unknown): string | null {
+function raftJoinPathProblem (bundle: { cluster: { domain?: string }; rqlite: { joinAddresses?: string[] } }, operatorOverride: unknown): string | null {
   if (bundle.cluster.domain) return null;
   if (Array.isArray(bundle.rqlite.joinAddresses) && bundle.rqlite.joinAddresses.length > 0) return null;
   const rqlite = at(operatorOverride, ['storages', 'engines', 'rqlite']);
@@ -588,7 +793,8 @@ interface AppliedBundle {
  * `bootstrap-config.yml` in `configDir` written by it (its header), naming a
  * core id and the TLS files of `tlsDir`, and those files in place, the node
  * certificate issued to that core id by the CA beside it and, when the header
- * records one, the very certificate that apply installed (its fingerprint). A
+ * records one, the very certificate that apply installed (its fingerprint),
+ * or one renewed from it (`renewals.json` leads from one to the other). A
  * container restarted after its first start (its Raft join failed, say)
  * re-runs `--bootstrap`; the start must go on (the join is retried there).
  * Returns the core id, the paths and what the header records about the
@@ -636,12 +842,22 @@ function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: stri
   }
   // A re-join of the same core id whose commit stopped between the TLS files
   // and this file (an earlier apply's file, the new certificate) passes the
-  // checks above: the recorded fingerprint tells them apart.
+  // checks above: the recorded fingerprint tells them apart. A certificate
+  // renewed since the join is reached from the recorded one through
+  // renewals.json (each renewal appends its certificate to the chain).
   if (record.fingerprint != null && record.fingerprint !== nodeCertFingerprint) {
-    return {
-      problem: `${tlsPaths.certFile} is not the node certificate the --bootstrap that wrote ${configPath} installed ` +
-        `(SHA-256 recorded ${record.fingerprint}, in place ${nodeCertFingerprint})`
-    };
+    const renewals = readRenewals(tlsDir);
+    const chain = renewals != null && !('problem' in renewals) ? renewals.chain : [];
+    const fromIndex = chain.indexOf(record.fingerprint);
+    if (fromIndex < 0 || chain.indexOf(nodeCertFingerprint) <= fromIndex) {
+      const why = renewals != null && 'problem' in renewals
+        ? renewals.problem
+        : `no renewal recorded in ${path.join(tlsDir, RENEWALS_FILE_NAME)} leads from one to the other`;
+      return {
+        problem: `${tlsPaths.certFile} is not the node certificate the --bootstrap that wrote ${configPath} installed ` +
+          `(SHA-256 recorded ${record.fingerprint}, in place ${nodeCertFingerprint}), and ${why}`
+      };
+    }
   }
   return {
     coreId,
@@ -712,14 +928,14 @@ function ownSecretsKey (configPath: string, operatorOverride: unknown): string |
   return crypto.randomBytes(48).toString('base64');
 }
 
-function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean, bundlePath: string | undefined, armoredBundle: string,
+function writeBootstrapConfig (dir: string, bundle: ConfigSource, nodeCertPem: string, tlsPaths: TlsPaths, asNonVoter: boolean, bundlePath: string | undefined, armoredBundle: string,
   secretsKey: string | null = null): string {
   const configPath = path.join(dir, BOOTSTRAP_FILE_NAME);
   // What a later start with --bootstrap compares with (see `appliedBundle`).
   const record =
     (bundlePath ? APPLIED_BUNDLE_LINE + JSON.stringify(path.resolve(bundlePath)) + '\n' : '') +
     APPLIED_BUNDLE_SHA256_LINE + bundleFileSha256(armoredBundle) + '\n' +
-    APPLIED_FINGERPRINT_LINE + sha256Fingerprint(bundle.node.certPem) + '\n';
+    APPLIED_FINGERPRINT_LINE + sha256Fingerprint(nodeCertPem) + '\n';
   const header =
     BOOTSTRAP_HEADER + ' on ' + new Date().toISOString() + '.\n' +
     record +
@@ -773,4 +989,8 @@ function pemToDer (pem: string): Buffer {
   return Buffer.from(b64, 'base64');
 }
 
-export { TLS_FILE_NAMES, STAGING_PREFIX, COMMIT_FAILED_MARKER, markCommitFailed, commitFailedStaging, applyBundle, stageBundle, decryptBundle, bundleFileSha256, sha256Fingerprint, raftJoinPathProblem, appliedBundle };
+export {
+  TLS_FILE_NAMES, STAGING_PREFIX, COMMIT_FAILED_MARKER, RENEWALS_FILE_NAME, markCommitFailed, commitFailedStaging, applyBundle, stageBundle,
+  decryptBundle, checkGrant, bundleFileSha256, sha256Fingerprint, raftJoinPathProblem, appliedBundle, readRenewals, renewalsText
+};
+export type { StagedBundle, StagedCredential, StagedRequest, RenewalsRecord };
