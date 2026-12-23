@@ -351,7 +351,7 @@ async function getCommand (ctx, key) {
   if (pc.keyDef(key) == null && entry == null) throw new pc.UnknownKeyError(key);
   const d = describe(ctx, key, entry, await pc.notAppliedRows(config, db));
   if (isSecretKey(pc, 'platform', key) || (entry != null && pc.isSealed(entry.value))) {
-    const local = pc.localSecretView('platform', config, key, d.local, pc.isSealed(entry?.value) ? entry.value.kc : undefined);
+    const local = pc.localSecretView('platform', config, key, pc.localSecretValue(config, key), pc.isSealed(entry?.value) ? entry.value.kc : undefined);
     console.log(JSON.stringify({
       key,
       secret: true,
@@ -946,7 +946,7 @@ async function coreGetCommand (ctx, key) {
   if (pc.coreKeyDef(key) == null && row == null) throw new pc.UnknownKeyError(key);
   const v = await coreView(ctx, key, row, c.notApplied, c.platformRows, c.platformNotApplied);
   if (isSecretKey(pc, 'core', key) || (row != null && pc.isSealed(row.value))) {
-    const local = pc.localSecretView('core', ctx.config, key, v.local);
+    const local = pc.localSecretView('core', ctx.config, key, pc.localSecretValue(ctx.config, key));
     console.log(JSON.stringify({
       coreId: c.coreId,
       key,
@@ -1145,9 +1145,9 @@ function opensHere ({ config, pc }, family, value) {
   return pc.isSealed(value) && pc.openingKeys(family, config).some((m) => m.check === value.kc);
 }
 
-/** What this core's files give for a secret key, by fingerprint (under the key that sealed `row`, when this core holds it). */
+/** What this core's files give for a secret key, by fingerprint (under the key that sealed `row`, when this core holds it); none for a shipped or empty default. */
 function localSecretText ({ config, pc }, family, key, row = null) {
-  const local = config.getLocal(pc.configPath(key));
+  const local = pc.localSecretValue(config, key);
   const v = pc.localSecretView(family, config, key, local, pc.isSealed(row?.value) ? row.value.kc : undefined);
   if (!v.set) return 'none';
   return 'set' + (v.fingerprint != null ? ' (fingerprint ' + v.fingerprint + ')' : '');

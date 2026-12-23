@@ -13,13 +13,13 @@ import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue, secretOf
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal, setSwitchSchemasForTests } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
-import { isSealed, openWithAny, openingKeys, materialFor, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, SecretKeyError } from './secrets.ts';
+import { isSealed, openWithAny, openingKeys, materialFor, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, isEmptySecretValue, SecretKeyError } from './secrets.ts';
 import type { SealedValue } from './secrets.ts';
 import { noteKeyRootRow } from '../keys/keyRootGuard.ts';
 import type { KeyRootKv } from '../keys/keyRootGuard.ts';
 
 export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, NEVER_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem, secretOf } from './schema.ts';
-export { isSealed, secretView, localSecretView, openingKey, openingKeys, materialFor, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
+export { isSealed, isEmptySecretValue, secretView, localSecretView, openingKey, openingKeys, materialFor, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
 export type { SealedValue, KeyProblem } from './secrets.ts';
 export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
@@ -981,14 +981,16 @@ const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file',
 
 /**
  * The value `seed` would copy for `key` from this core (where no row exists),
- * or why it skips the key: no local value (the empty text included), the
- * default the release ships, or a value the schema refuses.
+ * or why it skips the key: no local value (the empty text included; for a
+ * secret key any empty value, `isEmptySecretValue`, as `localSecretValue`
+ * reads it), the default the release ships, or a value the schema refuses.
  */
 export function seedCandidate (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string, family: Family = 'platform'): { value: unknown } | { skip: string } {
   const value = config.getLocal(configPath(key));
   if (value == null || value === '') return { skip: 'no local value' };
   const from = config.getScopeAndValue?.(configPath(key), STORE_SCOPES)?.scope;
   if (from != null && SHIPPED_SCOPES.has(from)) return { skip: 'default value: nothing to take over' };
+  if (secretOf(defOf(family, key)) != null && isEmptySecretValue(value)) return { skip: 'no local value' };
   if (valueErrors(key, value, family) != null) return { skip: 'the local value does not match the schema' };
   return { value };
 }
@@ -1108,6 +1110,19 @@ export function operatorLocal (config: Pick<ScopedConfig, 'getLocal' | 'getScope
   const found = config.getScopeAndValue(path, STORE_SCOPES);
   if (found == null || SHIPPED_SCOPES.has(found.scope)) return undefined;
   return config.getLocal(path);
+}
+
+/**
+ * The value of this core's files (or environment, command line) for the
+ * secret key `key`, as the views show it by fingerprint and `seed
+ * --with-secrets` would seal it: `operatorLocal`, undefined when only the
+ * shipped defaults define it or when it is empty (`isEmptySecretValue`: the
+ * `[]` / `{}` of a default the files repeat holds no credential). What this
+ * core applies is unchanged: only what is reported as "the files' value".
+ */
+export function localSecretValue (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string): unknown {
+  const value = operatorLocal(config, configPath(key));
+  return isEmptySecretValue(value) ? undefined : value;
 }
 
 /**
@@ -1620,7 +1635,8 @@ export function eventTypesSources (config: Pick<ScopedConfig, 'get' | 'getLocal'
 export async function localOverrides (config: ScopedConfig, db: KvStore): Promise<Array<{ key: string; local: unknown }>> {
   const out: Array<{ key: string; local: unknown }> = [];
   for (const entry of (await appliedEntries(config, db, ownCoreId(config), false)).platform) {
-    const local = config.getLocal(configPath(entry.key));
+    // A secret: the files' own value only (`localSecretValue`), never a shipped or empty default.
+    const local = isSealed(entry.stored) ? localSecretValue(config, entry.key) : config.getLocal(configPath(entry.key));
     if (local === undefined) continue;
     if (isSealed(entry.stored)) {
       // A secret: compared, and shown, by fingerprint only (under the key that sealed the row).

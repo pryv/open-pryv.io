@@ -21,6 +21,16 @@
   OAuth extension's options (write-only, masked), and a force offered, with what it lifts, during a declared change of
   the key root (platform secrets, telemetry headers, signing-key acts). Contract 1, unchanged.
 
+### Platform configuration: a secret's shipped default is not "a value of this core's files"
+
+- Fixed: the views of a secret key (`GET /system/admin/platform-config/...` and `/system/admin/core-config/...`, and
+  `bin/platform-config.js get / list / core get / core list`) reported the default the release ships
+  (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
+  `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
+  shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
+  value the same way. What a core applies is unchanged.
+
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
 - New: `node bin/keys.js rekey-envelopes prepare | status | run | forget` moves the stored TOTP secrets to a new

@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import {
   RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKeys, sealingKey, sameShown, configStoreSettings, secretErrorPaths,
-  boundSecretKeys, platformSecretsBoundTo, getEntry, getCoreEntry, readerWith, configPath, unsetEntry
+  boundSecretKeys, platformSecretsBoundTo, getEntry, getCoreEntry, readerWith, configPath, unsetEntry, localSecretValue
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError, KvStore, LocalConfig } from 'business/src/platformConfig/index.ts';
 import { unsetCoreEntry, coresWithRows } from 'business/src/platformConfig/coreRows.ts';
@@ -122,15 +122,16 @@ export function secretKeyRefusal (err: SecretKeyError, key: string) {
  * its `fingerprint`, whether this core holds the key that opens it
  * (`opensHere`), why it is not applied here (`notApplied`, `notAppliedReason`),
  * what this core reads (`effective`: `set`, `fingerprint`, `source`), the
- * value of this core's files (`local`, by fingerprint), the destination keys.
+ * value of this core's files (`local`, by fingerprint; absent when only the
+ * shipped defaults give one, or an empty one: `localSecretValue`), the
+ * destination keys.
  */
-export function secretEntryView (config: ConfigReader & { getLocal: (key: string) => unknown }, family: Family, key: string, def: KeyDef,
+export function secretEntryView (config: ConfigReader & Pick<LocalConfig, 'getLocal' | 'getScopeAndValue'>, family: Family, key: string, def: KeyDef,
   entry: Entry | null, notApplied: NotApplied | null, base: Record<string, unknown>,
   inherited?: { source: string; row: Entry } | null): Record<string, unknown> {
-  const path = key.split('.').join(':');
   const loadable = entry != null && isSealed(entry.value);
   const applied = loadable && notApplied == null;
-  const localValue = config.getLocal(path);
+  const localValue = localSecretValue(config, key);
   // The files' value by a fingerprint comparable with the row in effect: under the key of
   // the platform family when this core reads an inherited platform row, else of `family`;
   // under the key that sealed that row when this core holds it (the previous root during a change).
