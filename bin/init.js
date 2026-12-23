@@ -3452,7 +3452,7 @@ async function main () {
     console.log('  and enter the one-time setup code the first boot prints, in its log');
     console.log('  (docker logs pryvio) and in setup-code.txt next to the config file (mode 0600).');
   }
-  console.log('  Lost or expired: docker exec pryvio node bin/admin.js setup-code --new');
+  console.log('  Lost or expired: docker exec --user node pryvio node bin/admin.js setup-code --new');
   if (adminKeyScope === 'break-glass') {
     console.log('  The admin key is restricted to break-glass use (auth.adminAccessKeyScope): create accounts and');
     console.log('  administer with the first administrator\'s session. Set it to full (and restart) for scripts');

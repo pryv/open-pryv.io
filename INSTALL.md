@@ -98,8 +98,8 @@ If you prefer hand-crafting the YAML (or already have one), skip to **Minimal pr
 
 A fresh platform waits for its first administrator. Its first core prints a **one-time setup code** at boot, once, in a marked block of its log (`docker logs pryvio`), and writes it to `setup-code.txt` next to the config file (mode 0600, deleted once setup is done): the folder of the `--config` file (the install folder with `run-pryv.sh`), else the configuration folder of the server. In the Docker image a core started without `--config`, its configuration mounted into `/app/config`, has the code in its log only: that folder belongs to the image and the server (user `node`) cannot write it, which the log says in an info line. Open the **built-in setup page** of the core, `http://<host IP>:3000/system/setup/` (or `https://<host IP>/system/setup/` with TLS, `<publicUrl>/system/setup/` once the address works), or the portal: enter the code, read the checks (what blocks DNS delegation or certificate issuance is listed there), sign in with an account of the platform or create one, enable its second factor when MFA is on, finish. That account then holds the role `owner`. The built-in page needs no hosted site, no DNS and no outbound access; it answers 404 once setup is done.
 
-- **Fresh installs: registration stays closed until setup is finished** (`POST /users` answers 403 meanwhile). An automated install that never opens the setup page finishes it with `docker exec pryvio node bin/admin.js setup finish` (or `POST /system/setup/finish` with the admin key) and gives the first administrator a claim code later; `setup.registrationWhilePending: open` keeps registration open instead.
-- The code lives 24 hours (`setup.codeTtlHours`) and survives restarts; it cannot be printed again. A lost or expired code is replaced with `docker exec pryvio node bin/admin.js setup-code --new` (or `POST /system/admin/setup/code` with the admin key).
+- **Fresh installs: registration stays closed until setup is finished** (`POST /users` answers 403 meanwhile). An automated install that never opens the setup page finishes it with `docker exec --user node pryvio node bin/admin.js setup finish` (or `POST /system/setup/finish` with the admin key) and gives the first administrator a claim code later; `setup.registrationWhilePending: open` keeps registration open instead.
+- The code lives 24 hours (`setup.codeTtlHours`) and survives restarts; it cannot be printed again. A lost or expired code is replaced with `docker exec --user node pryvio node bin/admin.js setup-code --new` (or `POST /system/admin/setup/code` with the admin key). Run `bin/admin.js` and the other writing tools as the server's user `node` (`--user node`, see **Container user**): an act whose platform-trail record the tool cannot write is refused.
 - An existing platform upgraded to this release is recorded as set up at its first boot: no code is printed, and the admin key works as before. Its first administrator comes from a claim code: `node bin/admin.js claim-code --role owner`, then sign in and claim it (`POST /system/admin/roles/claim`).
 - Details, the administrator sessions and `bin/admin.js`: [docs/setup-and-administrators.md](docs/setup-and-administrators.md).
 
@@ -113,7 +113,7 @@ docker run --rm -v "$(pwd):/app/pryv" pryvio/open-pryv.io init \
   --config-from=/app/pryv/answers.yml --setup-code-hash=<sha256 of your setup code>
 ```
 
-- The setup code: let the first boot print it (read it from `setup-code.txt`), or generate it yourself with `node bin/admin.js setup-code --hash` and pass only its hash (`--setup-code-hash` / `setup.codeHash`): the core then prints none. An install that never opens the setup page finishes setup with `docker exec pryvio node bin/admin.js setup finish` and gives the first administrator a claim code later.
+- The setup code: let the first boot print it (read it from `setup-code.txt`), or generate it yourself with `node bin/admin.js setup-code --hash` and pass only its hash (`--setup-code-hash` / `setup.codeHash`): the core then prints none. An install that never opens the setup page finishes setup with `docker exec --user node pryvio node bin/admin.js setup finish` and gives the first administrator a claim code later.
 - The admin key stays `full` unless `auth.adminAccessKeyScope: break-glass` is in the answers.
 - Prefer the answers file for secrets: container environment variables are visible to `docker inspect`.
 
@@ -200,7 +200,7 @@ storages:
       host: localhost
       port: 5432
       database: pryv_db
-      user: postgres
+      user: pryv                       # a role without superuser, owner of pryv_db: see "The PostgreSQL role" below
       password: <db-password>
       max: 20
     filesystem:
@@ -223,6 +223,34 @@ storages:
 On stop (SIGTERM / SIGINT), the master stops its workers, then stops rqlited and waits for it to exit before exiting itself: rqlited snapshots the platform DB when it closes, and must not be killed during that snapshot. Give the master that time: a supervisor stop timeout of at least 30 s (systemd `TimeoutStopSec=30s`; Docker's default is 10 s: `docker stop -t 30` or `docker run --stop-timeout 30` (the launcher the `init` wizard writes sets it), or `stop_grace_period: 30s` in Compose; the master's own deadline is 28 s, rqlited is killed after 20 s, with an `ERROR` in the log).
 
 `config/production-config.yml` (the layer the Docker image adds) carries only deployment-neutral values. `auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, `auth.trustedApps`, `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `services.email`, `oauth.stateKey` and `sso.stateKey` must come from your own config: the core refuses to start when the secrets (`platform.piiHmacKey` unless `platform.piiMode: cleartext`; `oauth.stateKey` when `oauth.consentUrl` is set; `sso.stateKey` when `sso.enabled`), `auth.trustedApps` or (with password-reset mail on, the default) `auth.passwordResetPageURL` are missing.
+
+### The PostgreSQL role (least privilege)
+
+The core needs no superuser. Run it as a role that owns its database and the schema its tables go in, and holds
+nothing else: `NOSUPERUSER` and `NOBYPASSRLS` (the defaults of `CREATE ROLE`), no `CREATEROLE`, no `CREATEDB`. As a
+superuser, once:
+
+```sql
+CREATE ROLE pryv LOGIN PASSWORD '<db-password>';
+CREATE DATABASE pryv_db OWNER pryv;
+```
+
+- **PostgreSQL 15 and later:** the `public` schema of a database belongs to the database's owner
+  (`pg_database_owner`): nothing more to do.
+- **PostgreSQL 14:** `public` belongs to the bootstrap superuser (with `CREATE` granted to everyone). The core works,
+  but give the schema to the role once, as a superuser connected to `pryv_db`: `ALTER SCHEMA public OWNER TO pryv;`.
+  (Or create a schema owned by the role and put it first in the role's `search_path`: the core creates its tables in
+  the connection's current schema.)
+- What the core runs, at boot and in its migrations: `CREATE TABLE` and `CREATE INDEX` (also `CONCURRENTLY`),
+  `ALTER TABLE`, PL/pgSQL trigger functions and triggers on its own tables, `TRUNCATE`, `VACUUM` and `ANALYZE` of its
+  own tables, advisory locks, and session settings any role may change. No extension, no `ALTER SYSTEM`, no role
+  change. The CI runs the PostgreSQL suites as such a role (plus `CREATEDB`, which only the test harness needs, to
+  recreate its databases).
+- Loading data by hand before its index (a data-only `pg_restore` into an existing schema): pass the guard's escape
+  through the environment, `PGOPTIONS='-c pryv.unindexed_writes=allow' pg_restore ...`, which this role may set;
+  `pg_restore --disable-triggers` needs a superuser in general.
+- `bin/backup.js`, `bin/erasures.js` and the other tools connect with the core's own configuration and role. The
+  offline audit-chain verifier needs only `SELECT` on the audit tables ([docs/audit-chain.md](docs/audit-chain.md)).
 
 ### Trusted apps
 
@@ -875,7 +903,10 @@ node bin/platform-config.js seed
   its own row over the platform row, which it reads over its files; `platform.configStore` (`ignore`, `localOnly`)
   covers both. Written through that core only (`/system/admin/core-config/<coreId>/<key>` on that core; another core
   answers 409 `core-config-wrong-core`), or from its shell: `node bin/platform-config.js core list | get <key> | set
-  <key> <value> | unset <key> | history`, and `core prune <coreId>` for a core that left the platform. Permissions
+  <key> <value> | unset <key> | history`, and `core prune <coreId>` for a core that left the platform. Run the tool as
+  the server's user (`docker exec --user node ...`): a write recorded in the core's platform trail (a row of a core, a
+  secret, a re-key, a signing-key act) is refused, nothing written, when the tool cannot write that record (run as
+  root, the trail file owned by `node`); `--force` writes it anyway, without its record (exit 3). Permissions
   `coreConfig:write` (owner, operator) and `coreConfig:security` (owner, for the keys marked `ownerOnly`), given by a
   grant scoped to the core too; `core.hosting` needs `config:security` from a grant at scope platform and a recent
   second factor, and must name a hosting of the hierarchy (409 `core-hosting-unknown`). A row cannot turn a limit off
@@ -1274,7 +1305,7 @@ account:
 
 With the job off, the figures stay as last computed; run
 `node components/api-server/bin/nightly` yourself (for example from cron, or
-`docker exec <container> node components/api-server/bin/nightly`) to recompute them once.
+`docker exec --user node <container> node components/api-server/bin/nightly`) to recompute them once.
 
 ### Platform trail: retention and export
 
