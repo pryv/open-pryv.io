@@ -767,8 +767,8 @@ with the grant.
 ### Client credentials for a client bound to one account
 
 A registry client registered with `--account-binding` (§ 3b) serves one
-account: the account the operator names with `bind`, else the first account
-that consents to it. Any other account is refused.
+account: the account the operator names with `bind`. No account can consent
+to it before; any other account is refused after.
 With its key it then obtains, without a user present, a session of at most
 five minutes holding what that account's grant holds (or less, by `scope`),
 issued for the client's single resource server and usable only through that
@@ -777,26 +777,27 @@ Only the operator can release the binding.
 
 **Who.** A registry client with `--account-binding`: `private_key_jwt` only
 (no secret), exactly one `--audience` (no `{username}` entry, never
-`--any-audience`), `--grant-type authorization_code` (the consent that binds)
-and `client_credentials`. Without the flag a registry client cannot list
+`--any-audience`), `--grant-type authorization_code` (the bound account's
+consent) and `client_credentials`. Without the flag a registry client cannot list
 `client_credentials`. The flag is a vetted field (a change puts an active
 client under review); withdrawing it stops new sessions, those issued end
 within their five minutes.
 
-**The binding.** The operator names the account before any consent with
+**The binding.** The operator names the account with
 `bin/oauth-client.js bind <clientId> --username <name>` (on the account's
-home core): the consent then only confirms it. Without that, the first
-`/oauth2/authorize/accept` of the client binds it to the consenting account,
-as the last step before the consent is written (one atomic write: of two
-accounts consenting at once, one is bound and the other refused; if the
-consent then fails and the account holds no live grant of the client, the
-binding it wrote is removed). The client id is public: any account that can
-reach the consent screen may be the first. **Bind the account first, or check
-with `show` who the first consent bound, before pointing the backend at the
-client.** Another account is refused at `/offer` (signed in) and at `/accept`: `403
-access_denied` with `reason: 'client-bound-elsewhere'`, nothing written, the
-refusal audited with the attempting account on the platform trail. The bound
-account consents again as usual. The binding outlives the grant: when the
+home core); that is the one way to bind it, and the account then consents as
+usual. A consent never binds: while no account is bound, every consent is
+refused at `/offer` (signed in) and at `/accept`: `403 access_denied` with
+`reason: 'client-not-bound'` (the boot logs a warning for such a client).
+Another account than the bound one is refused the same way with `reason:
+'client-bound-elsewhere'`. Either refusal writes nothing and is audited with
+the attempting account on the platform trail. A binding made by a first
+consent in 2.0.0-rc.111 is honoured as it is. **Upgrading from 2.0.0-rc.111:**
+before the upgrade, run `show <clientId>` for each client registered with
+`--account-binding` and `bind` every one that prints `not bound yet`; after
+it, such a client's consents are refused and its refresh tokens and codes
+answer `invalid_grant` (see below), which ends their chains for good. A developer-portal registration
+cannot carry the flag: only the operator CLI sets it. The binding outlives the grant: when the
 account deletes its grant, nobody else can take the client meanwhile, and
 the account's next consent is served again. It is its own platform key
 (`oauth-client-binding/<clientId>`: the account's user id and the core it
@@ -809,6 +810,16 @@ kept while the binding lives). The operator releases it with
 the former account's grant must end too; `show` prints it. An erased account
 leaves its binding in place (the client then answers `invalid_grant`): the
 operator releases it with `unbind --force`.
+
+**After an unbind.** The refresh grant and the code exchange of such a client
+read the binding (one platform read, for these clients only): absent, or
+naming another account than the session's, they answer `invalid_grant` on
+every core (audited as `oauth.token.revoked`, reason
+`client-not-bound-to-account`), and a refused refresh ends that chain. So the
+former account's refresh tokens stop working at once, its sessions already
+issued end within the client's access-token lifetime, its `client_credentials`
+sessions within their five minutes, and `purge-grants` removes its grant and
+rows. An unreadable binding is a server error, never read as unbound.
 
 **Request.** `POST /oauth2/token`:
 
@@ -1339,10 +1350,22 @@ exchange that races a change of the access (the owner narrowing it while the
 session is being minted) answers `invalid_grant` and leaves no session; the
 next exchange gets one cut to the access as it now stands.
 
-A session minted for a requested stream below one the access holds keeps
-that stream if it is later moved elsewhere in the tree, until the session's
-next exchange of the same scope, an update of the access, or its expiry: move
-streams out of a shared access's reach knowing that, or update the access.
+A session may name a stream below one the access holds. A move of any
+stream of the account (`streams.update` changing `parentId`) ends every
+session obtained by exchanging a shared access of the account, and the
+resource servers' copies of them: a move may take a stream out of an access
+(or put one under a session's stream) without changing the access itself. A
+stream deleted for good (the second `streams.delete`, not trashing) does the
+same: its id is free again and may be created under another parent. The
+client exchanges again and gets a session cut on the tree as it now stands
+(`invalid_scope` when nothing it asked is left). An exchange in flight during
+the move (its permissions computed before it, its session inserted after the
+move listed the sessions to end) computes the permissions again after the
+insert: when they differ, the new session is deleted and the answer is
+`invalid_grant`. A rename, a `clientData` update, or an update repeating the
+current `parentId` ends nothing. Ordinary registry sessions (re-cut at each
+refresh, bounded by the access-token lifetime) and bound `client_credentials`
+sessions (five minutes) are not ended by a move.
 
 **Response** (`Cache-Control: no-store`): `access_token`, `issued_token_type`,
 `token_type: Bearer`, `expires_in`, `scope` (the extension's echo over what the
@@ -2449,7 +2472,7 @@ Flags:
   lifetime. `show` prints `can exchange access: yes (…)`. Both are vetted
   fields (below).
 - **`--account-binding`** (also on `update`; `false` withdraws it): the
-  client serves one account, the first that consents to it, and may then
+  client serves one account, the one named with `bind`, and may then
   obtain by `client_credentials` a session of at most five minutes under that
   account's grant, issued for its one audience (§ 1c, client credentials for a
   client bound to one account). Needs `--auth-method private_key_jwt`, exactly
@@ -2458,21 +2481,23 @@ Flags:
   field (below); withdrawing it stops new sessions (those issued end within
   five minutes) and keeps the binding. `show` prints the bound account (its
   user id and the core it was bound on), or that none is bound yet.
-  **`bind <clientId> --username <name>`** names the account before any
-  consent (run it on the account's home core): only that account can then
-  consent. First writer wins: refused when the client is bound to another
-  account, nothing changed when it is bound to this one; recorded in the
-  account's trail (`oauth.client.account_bound`, `source: operator`). Without
-  it the first consenting account is bound: check `show` before the backend's
-  first use.
-  **`unbind <clientId>`** releases the binding (the next account consenting, or
-  a `bind`, takes it): run it on the bound account's home core, which checks
+  **`bind <clientId> --username <name>`** names the account (run it on the
+  account's home core): the one way to bind the client; no account can
+  consent before (`client-not-bound`), only that account after. First writer
+  wins: refused when the client is bound to another account, nothing changed
+  when it is bound to this one; recorded in the account's trail
+  (`oauth.client.account_bound`, `source: operator`). `create-registry` and
+  `update` print the `bind` command as the next step.
+  **`unbind <clientId>`** releases the binding (no account can consent until a
+  `bind` names one): run it on the bound account's home core, which checks
   the account holds no live grant of the client; `--force` releases it all the
-  same (from any core): no further session is issued to the former account,
-  those issued end within five minutes, and its grant, sessions and refresh
-  tokens are left. **Then run `purge-grants <clientId> --yes` on that
-  account's home core**: until then the client holds authorizations on two
-  accounts once another binds (the command prints this step). `revoke` keeps
+  same (from any core). The command prints what still lives for the former
+  account and for how long: no further `client_credentials` session (those
+  issued end within five minutes); its refresh tokens and unexchanged codes
+  refused at once (`invalid_grant`, on every core); its sessions already
+  issued end within the client's access-token lifetime; its grant stays.
+  **Then run `purge-grants <clientId> --yes` on that account's home core** to
+  remove the grant and its rows (the command prints this step). `revoke` keeps
   the binding (a registration under the same id serves the same account once
   it consents again) and says so.
 - **`--extra <key>=<value>`** (repeatable): a static field added to every
@@ -3420,14 +3445,14 @@ Collect these for security monitoring and incident response.
 |---|---|
 | `oauth.consent.shown` | consent screen presented to the user |
 | `oauth.consent.granted` | user approved the authorization request |
-| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`, `launch-refused`, `launch-used`, `launch-expired`, `launch-wrong-account`, `client-bound-elsewhere` with the attempting account in `attemptedBy`) |
+| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`, `launch-refused`, `launch-used`, `launch-expired`, `launch-wrong-account`, `client-bound-elsewhere` and `client-not-bound` with the attempting account in `attemptedBy`) |
 | `oauth.code.exchanged` | authorization code successfully exchanged for tokens |
 | `oauth.code.reused` | an already-consumed authorization code was presented again (attack signal) |
 | `oauth.nonce.reused` | an OpenID Connect nonce already used by the client came back at a code exchange (refused; the code by its hash, never the nonce) |
 | `oauth.token.issued.authorization_code` | access token issued via the authorization-code grant |
 | `oauth.token.issued.client_credentials` | access token issued via the client-credentials grant; for a client bound to one account (§ 1c): `userId` the bound account, `accessId`, `dataGrantAccessId`, `grantedScope`, `bound: true`, `reused`; never a token |
 | `oauth.token.client_credentials_refused` | an authenticated client-credentials request of a client bound to one account was refused (`reason`: `not-entitled`, `request-shape`, `no-binding`, `wrong-core`, `account-unknown`, `account-suspended`, `no-grant`, `audience-binding-off`, `scope-refused`, `too-many-sessions`; syslog only, never the assertion) |
-| `oauth.client.account_bound` | a client registered with `--account-binding` was bound to the account (`userId`): by its first consent, or by the operator's `bind` (`source: operator`) |
+| `oauth.client.account_bound` | a client registered with `--account-binding` was bound to the account (`userId`) by the operator's `bind` (`source: operator`); a first consent of 2.0.0-rc.111 wrote it without `source` |
 | `oauth.client.account_unbound` | the operator released a client's binding (`unbind`): `boundUserId`, `source: operator`; syslog only |
 | `oauth.token.refreshed` | access token renewed via the refresh grant |
 | `oauth.token.reuse_detected` | a consumed or ended refresh token was presented again (`reason`: `revoked-token`, `foreign-client`, `within-grace`, or `chain-revoked`: theft signal, the chain is revoked) |
@@ -3492,7 +3517,9 @@ single-use, so a reuse means either a broken client or a stolen code.
 | HTML 400, `access_denied` or `unauthorized_client` "this client is suspended"; data API 403 "The application access is suspended." | the client was suspended (`resume <clientId>`, § 3b) |
 | the same with "this client is under review" / "The application access is under review." | a vetted field of the client changed without `--approve` (`update <clientId> --approve`, § 3b) |
 | token exchange: `400 unauthorized_client` "client is not registered for token exchange" | the resource server's row has no `--can-exchange`, or it is suspended / under review (§ 1e, § 3b) |
-| client credentials of a bound client: `400 invalid_grant` "no account is bound to this client" | no account has consented to the client yet and none was named with `bind`, or the operator ran `unbind` (§ 1c) |
+| client credentials of a bound client: `400 invalid_grant` "no account is bound to this client" | no account was named with `bind`, or the operator ran `unbind` (§ 1c) |
+| consent UI: `403 access_denied` with `reason: client-not-bound` | the client is registered with `--account-binding` and no account is bound to it: the operator runs `bind <clientId> --username <name>` on the account's home core (§ 1c) |
+| refresh or code exchange of a bound client: `400 invalid_grant` "this application does not serve this account" | the operator ran `unbind` (or bound another account) since the account consented (§ 1c) |
 | client credentials of a bound client: `400 invalid_grant` "the bound account holds no live authorization of this client" | the account deleted its grant, has not consented to the client's current registration yet, or was erased (`account-unknown` in the refusal's audit row: `unbind --force`) (§ 1c) |
 | consent UI: `403 access_denied` with `reason: client-bound-elsewhere` | the client is registered with `--account-binding` and serves another account (§ 1c); `show` names it, `unbind` releases it |
 | exchange of a shared access: `400 unauthorized_client` "client is not registered for access exchange" | the caller's row has no `--can-exchange-access`, or it is suspended / under review (§ 1e, § 3b) |

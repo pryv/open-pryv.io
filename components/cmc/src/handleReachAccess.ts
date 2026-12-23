@@ -134,6 +134,30 @@ function peerErrorOf (body: unknown): { id?: string; reason?: string } {
 
 const PEER_ERROR_ID_RE = /^[A-Za-z0-9-]{1,100}$/;
 
+/** `Retry-After` when the accepting core's cap of live reach accesses is reached. */
+const ACCEPTING_CORE_CAP_RETRY_SECONDS = 60;
+
+/**
+ * The reach child named `name` among the accesses the grant manages: expired
+ * (its id), live, or none (not listed, or listed but not a reach child); null
+ * when the list could not be read.
+ */
+async function reachNamesakeOf (grantApiEndpoint: string, name: string, now: () => number, peerDeps: () => OutboundDeps):
+Promise<{ kind: 'expired'; id: string } | { kind: 'live' } | { kind: 'none' } | null> {
+  let r: outbound.DeliverResult;
+  try {
+    r = await outbound.requestPeer({ apiEndpoint: grantApiEndpoint, method: 'GET', path: 'accesses?includeExpired=true', deps: peerDeps() });
+  } catch (_e) {
+    return null;
+  }
+  if (!r.ok) return null;
+  const list = (r.body as { accesses?: Array<PeerAccess & { name?: unknown; clientData?: { cmc?: { role?: unknown } } }> } | null)?.accesses;
+  if (!Array.isArray(list)) return null;
+  const found = list.find((a) => a?.name === name && a.clientData?.cmc?.role === C.ROLE_REACH_CHILD);
+  if (found == null || typeof found.id !== 'string') return { kind: 'none' };
+  return typeof found.expires === 'number' && found.expires < now() ? { kind: 'expired', id: found.id } : { kind: 'live' };
+}
+
 /** The invite this side published (it says whether the grant is delegable). */
 async function readInvite (mall: MallLike, userId: string, access: CmcAccessLike): Promise<{ request?: { accessType?: unknown } } | null> {
   const cmc = access.clientData?.cmc as Record<string, unknown> | undefined;
@@ -263,6 +287,9 @@ async function handleReachAccess (params: {
     }
     const bound: GrantBound = read.bound;
     if (bound.type !== 'app') { await giveBack(); return unavailable(); }
+    // The grant as read for this call: a child minted under another bound is
+    // replaced once, and the new one follows the grant as it now stands.
+    const boundDigest = ledger.storedDigestOf(bound.data, true);
     let permissions: StreamPermissionLike[];
     if (asked != null) {
       const within = withinBound(asked, bound);
@@ -299,10 +326,22 @@ async function handleReachAccess (params: {
       }
       const child = (r.body as { access?: PeerAccess } | null)?.access;
       const remaining = typeof child?.expires === 'number' ? child.expires - now() : 0;
-      if (child?.id != null && typeof child.token === 'string' && remaining >= settings.minTtl && childCarries(child, permissions)) {
+      if (child?.id != null && typeof child.token === 'string' && remaining >= settings.minTtl && stillAsMinted(record, child)) {
         return { id: child.id, token: child.token, expires: child.expires as number };
       }
       return 'stale';
+    };
+    // A record that says what the accepting core stored at the mint is
+    // compared with that (the grant may have restated entries below a
+    // carve-out, which the call did not ask): the child unchanged since, and
+    // the grant's bound unchanged since. A record without it (an earlier
+    // release) keeps the rule "exactly the entries asked", once: the next
+    // mint writes them.
+    const stillAsMinted = (record: ledger.StoredReachRecord, child: PeerAccess): boolean => {
+      if (typeof record.storedDigest === 'string' && typeof record.boundDigest === 'string') {
+        return record.boundDigest === boundDigest && ledger.storedDigestOf(child.permissions) === record.storedDigest;
+      }
+      return childCarries(child, permissions);
     };
 
     let existing = await ledger.readRecord(ledgerDeps, userId, recordId);
@@ -334,7 +373,7 @@ async function handleReachAccess (params: {
 
     // The create.
     const childName = 'cmc-reach--' + slugOf(actor.clientId ?? actor.name) + '--' + recordId.slice(ledger.RECORD_ID_PREFIX.length, ledger.RECORD_ID_PREFIX.length + 12) + '-' + grantKey.slice(0, 8);
-    const created = await outbound.requestPeer({
+    const createChild = () => outbound.requestPeer({
       apiEndpoint: grantApiEndpoint,
       method: 'POST',
       path: 'accesses',
@@ -347,11 +386,47 @@ async function handleReachAccess (params: {
       },
       deps: peerDeps(),
     });
+    let created = await createChild();
+    // The name is taken (409): looked up through the grant, once per call.
+    // An EXPIRED reach child of that name (its record settled while it stayed
+    // on the accepting core) opens nothing: deleted, then the create is tried
+    // once more. A LIVE one is never deleted: it is answered only through the
+    // ledger record, by id (another worker's child). Nothing is ever reused by
+    // name. Not listed, or the list unreadable: refused as before (the name
+    // carries the grant key, so a child of a former grant never holds it).
+    if (!created.ok && created.reason === 'http-4xx' && peerErrorOf(created.body).id === 'item-already-exists') {
+      const namesake = await reachNamesakeOf(grantApiEndpoint, childName, now, peerDeps);
+      if (namesake?.kind === 'expired') {
+        let gone = false;
+        try {
+          const del = await deletePeerAccess({ apiEndpoint: grantApiEndpoint, accessId: namesake.id, deps: peerDeps });
+          gone = del.ok || (del.reason === 'http-4xx' && del.status === 404);
+        } catch (_e) { gone = false; }
+        if (!gone) {
+          await giveBack();
+          return peerUnreachable();
+        }
+        deps.logger?.info?.('cmc/reachAccess: an expired child held the name; deleted', { userId, accessId: namesake.id });
+        created = await createChild();
+      } else if (namesake?.kind === 'live') {
+        const winner = await tryReuse(await ledger.readRecord(ledgerDeps, userId, recordId));
+        if (winner != null && typeof winner === 'object') {
+          await giveBack();
+          return answer(winner, true);
+        }
+      }
+    }
     if (!created.ok) {
       await giveBack();
       if (created.reason === 'http-4xx') {
         const peer = peerErrorOf(created.body);
         if (peer.id === CmcErrorIds.REACH_STAMP_REFUSED) {
+          // The accepting core holds as many live reach accesses of this
+          // relationship as it allows: a wait, not a refusal of the caller.
+          if (peer.reason === 'too-many') {
+            return refuse(429, CmcErrorIds.REACH_RATE_LIMITED, 'The accepting core holds as many reach accesses for this relationship as it allows; retry later.',
+              { retryAfterSeconds: ACCEPTING_CORE_CAP_RETRY_SECONDS, data: { reason: 'accepting-core-cap' } });
+          }
           if (peer.reason === 'reach-off') {
             try {
               await reachOff.applyRequestingSideReachOff(userId, relationship, { mall: { accesses: mall.accesses, events: mall.events }, logger: deps.logger });
@@ -387,6 +462,8 @@ async function handleReachAccess (params: {
       state: 'live',
       stateChangedAt: now(),
       actor: { name: actor.name, ...(actor.clientId !== undefined ? { clientId: actor.clientId } : {}) },
+      storedDigest: ledger.storedDigestOf(child.permissions),
+      boundDigest,
     };
     // The record before the token: a record that cannot be written, or that
     // another worker wrote meanwhile, means the new child is deleted.

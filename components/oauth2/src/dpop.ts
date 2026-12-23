@@ -110,6 +110,17 @@ function checkJwk (jwk: unknown): EcPublicJwk {
  * RFC 7638 thumbprint: SHA-256 over the JSON of the key's REQUIRED
  * members only, keys in lexicographic order, no whitespace.
  */
+/**
+ * Until when (ms since epoch) a verified proof's `jti` stays burnt: twice the
+ * skew from its first use, and never less than the end of its `iat`
+ * acceptance window (accepted while floor(now) <= iat + skew, that is until
+ * floor(iat + skew) + 1 seconds). The second bound matters for a proof first
+ * used in the first second of its window.
+ */
+export function dpopJtiBurnUntil (iat: number, clockSkewSeconds: number, nowMs: number = Date.now()): number {
+  return Math.max(nowMs + 2 * clockSkewSeconds * 1000, (Math.floor(iat + clockSkewSeconds) + 1) * 1000);
+}
+
 export function computeJkt (jwk: EcPublicJwk): string {
   return b64urlSha256(`{"crv":"${jwk.crv}","kty":"${jwk.kty}","x":"${jwk.x}","y":"${jwk.y}"}`);
 }

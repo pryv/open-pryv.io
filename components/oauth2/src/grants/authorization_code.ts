@@ -52,6 +52,7 @@ import { revokeOrphanAccess } from '../orphanAccess.ts';
 import { logServerError, logServerWarning } from '../serverLog.ts';
 import { clientLifetimes, offlineAccessAllowed } from '../clientLifetimes.ts';
 import { checkTokenResource } from '../resourceIndicator.ts';
+import { boundAccountRefusal } from '../accountBinding.ts';
 import { reassertPermanentRow } from '../clientMetadata.ts';
 
 /** RFC 7636 §4.1 code_verifier: 43 to 128 unreserved characters. */
@@ -358,6 +359,16 @@ export async function handleAuthorizationCode (
     if (row.kind === 'registry') {
       if (!isRegistryClient(client)) {
         return { ok: false, status: 400, error: 'invalid_grant', description: 'the client registration changed, restart the authorization flow' };
+      }
+      // A client bound to one account: the code of another account, or one
+      // issued before an unbind, is refused (the session minted at /accept is
+      // removed on the way out).
+      try {
+        const notServed = await boundAccountRefusal(deps.platform, client, row.clientId, row.userId);
+        if (notServed != null) return notServed;
+      } catch (err) {
+        logServerError('authorization_code: reading the client binding failed', err);
+        return { ok: false, status: 500, error: 'server_error', description: 'failed to read the client binding' };
       }
       let resolved: { subject: string; aliased: boolean; grantState?: unknown } | null;
       try {

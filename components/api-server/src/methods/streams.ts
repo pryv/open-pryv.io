@@ -36,6 +36,7 @@ const { pubsub } = require('messages');
 const { getStorageLayer } = require('storage');
 const WebhooksRepository = require('business').webhooks.Repository;
 const { rescopeUserWebhooks } = require('./helpers/webhookScopes.ts');
+const { deleteAccessExchangeSessionsOfAccount } = require('./helpers/oauthSessionReconcile.ts') as typeof import('./helpers/oauthSessionReconcile.ts');
 const { measureTree, streamTreeLimitError: sharedStreamTreeLimitError } = require('./helpers/streamLimits.ts');
 const { readAccountLimits, fieldRefusal, mergedMap } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const Readable = require('stream').Readable;
@@ -578,6 +579,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // rename, or an update repeating the current parentId, does not.
     const parentChanges = params.update!.parentId !== undefined &&
       (params.update!.parentId ?? null) !== (stream.parentId ?? null);
+    // Read by updateStream: a move ends the account's exchanged sessions.
+    (context as { streamMoved?: boolean }).streamMoved = parentChanges;
     // Plugin-managed regions: a stream cannot be moved INTO a reserved region,
     // and a plugin-managed stream cannot be moved out of its place, for every
     // token (a personal token manages every stream, so the permission walk
@@ -659,6 +662,25 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     context.updateTrackingProperties(params.update!);
     next();
   }
+  /**
+   * A stream was moved: every session obtained by exchanging a shared access
+   * of the account ends (and the resource servers' copies of them). Such a
+   * session may name a stream below its access's own, and a move changes
+   * what the access reaches without changing the access. The move is done
+   * either way: a session not deleted is logged with its id.
+   */
+  async function endExchangedSessions (context: MethodContext, cause: 'stream-moved' | 'stream-deleted' = 'stream-moved'): Promise<void> {
+    const what = cause === 'stream-moved' ? 'streams.update: a stream was moved' : 'streams.delete: a stream was deleted for good';
+    try {
+      const { failed } = await deleteAccessExchangeSessionsOfAccount({ id: context.user.id as string, username: String(context.user.username) }, cause);
+      if (failed.length > 0) {
+        getLogger('streams').error(what + ', but sessions obtained by exchanging a shared access were not ended: ' + failed.join(', '));
+      }
+    } catch (err) {
+      getLogger('streams').error(what + ', but the sessions obtained by exchanging a shared access could not be listed: ' + String((err as Error)?.message || err));
+    }
+  }
+
   async function updateStream (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     try {
       const updateData: Partial<StreamLike> = structuredClone(params.update!);
@@ -668,6 +690,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_STREAMS_CHANGED);
       notifyScopedStreamChange(context.user.username, updatedStream, 'update');
       await rescopeWebhooks(context);
+      if ((context as { streamMoved?: boolean }).streamMoved === true) await endExchangedSessions(context);
       return next();
     } catch (err) {
       if (err instanceof APIError) {
@@ -872,6 +895,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         logger.error('Failed deleted some streams', err);
       }
     }
+    // The ids are free: one created again under another parent would be read
+    // by a session cut on the tree before (as for a move). Done before the
+    // answer ends.
+    await endExchangedSessions(context, 'stream-deleted');
     singleItemDeletedStream.push({ id: params.id });
     singleItemDeletedStream.push(null); // close stream
     pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_STREAMS_CHANGED);

@@ -42,6 +42,12 @@ type ReachLedgerRecord = {
   state: ReachLedgerState;
   stateChangedAt: number;
   actor: { name: string; clientId?: string };
+  // What the accepting core stored at the mint (the readable stream entries
+  // of the child as its create answered them) and the grant's bound read for
+  // that mint (`storedDigestOf`); reuse compares with these. Absent on a
+  // record written by an earlier release.
+  storedDigest?: string;
+  boundDigest?: string;
 };
 
 type StoredReachRecord = ReachLedgerRecord & { eventId: string };
@@ -59,6 +65,18 @@ function permissionDigestOf (permissions: Array<{ streamId: string; level: strin
     .map((p) => (C.canonicalLocalStreamId(p.streamId) as string) + '|' + p.level)
     .sort();
   return createHash('sha256').update(canonical.join('\n')).digest('hex');
+}
+
+/**
+ * The digest of the readable stream entries of a permission list (a level
+ * other than `none`, on a stream id; feature entries and `none` carve-outs
+ * aside). With `withNone`, the `none` entries count too (the grant's bound).
+ */
+function storedDigestOf (permissions: Array<{ streamId?: unknown; level?: unknown }> | null | undefined, withNone = false): string {
+  const entries = (permissions ?? [])
+    .filter((p) => typeof p?.streamId === 'string' && typeof p.level === 'string' && (withNone || p.level !== 'none'))
+    .map((p) => ({ streamId: p.streamId as string, level: p.level as string }));
+  return permissionDigestOf(entries);
 }
 
 /** The record's event id for (principal, relationship access, permission digest). */
@@ -145,6 +163,7 @@ async function listRecords (deps: ReachLedgerDeps, userId: string): Promise<Stor
 export {
   RECORD_ID_PREFIX,
   permissionDigestOf,
+  storedDigestOf,
   recordIdOf,
   readRecord,
   createRecord,

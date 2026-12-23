@@ -32,6 +32,50 @@
   the key in effect (also when restored under the same account id); one that opens under neither key is kept as it is
   and named in the log.
 
+### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
+
+- **BREAKING** (clients registered with `--account-binding`): the first consent no longer binds the client. The
+  operator names the account with `bin/oauth-client.js bind <clientId> --username <name>`; until then every consent
+  is refused at `/oauth2/authorize/offer` (signed in) and `/oauth2/authorize/accept` (403 `access_denied`,
+  `reason: 'client-not-bound'`). A client already bound keeps its binding.
+- **BREAKING** (same clients): such a client refreshes tokens and exchanges codes only for the account it is bound
+  to. With no binding (the flag added by `update --account-binding` after an account had consented, or a binding
+  released by `unbind`), or a binding to another account, its refresh tokens and pending codes answer
+  `invalid_grant` on every core, and a refused refresh token ends its chain: binding the account afterwards does
+  not bring it back, the account consents again. On 2.0.0-rc.111 those refresh tokens worked.
+- **Upgrade step, before upgrading from 2.0.0-rc.111:** run `bin/oauth-client.js show <clientId>` for each client
+  registered with `--account-binding`; one that prints `not bound yet` must be bound with `bind` first, else its
+  consents are refused and its refresh tokens and codes answer `invalid_grant`, which ends their chains. After the
+  upgrade, the core logs a warning at boot for each account-bound client still without a binding.
+- The accepting core holds at most `cmc:reach:maxLivePerGrant` (new setting, default 32) live reach accesses per
+  relationship. Past it a create is refused (`cmc-reach-stamp-refused`, `data.reason: 'too-many'`) and
+  `cmc.reachAccess` answers 429 `cmc-reach-rate-limited` with `data.reason: 'accepting-core-cap'` and
+  `Retry-After: 60`. Expired reach accesses of the relationship are deleted at each new one.
+- Reach turned off while a reach access was being created: the access is not created (refused
+  `cmc-reach-stamp-refused` / `reach-off`, as for any create after reach off).
+- `cmc.reachAccess` answers the same access again when the relationship's consent grant holds a narrower entry
+  below a stream asked by name (it created a new access at every call); an access the account owner changed, or
+  one made under a grant changed since, is replaced once.
+- A `streams.update` that moves a stream, or a `streams.delete` that deletes one for good (its id can then be
+  created again under another parent), ends the sessions obtained by exchanging a shared access of the account,
+  and the resource servers' copies of them; their clients exchange again and get a session cut on the stream tree
+  as it now stands (a session could keep reading a stream moved out of its access, up to its exchange lifetime).
+  An exchange in flight during such a change answers `invalid_grant` when the permissions computed again after its
+  insert differ.
+- A session bound to a resource server is refused by the previews server with its `WWW-Authenticate` challenge, as
+  at the API (the header was missing there).
+- `cmc.reachAccess` no longer fails with `cmc-reach-peer-rejected` (`item-already-exists`) once a reach access has
+  expired while the application was idle: the expired access is deleted on the accepting account (by the
+  requesting core's periodic pass, or by the next call when it meets it) and a new one is created. Accounts already
+  in that state heal at their next call.
+- A `private_key_jwt` client assertion is single-use for as long as it is accepted: it could be presented again,
+  any number of times, during the 60 seconds of clock tolerance after its `exp`.
+- A DPoP proof first used in the first second of its `iat` window could be presented again during the last second
+  of that window: its `jti` now stays burnt until the window ends.
+- Documentation: `cmc-scope-update-reach-children-left` added to the error tables of the CMC implementers' guide;
+  `docs/oauth2.md` describes the account binding by the operator, what lives after an `unbind`, and the end of
+  exchanged sessions at a stream move.
+
 ### BREAKING: a core without `auth.keyRoot` refuses to start
 
 - **A core without `auth.keyRoot` refuses to start** (exit 1, its configuration check names the setting and the
@@ -50,6 +94,16 @@
   signing keys wizard (generate, promote, retire, with the core's waits and a typed confirmation to force an act), the
   OAuth extension's options (write-only, masked), and a force offered, with what it lifts, during a declared change of
   the key root (platform secrets, telemetry headers, signing-key acts). Contract 1, unchanged.
+
+### Platform configuration: a secret's shipped default is not "a value of this core's files"
+
+- Fixed: the views of a secret key (`GET /system/admin/platform-config/...` and `/system/admin/core-config/...`, and
+  `bin/platform-config.js get / list / core get / core list`) reported the default the release ships
+  (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
+  `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
+  shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
+  value the same way. What a core applies is unchanged.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 

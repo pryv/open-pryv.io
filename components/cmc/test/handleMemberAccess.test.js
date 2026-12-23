@@ -1093,6 +1093,20 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.deepEqual([(await reg.reserve('mint', 'm')).ok, (await reg.reserve('mint', 'm')).ok, (await reg.reserve('mint', 'm')).ok], [true, true, false]);
     });
 
+    it('[BFW1] the fallback to this process\'s buckets is logged at warn, once a minute at most', async () => {
+      let t = 1_000_000;
+      const warned = [];
+      const logger = { warn: (msg) => warned.push(msg), debug: () => {} };
+      const reg = registryOf({ store: fakeKv({ throws: true }), now: () => t, logger });
+      await reg.reserve('mint', 'm');
+      await reg.reserve('mint', 'm');
+      assert.equal(warned.length, 1, JSON.stringify(warned));
+      assert.match(warned[0], /budgets are counted per worker process/);
+      t += 60_000;
+      await reg.reserve('mint', 'm');
+      assert.equal(warned.length, 2);
+    });
+
     it('[MA26] a token counted in this process (the store was down) is refunded here, never to the shared bucket', async () => {
       const kv = fakeKv();
       const reg = registryOf({ limits: { mint: { burst: 1, perMinute: 1 } }, store: kv });

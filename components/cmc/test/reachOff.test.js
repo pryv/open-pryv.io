@@ -44,10 +44,11 @@ describe('[CMCROFF] cmc relationship reach off', () => {
     };
     const r = await reachOff.applyAcceptingSideReachOff('u1', GRANT, listReadBefore, { mall });
     assert.deepEqual(r.childrenNotDeleted, []);
+    assert.equal(r.relistFailed, false);
     assert.deepEqual(deleted.sort(), ['c-early', 'c-late']);
   });
 
-  it('[RAS6D] the accesses cannot be read again: the list read before is used', async () => {
+  it('[RAS6D] the accesses cannot be read again: the list read before is used, and the caller is told to fail the trigger (a child may be missed)', async () => {
     const deleted = [];
     const mall = {
       accesses: {
@@ -59,6 +60,7 @@ describe('[CMCROFF] cmc relationship reach off', () => {
     };
     const r = await reachOff.applyAcceptingSideReachOff('u1', GRANT, [GRANT, child('c-early')], { mall });
     assert.deepEqual(r.childrenNotDeleted, []);
+    assert.equal(r.relistFailed, true);
     assert.deepEqual(deleted, ['c-early']);
   });
 });

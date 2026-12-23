@@ -208,6 +208,52 @@ describe('[PSRW] secrets in the platform store through the API', function () {
     }
   });
 
+  it('[PSDF1] a secret whose only value is the shipped default, or an empty one: the view shows no value of this core\'s files (no fingerprint, nothing to copy); a value of the files does', async () => {
+    const platformKeys = ['oauth.signingKeys', 'oauth.extensionOptions', SMS_KEY];
+    const coreKeys = [AUTH_KEY, 'sso.providers'];
+    for (const key of [...platformKeys, ...coreKeys]) {
+      assert.equal(pc.operatorLocal(config, pc.configPath(key)), undefined, key + ': only the shipped defaults define it on this core');
+      assert.notEqual(config.getLocal(pc.configPath(key)), undefined, key + ': the default gives a local value');
+    }
+    const views = async (list) => {
+      const out = {};
+      for (const key of list) {
+        const res = await coreRequest.get(coreKeys.includes(key) ? corePath(key) : platformPath(key)).set('authorization', adminKey);
+        assert.equal(res.status, 200, key + ' ' + JSON.stringify(res.body));
+        out[key] = res.body.entry;
+      }
+      return out;
+    };
+    const noFilesValue = (all) => {
+      for (const [key, view] of Object.entries(all)) {
+        assert.equal(view.secret, true, key);
+        assert.equal(view.set, false, key);
+        assert.equal(view.local, undefined, key + ': no value of the files: ' + JSON.stringify(view));
+        assert.deepEqual(view.effective, { set: false, source: 'local' }, key);
+      }
+    };
+    await withMemoryConfig(keys, async () => {
+      noFilesValue(await views([...platformKeys, ...coreKeys]));
+      for (const key of platformKeys) assert.ok('skip' in pc.seedCandidate(config, key), key + ': nothing to seed');
+    });
+    // The empty values of the defaults, repeated by this core's operator: no credential either, nothing to seed.
+    await withMemoryConfig({ ...keys, 'oauth:signingKeys': [], 'oauth:extensionOptions': {} }, async () => {
+      assert.deepEqual(pc.operatorLocal(config, 'oauth:signingKeys'), []);
+      noFilesValue(await views(['oauth.signingKeys', 'oauth.extensionOptions']));
+      assert.deepEqual(pc.seedCandidate(config, 'oauth.signingKeys'), { skip: 'no local value' });
+      assert.deepEqual(pc.seedCandidate(config, 'oauth.extensionOptions'), { skip: 'no local value' });
+    });
+    // A value of this core's files: shown by its fingerprint, what this core uses.
+    await withMemoryConfig({ ...keys, 'oauth:extensionOptions': { psdf: 'v-' + CANARY } }, async () => {
+      const view = (await views(['oauth.extensionOptions']))['oauth.extensionOptions'];
+      assert.equal(view.local?.set, true, JSON.stringify(view));
+      assert.match(view.local.fingerprint, /^[0-9a-f]{8}$/);
+      assert.deepEqual(view.effective, { ...view.local, source: 'local' });
+      assert.ok(!JSON.stringify(view).includes(CANARY));
+      assert.ok('value' in pc.seedCandidate(config, 'oauth.extensionOptions'));
+    });
+  });
+
   it('[PSRW3] a destination change under a stored credential is refused, accepted with clearSecrets (the credential removed); a destination moved under the row leaves it unapplied', async () => {
     await withMemoryConfig({ ...keys, 'services:email:smtp:host': 'smtp-a.example.com' }, async () => {
       assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: CANARY })).status, 200);
@@ -886,6 +932,37 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
     const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
     return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + action] }]] }] })).map((e) => JSON.stringify(e.content));
   }
+
+  it('[PSDF2] get, list and seed --with-secrets: a secret whose only value is the shipped default, or an empty one, is no value of this core\'s files', async () => {
+    await clean();
+    const read = (extraEnv) => {
+      const get = run(['get', 'oauth.signingKeys'], { extraEnv });
+      assert.equal(get.status, 0, get.stderr);
+      assert.equal(JSON.parse(get.stdout).local, undefined, get.stdout);
+      const coreGet = run(['core', 'get', AUTH_KEY], { extraEnv });
+      assert.equal(coreGet.status, 0, coreGet.stderr);
+      assert.equal(JSON.parse(coreGet.stdout).local, undefined, coreGet.stdout);
+      const list = run(['list'], { extraEnv });
+      assert.equal(list.status, 0, list.stderr);
+      for (const key of ['oauth.signingKeys', 'oauth.extensionOptions', SMS_KEY]) {
+        assert.match(list.stdout, new RegExp(key.replace(/\./g, '\\.') + ' \\(secret, no row; this core\'s files: none\\)'), key);
+      }
+      const coreList = run(['core', 'list'], { extraEnv });
+      assert.equal(coreList.status, 0, coreList.stderr);
+      assert.match(coreList.stdout, /services\.email\.smtp\.auth \(secret, no row of this core\)[^\n]*; this core's files: none/);
+      const seeded = run(['seed', '--with-secrets', '--keys', 'oauth.signingKeys,oauth.extensionOptions'], { extraEnv });
+      assert.equal(seeded.status, 0, seeded.stderr);
+      assert.ok(!/written {2}/.test(seeded.stdout), seeded.stdout);
+      return seeded.stdout;
+    };
+    assert.match(read({}), /skipped {2}oauth\.signingKeys \(default value: nothing to take over\)/);
+    // The empty values repeated in this core's environment.
+    const repeated = read({ oauth__signingKeys: '[]', oauth__extensionOptions: '{}' });
+    assert.match(repeated, /skipped {2}oauth\.signingKeys \(no local value\)/);
+    assert.match(repeated, /skipped {2}oauth\.extensionOptions \(no local value\)/);
+    assert.equal(await pc.getEntry(db, 'oauth.signingKeys'), null);
+    assert.equal(await pc.getEntry(db, 'oauth.extensionOptions'), null);
+  });
 
   it('[KRWR3] while a change of the key root is declared: set --secret of a platform secret refused unless --force (warned); a secret of this core is not refused; seed --with-secrets leaves the platform secrets out', async () => {
     const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');

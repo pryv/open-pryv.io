@@ -42,6 +42,49 @@
   (api-server, both engines); `[KRE3b]` pins the identity key too where it changes the root; the TOTP acceptance
   tests pass `--purposes totp` to `status`.
 
+### Relationship reach review fixes
+
+- `cmc/src/reachChildren.ts` (new): `beforeReachCreate` (the grant's expired reach children deleted, at most 50
+  per create, best effort; the live ones counted against `cmc:reach:maxLivePerGrant`), `afterReachCreate` (the
+  grant re-read from storage: reach off, gone or this core's switch off deletes the new child; the live children
+  counted again, the new one included: more than the cap deletes it, so the count never stays above the cap
+  whatever the order of concurrent creates), `isReachChildOf` (shared with `reachOff.deleteReachChildren`).
+  `cmc/src/hooks.ts`: the access-create forge hook's reach branch takes a `mall` and awaits the first (a storage
+  error refuses the create); `createReachChildCreatedHook` (new, wired after `createAccess`) the second.
+  `cmcReachSettings`: `maxLivePerGrant`.
+- `cmc/src/reachOff.ts` `applyAcceptingSideReachOff`: when the accesses cannot be listed again after the switch,
+  the list read before is used and `relistFailed` is answered; the scope-update triggers then fail
+  (`cmc-scope-update-reach-children-left`) and are retried, as when a child cannot be deleted.
+- `cmc/src/handleReachAccess.ts`: a `too-many` refusal maps to 429 `cmc-reach-rate-limited`,
+  `data.reason: 'accepting-core-cap'`, `Retry-After: 60`. Reuse compares the child with what the accepting core
+  stored at the mint (`storedDigest`) and the grant's bound at the mint (`boundDigest`), two optional fields of the
+  reach ledger record (`reachLedger.storedDigestOf`).
+- `api-server/src/methods/helpers/oauthSessionReconcile.ts`: `deleteAccessExchangeSessionsOfAccount`, called by
+  `streams.update` on a `parentId` change (deletion cause `stream-moved`) and by `streams.delete` once a stream is
+  deleted for good (cause `stream-deleted`, new); a failure is logged, the move or the deletion stands.
+- `oauth2/src/grants/access_exchange.ts`: `IssueAccessSession` takes `stillMet`, which the handler sets to compute
+  the meet again (`permissionSetKey` compares); `api-server` `issueAccessSession` calls it after a first insert and
+  deletes the new session when it answers false (cause `stream-moved`) or throws.
+- `oauth2/src/routes/accept.ts`, `offer.ts`: the account binding is read, never written, at consent
+  (`clientBindingRefusal`: `client-not-bound`, `client-bound-elsewhere`); `bindClientIfAbsent` is the CLI's `bind`
+  only. `oauth2/src/accountBinding.ts` (new) `boundAccountRefusal`: the refresh and code grants read the binding for
+  clients with `accountBinding`. `registryBootCheck.ts` warns about an account-bound client with no binding.
+- `cmc/src/memberMintRegistry.ts`: the per-process budget fallback is logged at `warn`, once a minute at most.
+- `previews-server/src/middleware/errors.ts`: an error's `httpHeaders` are set on the response.
+
+- `cmc/src/reachSweep.ts` `runPass`: the child of an expired record is deleted through the grant (`deleted`, 404
+  included; a failed delete is `residual`, retried for 24 hours past the expiry, then `absent`); a record whose
+  relationship is gone on this side becomes `absent`, as before.
+- `cmc/src/handleReachAccess.ts`: a create refused because the child's name is taken is looked up through the grant
+  (`includeExpired`, once per call): an expired reach child of that name is deleted and the create tried once more;
+  a live one is never deleted and is answered only through the ledger record, by id (two workers minting the same
+  child no longer answer one 502).
+- `oauth2/src/clientAssertion.ts` answers `acceptedUntil` (`ceil(exp)` plus the clock-skew tolerance);
+  `oauth2/src/clientSecret.ts` burns the client-assertion `jti` until then (it was until `exp`).
+- `oauth2/src/dpop.ts` `dpopJtiBurnUntil`: the DPoP `jti` burn lasts twice the skew from its first use and at least
+  to the end of the proof's `iat` window; used by the token endpoint and by `MethodContext`. The OpenID nonce burn
+  already outlasts every code and id_token that can carry the nonce: unchanged.
+
 ### Dependencies: axios advisory; domutils advisories accepted
 
 - `overrides`: `axios` `^1.21.0` (was `^1.16.0`; `acme-client` pins 1.20.0): GHSA-6746-99mh-37fc, an uncaught

@@ -1002,7 +1002,7 @@ describe('[OCLI] operator CLI: registry clients', () => {
     });
   });
 
-  describe('[CCB8] account binding', () => {
+  describe('account binding', () => {
     const { generateKeyPairSync } = require('node:crypto');
     const { bindClientIfAbsent, getClientBinding } = require('../src/storage.ts');
     const jwk = () => {
@@ -1021,12 +1021,14 @@ describe('[OCLI] operator CLI: registry clients', () => {
       return { out: out.join('\n'), error };
     }
 
-    it('[CCB8] --account-binding on create-registry and update, show, unbind (refused with a live grant or on another core, --force)', async () => {
+    it('[CCB8] [ABND6] --account-binding on create-registry and update, show, unbind (refused with a live grant or on another core, --force); every text says the operator binds, none the first consent', async () => {
       const platform = fakePlatform();
       const created = await run(cli.runCreateRegistry, platform, boundArgs('Cli.bound'));
       assert.equal(created.error, null, created.error?.message);
       assert.equal((await getClient(platform, 'Cli.bound')).accountBinding, true);
-      assert.match(created.out, /account binding: serves the first account that consents/);
+      assert.match(created.out, /account binding: serves the account named with bind \(client_credentials on its grant\); no account can consent before/);
+      assert.match(created.out, /NEXT STEP: name the account, on its home core:\n {11}node bin\/oauth-client.js bind Cli.bound --username <name>/);
+      const texts = [created.out];
       // The registry rules apply: a secret client cannot be bound.
       const secretOne = await run(cli.runCreateRegistry, platform, createArgs('Cli.bound2', ['--subject-type', 'public', '--auth-method', 'client_secret_basic',
         '--grant-type', 'authorization_code', '--account-binding']));
@@ -1035,7 +1037,9 @@ describe('[OCLI] operator CLI: registry clients', () => {
 
       // show: not bound yet, then the bound account (user id and core, no username).
       const show = () => capture(() => cli.runShow(platform, cli.parseArgs(['show', 'Cli.bound']), getClient, () => 'tp'));
-      assert.match((await show()).out, /account binding: yes; not bound yet/);
+      const unbound = (await show()).out;
+      texts.push(unbound);
+      assert.match(unbound, /account binding: yes; not bound yet: no account can consent until bind names one/);
       await bindClientIfAbsent(platform, 'Cli.bound', { userId: 'u-bound', coreId: 'core-a', boundAt: Date.parse('2026-01-02T03:04:05Z') });
       assert.match((await show()).out, /account binding: yes; bound to user id u-bound \(core core-a, since 2026-01-02T03:04:05.000Z\)/);
 
@@ -1047,6 +1051,8 @@ describe('[OCLI] operator CLI: registry clients', () => {
         cli.cliEnv.liveRegistryGrant = async () => true;
         let r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
         assert.match(r.error?.message ?? '', /still holds a live grant of "Cli.bound"/);
+        assert.match(r.error?.message ?? '', /its refresh\ntokens are refused from then on/);
+        texts.push(r.error?.message ?? '');
         cli.cliEnv.liveRegistryGrant = async () => null;
         r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
         assert.match(r.error?.message ?? '', /not hosted on\nthis core/);
@@ -1055,8 +1061,12 @@ describe('[OCLI] operator CLI: registry clients', () => {
         r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound', '--force'])));
         assert.equal(r.error, null, r.error?.message);
         assert.match(r.out, /binding released: Cli.bound \(was user id u-bound, core core-a\)/);
-        assert.match(r.out, /--force: no further client_credentials session/);
-        assert.match(r.out, /NEXT STEP: end them on the former account's home core \(core core-a\):\n {5}node bin\/oauth-client.js purge-grants Cli.bound --yes/);
+        texts.push(r.out);
+        assert.match(r.out, /no account can consent to this client until bind names one/);
+        assert.match(r.out, /--force: what still lives for the former account, and for how long:/);
+        assert.match(r.out, /refresh tokens and unexchanged codes: refused from now on \(invalid_grant\), on every core/);
+        assert.match(r.out, /sessions already issued by a consent or a refresh: they end within the client's access-token/);
+        assert.match(r.out, /NEXT STEP: remove its grant and sessions on the former account's home core \(core core-a\):\n {5}node bin\/oauth-client.js purge-grants Cli.bound --yes/);
         assert.equal(await getClientBinding(platform, 'Cli.bound'), null);
         assert.deepEqual(audited, [['Cli.bound', 'u-bound']]);
         // Nothing bound: said, nothing done.
@@ -1086,12 +1096,34 @@ describe('[OCLI] operator CLI: registry clients', () => {
       row = await getClient(platform, 'Cli.bound');
       assert.equal(row.accountBinding, true);
       assert.equal(row.status, 'active');
+      texts.push(on.out);
+      for (const t of texts) assert.doesNotMatch(t, /first (account|consent)|next account consenting/, t);
+    });
+
+    it('[ABND8] update --account-binding: the bind step is printed while no account is bound, never once one is', async () => {
+      const platform = fakePlatform();
+      assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.upd'))).error, null);
+      // The flag withdrawn then set again: the second update prints the binding lines.
+      const update = async () => {
+        const off = await run(cli.runUpdate, platform, ['update', 'Cli.upd', '--account-binding', 'false', '--grant-type', 'authorization_code']);
+        assert.equal(off.error, null, off.error?.message);
+        return await run(cli.runUpdate, platform, ['update', 'Cli.upd', '--account-binding', '--grant-type', 'authorization_code',
+          '--grant-type', 'client_credentials', '--approve']);
+      };
+      const before = await update();
+      assert.equal(before.error, null, before.error?.message);
+      assert.match(before.out, /NEXT STEP: name the account, on its home core:\n {11}node bin\/oauth-client.js bind Cli.upd --username <name>/);
+      await bindClientIfAbsent(platform, 'Cli.upd', { userId: 'u-upd', coreId: 'core-a', boundAt: 1 });
+      const after = await update();
+      assert.equal(after.error, null, after.error?.message);
+      assert.match(after.out, /bound to user id u-upd \(core core-a\): no bind needed/);
+      assert.doesNotMatch(after.out, /NEXT STEP: name the account/);
     });
 
     it('[CCB13] bind names the account before any consent: first writer wins, idempotent for the same account, refused for another or an unbound row', async () => {
       const platform = fakePlatform();
       assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre'))).error, null);
-      assert.match((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre2'))).out, /NOTE: name the account first with bind/);
+      assert.match((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre2'))).out, /NEXT STEP: name the account, on its home core/);
       await run(cli.runCreateRegistry, platform, createArgs('Cli.free', ['--subject-type', 'public']));
       const saved = { ...cli.cliEnv };
       const audited = [];

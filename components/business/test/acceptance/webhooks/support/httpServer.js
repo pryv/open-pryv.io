@@ -65,8 +65,12 @@ class HttpServer extends EventEmitter {
     // may not be actively listening yet. Wait for the 'listening' event
     // (or surface 'error' like EADDRINUSE immediately) so callers can
     // POST to the URL right after listen() resolves.
+    // Bound to 127.0.0.1, the address url() gives: with no host Node binds
+    // `::`, and on macOS another process bound to 127.0.0.1 on the same port
+    // coexists and gets the connections (in full runs, next to the servers of
+    // earlier suites), so the webhook under test reached a foreign server.
     await new Promise((resolve, reject) => {
-      this.server = this.app.listen(port ?? 0, (err) => {
+      this.server = this.app.listen(port ?? 0, '127.0.0.1', (err) => {
         if (err) reject(err);
         else resolve();
       });

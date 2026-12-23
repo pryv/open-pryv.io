@@ -548,7 +548,8 @@ export { REGISTRY_OPT_IN_FEATURES };
 
 /**
  * A registry client bound to one account (`accountBinding`): it serves the
- * first account that consents to it and may then use `client_credentials`
+ * account the operator names (`bind`; no account can consent before), and
+ * once that account consented it may use `client_credentials`
  * for a short session under that account's grant, issued for its one
  * resource server. So it authenticates with its key only (no secret), names
  * exactly one fixed audience, and keeps the consent that binds
@@ -576,7 +577,7 @@ function validateAccountBinding (client: OAuthClient): void {
     throw new Error('registry client: an account binding needs exactly one fixed audience (no "any audience", no ' + USERNAME_PLACEHOLDER + ')');
   }
   if (!client.grantTypes.includes('authorization_code')) {
-    throw new Error('registry client: an account binding needs authorization_code (the consent that binds the account)');
+    throw new Error('registry client: an account binding needs authorization_code (the consent of the bound account)');
   }
 }
 

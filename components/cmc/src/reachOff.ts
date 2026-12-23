@@ -24,6 +24,7 @@ import { parseAccessRef } from 'business/src/accesses/refs.ts';
 import * as C from './constants.ts';
 import * as accessesUpdateHookMod from './accessesUpdateHook.ts';
 import * as relationshipRecord from './relationshipRecord.ts';
+import { isReachChildOf } from './reachChildren.ts';
 import type { CmcAccessLike, CmcLogger, MallAccessesLike, MallEventsLike } from './_types.ts';
 
 type ReachOffDeps = {
@@ -97,8 +98,7 @@ async function deleteReachChildren (userId: string, grantId: string, accessList:
   if (grantBase == null) return [];
   const failed: string[] = [];
   for (const a of accessList) {
-    const cmc = a?.clientData?.cmc as Record<string, unknown> | undefined;
-    if (cmc?.role !== C.ROLE_REACH_CHILD || baseOf(cmc.viaAccessId) !== grantBase) continue;
+    if (!isReachChildOf(a, grantBase)) continue;
     const id = baseOf(a.id);
     if (id == null) continue;
     try {
@@ -136,21 +136,25 @@ async function recordAcceptReachOff (userId: string, grant: CmcAccessLike, deps:
  * record. Returns the children that could not be deleted (the caller fails
  * the trigger so it is retried). The children are those of the account's
  * accesses read after the switch: a create that loaded the grant before it
- * may have inserted one since `accessList` was read. `accessList` is used
- * only when that read fails.
+ * may have inserted one since `accessList` was read. When that read fails,
+ * the children of `accessList` are deleted and `relistFailed` is set: such a
+ * child may be missed, so the caller fails the trigger (it is retried).
  */
-async function applyAcceptingSideReachOff (userId: string, grant: CmcAccessLike, accessList: CmcAccessLike[], deps: ReachOffDeps): Promise<{ childrenNotDeleted: string[] }> {
+async function applyAcceptingSideReachOff (userId: string, grant: CmcAccessLike, accessList: CmcAccessLike[], deps: ReachOffDeps): Promise<{ childrenNotDeleted: string[]; relistFailed: boolean }> {
   await setAccessReachOff(userId, grant, deps);
   let current: CmcAccessLike[] = accessList;
+  let relistFailed = false;
   try {
     const listed = await deps.mall.accesses.get(userId, {});
     if (Array.isArray(listed)) current = listed as CmcAccessLike[];
+    else relistFailed = true;
   } catch (err: unknown) {
-    deps.logger?.warn?.('cmc/reachOff: the accesses could not be read again; the list read before is used', { userId, error: String((err as Error)?.message || err) });
+    relistFailed = true;
+    deps.logger?.warn?.('cmc/reachOff: the accesses could not be read again; the list read before is used and the trigger fails', { userId, error: String((err as Error)?.message || err) });
   }
   const childrenNotDeleted = await deleteReachChildren(userId, String(grant.id), current, deps);
   await recordAcceptReachOff(userId, grant, deps);
-  return { childrenNotDeleted };
+  return { childrenNotDeleted, relistFailed };
 }
 
 /**

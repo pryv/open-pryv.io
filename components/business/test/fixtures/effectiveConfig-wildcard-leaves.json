@@ -77,6 +77,7 @@
   "cmc.reach.defaultTtl",
   "cmc.reach.enabled",
   "cmc.reach.inFlightWaitMs",
+  "cmc.reach.maxLivePerGrant",
   "cmc.reach.maxTtl",
   "cmc.reach.minTtl",
   "cmc.reach.mintBurst",

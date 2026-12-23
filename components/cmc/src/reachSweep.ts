@@ -9,7 +9,7 @@
  * CMC plugin, relationship reach: what ends a reach child on the requesting
  * side. A child lives two hours at most; every sweep only shortens that. A
  * delete the accepting core did not take leaves the record `residual`, retried
- * by the periodic pass while the child's expiry is ahead.
+ * by the periodic pass.
  *
  * - `sweepRelationship`: the relationship ends on this side (revoke, delete,
  *   detach, replaced grant): its children are deleted through the grant
@@ -19,8 +19,14 @@
  * - `sweepPrincipal`: a principal ends (its access or grant deleted, it lost
  *   the feature or an anchor): its children are deleted through their grants
  *   (`keepScope`: the scopes it still anchors are kept).
- * - `runPass`: expired records become `absent`; residuals are retried; the
- *   children of a principal that expired (not deleted) are deleted.
+ * - `runPass`: the child of an expired record is deleted through the grant
+ *   (an expired access keeps its name on the accepting core, and the next
+ *   mint for the same application and permissions uses that name): `deleted`,
+ *   or `residual` retried for `EXPIRED_DELETE_RETRY_SECONDS` past its expiry,
+ *   then `absent` (the mint deletes an expired namesake it meets); a record
+ *   whose relationship is gone on this side becomes `absent`. Residuals are
+ *   retried; the children of a principal that expired (not deleted) are
+ *   deleted.
  * - `sweepErasedAccount`: the account is erased: every live child.
  */
 
@@ -29,6 +35,9 @@ import * as ledger from './reachLedger.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import { deletePeerAccess } from './peerAccessDelete.ts';
 import type { CmcAccessLike, CmcLogger, MallLike, OutboundDeps } from './_types.ts';
+
+/** How long past its expiry the pass keeps retrying the delete of a child. */
+const EXPIRED_DELETE_RETRY_SECONDS = 24 * 3600;
 
 type ReachSweepDeps = {
   mall: MallLike;
@@ -110,7 +119,7 @@ function createReachSweep (deps: ReachSweepDeps) {
     let expired = 0;
     let retried = 0;
     let principalsExpired = 0;
-    const pending = all.filter((r) => r.expires > t && (r.state === 'residual' || r.principal !== 'personal'));
+    const pending = all.filter((r) => r.expires <= t || r.state === 'residual' || r.principal !== 'personal');
     const list = pending.length > 0 ? await deps.mall.accesses.get(userId, {}) : [];
     const endpoints = new Map<string, string>();
     // The principals that expired (not deleted: a deletion sweeps on its own).
@@ -125,7 +134,15 @@ function createReachSweep (deps: ReachSweepDeps) {
     }
     for (const r of all) {
       if (r.expires <= t) {
-        await ledger.setState(ledgerDeps, userId, r.eventId, r.childAccessId, 'absent');
+        // The expired child is deleted, not only forgotten: it holds the name
+        // the next mint of this record uses.
+        const endpoint = endpoints.get(r.relationshipAccessId);
+        const givenUp = r.state === 'residual' && t - r.expires >= EXPIRED_DELETE_RETRY_SECONDS;
+        if (endpoint == null || givenUp) {
+          await ledger.setState(ledgerDeps, userId, r.eventId, r.childAccessId, 'absent');
+        } else {
+          await deleteChild(userId, r, endpoint);
+        }
         expired++;
       } else if (r.state === 'residual') {
         await deleteChild(userId, r, endpoints.get(r.relationshipAccessId) ?? null);
@@ -159,5 +176,5 @@ function createReachSweep (deps: ReachSweepDeps) {
 
 type ReachSweep = ReturnType<typeof createReachSweep>;
 
-export { createReachSweep };
+export { createReachSweep, EXPIRED_DELETE_RETRY_SECONDS };
 export type { ReachSweep, ReachSweepDeps };
