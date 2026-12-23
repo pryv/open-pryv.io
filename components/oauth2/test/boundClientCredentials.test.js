@@ -595,41 +595,41 @@ describe('[CCB] OAuth2: client_credentials of a client bound to one account', ()
       return res;
     }
 
-    it('[CCB11] a failed first consent removes its binding (another account then binds); two accounts racing: one bound, the other refused, one grant', async () => {
+    it('[CCB11] no account bound: two accounts consenting at once are both refused client-not-bound at /offer and /accept; nothing is created, no binding written', async () => {
       const platform = await seeded({ bind: false });
-      const failed = await acceptAs(platform, 'alice', { createAccess: async () => { throw new Error('boom'); } });
-      assert.equal(failed.statusCode, 500);
-      assert.equal(await getClientBinding(platform, CLIENT_ID), null);
-      const bob = await acceptAs(platform, 'bob', { createAccess: async () => created(1) });
-      assert.equal(bob.statusCode, 200, JSON.stringify(bob.body));
-      assert.equal((await getClientBinding(platform, CLIENT_ID)).userId, 'u-bob');
-
-      const racing = await seeded({ bind: false });
       const calls = [];
       const make = async (p) => { calls.push(p.session.userId); return created(calls.length); };
-      const [a, b] = await Promise.all([acceptAs(racing, 'alice', { createAccess: make }), acceptAs(racing, 'bob', { createAccess: make })]);
-      const statuses = [a.statusCode, b.statusCode].sort();
-      assert.deepEqual(statuses, [200, 403]);
-      const refused = a.statusCode === 403 ? a : b;
-      assert.equal(refused.body.reason, 'client-bound-elsewhere');
-      assert.equal(calls.length, 1);
-      assert.equal((await getClientBinding(racing, CLIENT_ID)).userId, calls[0]);
+      const offers = await Promise.all([offerAs(platform, 'alice'), offerAs(platform, 'bob')]);
+      for (const o of offers) assert.deepEqual([o.statusCode, o.body.reason], [403, 'client-not-bound']);
+      const accepts = await Promise.all([acceptAs(platform, 'alice', { createAccess: make }), acceptAs(platform, 'bob', { createAccess: make })]);
+      for (const a of accepts) assert.deepEqual([a.statusCode, a.body.error, a.body.reason], [403, 'access_denied', 'client-not-bound']);
+      assert.equal(calls.length, 0);
+      assert.equal(await getClientBinding(platform, CLIENT_ID), null);
     });
 
-    it('[CCB11b] two consents of one account at once, the binding one failing after the other succeeded: the binding stays', async () => {
+    it('[CCB11b] a consent of the bound account that fails leaves the binding as it is', async () => {
       const platform = await seeded({ bind: false });
-      let release;
-      const otherDone = new Promise((resolve) => { release = resolve; });
-      let granted = false;
-      const readRegistryGrant = async () => (granted ? { permissions: [{ streamId: 'a', level: 'read' }], aliased: false } : null);
-      const first = acceptAs(platform, 'alice', { createAccess: async () => { await otherDone; throw new Error('the concurrent create won'); }, readRegistryGrant });
-      // The first request wrote the binding before the second starts.
-      for (let i = 0; i < 200 && platform._kv.get('oauth-client-binding/' + CLIENT_ID) == null; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-      assert.notEqual(await getClientBinding(platform, CLIENT_ID), null);
-      const second = await acceptAs(platform, 'alice', { createAccess: async () => { granted = true; release(); return created(2); }, readRegistryGrant });
-      assert.equal(second.statusCode, 200, JSON.stringify(second.body));
-      assert.equal((await first).statusCode, 500);
+      await bindClientIfAbsent(platform, CLIENT_ID, { userId: 'u-alice', coreId: CORE_ID, boundAt: Date.now() });
+      const failed = await acceptAs(platform, 'alice', { createAccess: async () => { throw new Error('boom'); } });
+      assert.equal(failed.statusCode, 500);
       assert.equal((await getClientBinding(platform, CLIENT_ID)).userId, 'u-alice');
+    });
+
+    it('[ABND7] the boot check names an account-bound client no account is bound to, and says how to bind it; once bound, nothing', async () => {
+      const { checkRegistryClients } = await import('../src/registryBootCheck.ts');
+      const platform = await seeded({ bind: false });
+      const warnedDuring = async () => {
+        const warned = [];
+        const orig = console.warn;
+        console.warn = (...a) => warned.push(a.join(' '));
+        try { await checkRegistryClients(platform); } finally { console.warn = orig; }
+        return warned.join('\n');
+      };
+      const before = await warnedDuring();
+      assert.match(before, new RegExp('oauth registry client ' + CLIENT_ID.replace(/\./g, '\\.') + ': bound to one account \\(--account-binding\\) but no account is bound'));
+      assert.match(before, /bin\/oauth-client\.js bind .* --username <name>/);
+      await bindClientIfAbsent(platform, CLIENT_ID, { userId: 'u-alice', coreId: CORE_ID, boundAt: Date.now() });
+      assert.doesNotMatch(await warnedDuring(), /no account is bound/);
     });
 
     it('[CCB11c] an account the operator bound beforehand: another is refused at /offer and /accept, the bound one consents', async () => {

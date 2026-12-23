@@ -67,6 +67,7 @@ import { createRequire } from 'node:module';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { UsernameResolver, AuthCodeAccessRevoker } from './authorization_code.ts';
 import { checkTokenResource } from '../resourceIndicator.ts';
+import { boundAccountRefusal } from '../accountBinding.ts';
 import { reassertPermanentRow } from '../clientMetadata.ts';
 const require = createRequire(import.meta.url);
 
@@ -485,6 +486,20 @@ export async function handleRefreshToken (
   if (row.kind === 'registry' && !isRegistryClient(client)) {
     await endChain();
     return { ok: false, status: 400, error: 'invalid_grant', description: 'the client registration changed, re-authorize' };
+  }
+
+  // A client bound to one account refreshes for that account only: after an
+  // unbind (or a binding to another account), the chain ends here.
+  let notServed: Awaited<ReturnType<typeof boundAccountRefusal>>;
+  try {
+    notServed = await boundAccountRefusal(deps.platform, client, row.clientId, row.userId);
+  } catch (err: unknown) {
+    logServerError('refresh_token: reading the client binding failed', err);
+    return await serverError('failed to read the client binding');
+  }
+  if (notServed != null) {
+    await endChain();
+    return notServed;
   }
 
   // Defence for a peek/consume interleaving (the DPoP binding is checked on

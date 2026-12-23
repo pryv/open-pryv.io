@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const { createHash, webcrypto } = require('node:crypto');
-const { verifyDPoPProof, computeJkt, normalizeHtu, DPoPProofError } = require('../src/dpop.ts');
+const { verifyDPoPProof, computeJkt, normalizeHtu, DPoPProofError, dpopJtiBurnUntil } = require('../src/dpop.ts');
 
 const { subtle } = webcrypto;
 
@@ -167,5 +167,22 @@ describe('[OAUTH-DPV] DPoP proof verification (RFC 9449)', () => {
     assert.equal(normalizeHtu('HTTPS://Api.Example.com:443/a/B?q=1#f'), 'https://api.example.com/a/B');
     assert.equal(normalizeHtu('http://host:80/x'), 'http://host/x');
     assert.equal(normalizeHtu('http://host:8080/x'), 'http://host:8080/x');
+  });
+
+  it('[CAJ4] the jti burn outlasts every instant the proof is accepted, also for a proof first used in the first second of its window', async () => {
+    const skew = OPTS.clockSkewSeconds;
+    const iat = Math.floor(NOW / 1000);
+    const proof = await makeProof(key, { payload: { iat } });
+    // First use at the very start of the window: twice the skew from there
+    // alone would end 0.8 s before the window does.
+    const firstUse = (iat - skew) * 1000 + 200;
+    const verified = await verifyDPoPProof(proof, { ...OPTS, now: firstUse });
+    const burnUntil = dpopJtiBurnUntil(verified.iat, skew, firstUse);
+    const lastAccepted = (iat + skew) * 1000 + 999;
+    await verifyDPoPProof(proof, { ...OPTS, now: lastAccepted });
+    assert.ok(burnUntil >= lastAccepted, burnUntil + ' < ' + lastAccepted);
+    await rejects(proof, { now: lastAccepted + 1 }, /iat/);
+    // A later first use keeps twice the skew from that use.
+    assert.equal(dpopJtiBurnUntil(iat, skew, NOW), NOW + 2 * skew * 1000);
   });
 });

@@ -19,7 +19,7 @@ const crypto = require('node:crypto');
 const { webcrypto } = require('node:crypto');
 const { handleToken: rawHandleToken } = require('../src/routes/token.ts');
 const { setCode, setRefresh } = require('../src/storage.ts');
-const { mintSecret } = require('../src/clientSecret.ts');
+const { mintSecret, authenticateClient } = require('../src/clientSecret.ts');
 const { CLIENT_ASSERTION_TYPE } = require('../src/clientAssertion.ts');
 
 const { subtle } = webcrypto;
@@ -309,6 +309,63 @@ describe('[OAUTH-TKN-PKJ] /oauth2/token — private_key_jwt client auth', () => 
       assert.equal(r2.body.error, 'invalid_client');
     });
   });
+  describe('[OAUTH-TKN-PKJ-JTI] the jti stays burnt for as long as the assertion is accepted', () => {
+    // The platform store judges a burn's expiry on the real clock; the
+    // assertion's acceptance is judged on the injected one.
+    const realSec = () => Math.floor(Date.now() / 1000);
+    function burnRecorder (platform) {
+      const burns = [];
+      const setIfAbsent = platform.setAccessStateIfAbsent.bind(platform);
+      platform.setAccessStateIfAbsent = async (k, v, exp) => { burns.push({ key: k, expiresAt: exp }); return await setIfAbsent(k, v, exp); };
+      return burns;
+    }
+    const present = (platform, assertion, nowMs) => authenticateClient({
+      client: { jwks: { keys: [key.publicJwk] } },
+      clientId: CLIENT_ID,
+      assertion,
+      assertionType: CLIENT_ASSERTION_TYPE,
+      platform,
+      expectedAudiences: [TOKEN_ENDPOINT],
+      now: nowMs,
+    });
+
+    it('[CAJ1] an assertion used before its exp and presented again within the tolerance after it is refused', async () => {
+      const platform = fakePlatform();
+      const exp = realSec() - 10;
+      const assertion = await makeAssertion(key, { exp, iat: exp - 60 });
+      const first = await present(platform, assertion, (exp - 10) * 1000);
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const replay = await present(platform, assertion, (exp + 10) * 1000);
+      assert.equal(replay.ok, false, 'replayed at exp + 10');
+    });
+
+    it('[CAJ2] an assertion first presented within the tolerance after its exp is accepted once, then refused', async () => {
+      const platform = fakePlatform();
+      const burns = burnRecorder(platform);
+      const exp = realSec() - 30;
+      const assertion = await makeAssertion(key, { exp, iat: exp - 60 });
+      const first = await present(platform, assertion, Date.now());
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const replay = await present(platform, assertion, Date.now());
+      assert.equal(replay.ok, false);
+      assert.equal(burns[0].expiresAt, (exp + 60) * 1000, 'burnt until exp + the tolerance');
+    });
+
+    it('[CAJ3] past the tolerance the assertion is refused as expired, as before; a fractional exp is burnt to the end of its acceptance', async () => {
+      const platform = fakePlatform();
+      const burns = burnRecorder(platform);
+      const exp = realSec() - 61;
+      const expired = await present(platform, await makeAssertion(key, { exp, iat: exp - 60 }), Date.now());
+      assert.equal(expired.ok, false);
+      assert.equal(burns.length, 0, 'nothing burnt for a refused assertion');
+      // Accepted while floor(now) < exp + 60: with exp = X.5, up to X + 61.
+      const x = realSec() - 30;
+      const fractional = await makeAssertion(key, { exp: x + 0.5, iat: x - 60 });
+      assert.equal((await present(platform, fractional, (x + 60) * 1000 + 900)).ok, true, 'accepted in the last second');
+      assert.equal(burns[0].expiresAt, (x + 61) * 1000);
+    });
+  });
+
   describe('[OAUTH-TKN-PKJ-ID] client named by the assertion alone (no client_id in the body)', () => {
     function assertionOnly (body, assertion, type = CLIENT_ASSERTION_TYPE) {
       const { client_id: _omitted, ...rest } = body;

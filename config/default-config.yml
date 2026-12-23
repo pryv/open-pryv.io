@@ -2571,3 +2571,4 @@ cmc:
     askRatePerMinute: 3000         # reach access calls of any kind per principal per minute, sustained
     askBurst: 10000                # same, from idle
     inFlightWaitMs: 5000           # a second call for the same principal and relationship waits this long, then 429 cmc-reach-in-flight
+    maxLivePerGrant: 32            # accepting side: live reach accesses one relationship may hold on an account; past it a create is refused (cmc-reach-stamp-refused, too-many). Read at each create

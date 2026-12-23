@@ -127,6 +127,21 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
         'reads this API, or set oauth.audienceBoundSessions: false on this core while it does not exchange yet.');
     }
   }
+  // An account-bound client with no account bound: every consent is refused
+  // until the operator names the account (a consent never binds it).
+  for (const id of accountBound) {
+    let binding: Awaited<ReturnType<typeof storage.getClientBinding>> | undefined;
+    try {
+      binding = await storage.getClientBinding(platform, id);
+    } catch {
+      continue;
+    }
+    if (binding == null) {
+      warnings++;
+      logServerWarning(`oauth registry client ${id}: bound to one account (--account-binding) but no account is bound: no account can ` +
+        'consent to it until the operator runs bin/oauth-client.js bind ' + id + ' --username <name> on the account\'s home core');
+    }
+  }
   return warnings;
 }
 

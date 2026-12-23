@@ -80,7 +80,7 @@ describe('[CMCFE] cmc/features', () => {
     assert.deepEqual(resolveFeatures(offered, { systemMessaging: false }), { chat: false, systemMessaging: false, reach: false });
   });
 
-  it('[RCH4] a scope update may turn reach off; reach true or another feature key is refused at write', () => {
+  it('[RCHF4] a scope update may turn reach off; reach true or another feature key is refused at write', () => {
     const V = require('../src/validators.ts');
     const base = { newPermissions: [{ streamId: 'sleep', level: 'read' }] };
     assert.equal(V.validate('consent/scope-update-cmc', { features: { reach: false } }).valid, true);

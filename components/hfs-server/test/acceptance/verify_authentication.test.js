@@ -88,6 +88,31 @@ describe('[METL] Metadata Loader', function () {
     });
   });
 
+  it('[RGD1] a session bound to a resource server (an OAuth audience) is refused at the series: 403 invalid-access-token with WWW-Authenticate', async () => {
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const { fromCallback } = require('utils');
+    const { withInjectedConfig } = require('test-helpers');
+    const userId = await (await getUsersRepository()).getUserIdForUsername(USER_NAME);
+    await fromCallback((cb) => storageLayer.accesses.insertOne({ id: userId, username: USER_NAME }, {
+      type: 'app',
+      name: 'hf-audience-bound',
+      deviceName: 'rgd1',
+      token: 'a-audience-bound',
+      permissions: [{ streamId: 'something', level: 'contribute' }],
+      clientData: { oauth: { audience: 'https://rs.hfs.test/rs' } },
+    }, cb));
+    await withInjectedConfig({ oauth: { audienceBoundSessions: true } }, async () => {
+      try {
+        await loader.forSeries(USER_NAME, EVENT_ID, 'a-audience-bound');
+        assert.fail('the series was reached');
+      } catch (err) {
+        assert.strictEqual(err.id, 'invalid-access-token');
+        assert.strictEqual(err.httpStatus, 403);
+        assert.deepStrictEqual(err.httpHeaders, { 'WWW-Authenticate': 'Bearer error="invalid_token"' });
+      }
+    });
+  });
+
   it('[U6F3] an aliased token reaches a series at its alias only; at the username it is an unknown token', async () => {
     const { getUsersRepository } = require('business/src/users/index.ts');
     const { fromCallback } = require('utils');

@@ -503,7 +503,7 @@ class MethodContext {
     if (proofHeader == null || target == null || this.accessToken == null) throw refused();
     // Lazy requires: only sender-constrained requests pay for these, and
     // business stays load-order-independent from the oauth2 component.
-    const { verifyDPoPProof, DPoPProofError } = require('oauth2/src/dpop.ts');
+    const { verifyDPoPProof, DPoPProofError, dpopJtiBurnUntil } = require('oauth2/src/dpop.ts');
     const { markDPoPJtiUsed } = require('oauth2/src/storage.ts');
     const platform = require('storages').platformDB;
     if (platform == null) throw errors.unexpectedError(new Error('platform storage unavailable for DPoP validation'));
@@ -525,7 +525,7 @@ class MethodContext {
       throw err;
     }
     if (verified.jkt !== boundJkt) throw refused();
-    const fresh = await markDPoPJtiUsed(platform, verified.jkt, verified.jti, Date.now() + 2 * clockSkewSeconds * 1000);
+    const fresh = await markDPoPJtiUsed(platform, verified.jkt, verified.jti, dpopJtiBurnUntil(verified.iat, clockSkewSeconds));
     if (!fresh) throw refused();
   }
 

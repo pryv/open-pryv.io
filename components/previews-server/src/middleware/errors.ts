@@ -26,6 +26,12 @@ export default function (logging: unknown) {
     }
 
     errorHandling.logError(error, req, logger);
+    // Error-scoped response headers (a WWW-Authenticate challenge, a
+    // Retry-After) ride on the error object, as at the API.
+    const errorHeaders = (error as { httpHeaders?: Record<string, string> }).httpHeaders;
+    if (errorHeaders != null) {
+      for (const [name, value] of Object.entries(errorHeaders)) res.setHeader(name, value);
+    }
     res
       .status(error.httpStatus || 500)
       .json({

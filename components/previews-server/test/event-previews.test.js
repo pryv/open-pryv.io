@@ -226,6 +226,28 @@ describe('[EP01] event previews', function () {
       });
     });
 
+    it('[RGD2] a session bound to a resource server (an OAuth audience) is refused 403 invalid-access-token with WWW-Authenticate', async function () {
+      const storageLayer = await require('storage').getStorageLayer();
+      const owner = { id: user.id, username: user.username };
+      const bound = { id: 'rgd2-' + Date.now(), token: 'rgd2-token-' + Date.now() };
+      await new Promise((resolve, reject) => storageLayer.accesses.insertOne(owner, {
+        ...bound,
+        type: 'app',
+        name: 'rgd2-session',
+        deviceName: bound.id,
+        permissions: [{ streamId: '*', level: 'read' }],
+        clientData: { oauth: { audience: 'https://rs.previews.test/rs' } },
+      }, (err) => (err != null ? reject(err) : resolve())));
+      try {
+        const res = await new Promise((resolve) => request.get(path(testData.events[2].id), bound.token).end((r) => resolve(r)));
+        assert.strictEqual(res.statusCode, 403, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-access-token');
+        assert.strictEqual(res.headers['www-authenticate'], 'Bearer error="invalid_token"');
+      } finally {
+        await new Promise((resolve) => storageLayer.accesses.removeOne(owner, { id: bound.id }, () => resolve()));
+      }
+    });
+
     it('[QUM3] must return a proper error if event data is corrupted (no attachment object)', (done) => {
       const data = { streamIds: [testData.streams[2].id], type: 'picture/attached' };
       let createdEvent;

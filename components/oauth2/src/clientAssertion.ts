@@ -54,8 +54,14 @@ const MAX_LIFETIME_SECONDS = 300;
 export interface VerifiedClientAssertion {
   /** The assertion's unique identifier: the caller enforces single use. */
   jti: string;
-  /** The assertion's expiry (seconds since epoch): the caller uses it as the jti-burn TTL. */
+  /** The assertion's expiry (seconds since epoch). */
   exp: number;
+  /**
+   * The first instant (seconds since epoch) the assertion is refused as
+   * expired: `exp` plus the clock-skew tolerance. The caller burns the `jti`
+   * until then, so the assertion is single-use for as long as it is accepted.
+   */
+  acceptedUntil: number;
 }
 
 export interface ClientAssertionVerifyOptions {
@@ -156,9 +162,10 @@ function selectCandidateKeys (jwksRaw: { keys: unknown[] } | null | undefined, k
 
 /**
  * Verify a `private_key_jwt` client assertion. Returns the verified
- * `jti` + `exp`, or throws ClientAssertionError. The caller MUST
- * afterwards enforce jti single-use (burning it under the client id) so
- * a captured assertion cannot be replayed within its lifetime.
+ * `jti`, `exp` and `acceptedUntil`, or throws ClientAssertionError. The
+ * caller MUST afterwards enforce jti single-use (burning it under the
+ * client id until `acceptedUntil`, the clock-skew tolerance included) so a
+ * captured assertion cannot be replayed while it is accepted.
  */
 export async function verifyClientAssertion (
   assertion: unknown,
@@ -242,5 +249,6 @@ export async function verifyClientAssertion (
     if (iat > nowSec + CLOCK_SKEW_SECONDS) fail('iat is in the future');
   }
 
-  return { jti, exp };
+  // Accepted while floor(now) < exp + skew, that is until ceil(exp) + skew.
+  return { jti, exp, acceptedUntil: Math.ceil(exp) + CLOCK_SKEW_SECONDS };
 }

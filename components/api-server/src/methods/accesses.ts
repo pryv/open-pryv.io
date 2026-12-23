@@ -432,10 +432,17 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // The reach stamp is honoured only with this core's own `cmc:reach:enabled`,
   // within its own `cmc:reach:maxTtl` (read at each create).
-  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({
+  // The grant's expired reach children are deleted and its live ones counted
+  // against `cmc:reach:maxLivePerGrant` before the insert; after it, the
+  // grant is read again (reach off since) and the cap counted again.
+  const cmcReachCreateDeps = {
     errors,
     reach: () => cmcReachSettings(config),
-  });
+    mall: mallForCmc,
+    logger: getLogger('cmc:reach-children'),
+  };
+  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook(cmcReachCreateDeps);
+  const cmcReachChildCreatedHook = cmc.createReachChildCreatedHook(cmcReachCreateDeps);
   // A counterparty whose platform is not exchanged with creates no access and
   // changes none of those it made.
   const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
@@ -495,6 +502,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     createDataStructureFromPermissions,
     cleanupPermissions,
     createAccess,
+    cmcReachChildCreatedHook,
     cmcAccessProvisionAppScopeHook,
     addIntegrityToContext,
     createAnswerLaunchForCaller
