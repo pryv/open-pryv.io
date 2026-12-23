@@ -2417,6 +2417,9 @@ node bin/oauth-client.js unvalidate <clientId>
 
 Flags:
 
+- **`--config <file>`** (every command): the configuration file the core is
+  started with, for a core started with `--config`; a file that does not exist
+  is refused.
 - **`--scope`** (repeatable; space-separated tokens in one value are split):
   the client's **maximum scope set**, in the grammar of the installed
   extension. At least one is required. Requests beyond it answer

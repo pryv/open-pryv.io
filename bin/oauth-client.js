@@ -34,6 +34,7 @@
 //   node bin/oauth-client.js validate <clientId> --digest <review digest>
 //   node bin/oauth-client.js unvalidate <clientId>
 //   node bin/oauth-client.js reject-submission <clientId> --digest <submission digest> --reason <text>
+// Every command takes `--config <file>`, the configuration file the core is started with.
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -41,9 +42,19 @@ const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts'
 // The program runs only when this file is executed (see the end of the file);
 // the command functions are exported for tests, run against a fake platform.
 function main () {
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
+  const argv = process.argv.slice(2);
+  if (argv.some((a) => a === '--help' || a === '-h')) {
     printUsage(process.stdout);
     process.exit(0);
+  }
+  // A core started with `--config <file>` runs this tool with the same
+  // `--config <file>`: boiler loads it, above the other scopes, but silently
+  // skips a missing file; refuse instead of acting on another core's storage.
+  const i = argv.indexOf('--config');
+  if (i !== -1 && (argv[i + 1] == null || argv[i + 1].startsWith('-') ||
+      !require('node:fs').existsSync(path.resolve(process.cwd(), argv[i + 1])))) {
+    console.error('--config: file not found: ' + (argv[i + 1] ?? '(missing <file>)'));
+    process.exit(1);
   }
   initBoiler();
   run();
@@ -1147,12 +1158,17 @@ const UPDATE_FLAGS = {
 const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure-redirect', 'subject-type', 'allow-feature', 'approve', 'can-exchange',
   'can-exchange-access', 'account-binding'];
 
+// Flags every command takes: `--config <file>`, the configuration file the
+// core is started with (boiler loads it, see main()).
+const GLOBAL_VALUES = ['config'];
+
 function checkFlags (args, command, known) {
+  const values = [...GLOBAL_VALUES, ...known.values];
   for (const name of [...Object.keys(args.flags), ...Object.keys(args.flagsScalar)]) {
-    if (!known.values.includes(name) && !known.booleans.includes(name) && !known.own.includes(name)) {
+    if (!values.includes(name) && !known.booleans.includes(name) && !known.own.includes(name)) {
       throw new Error(command + ': unknown flag --' + name);
     }
-    if (known.values.includes(name) && args.flagsScalar[name] === true) {
+    if (values.includes(name) && args.flagsScalar[name] === true) {
       throw new Error(command + ': --' + name + ' requires a value');
     }
   }
@@ -2060,6 +2076,8 @@ function printUsage (stream) {
     '  node bin/oauth-client.js check-metadata <url>\n' +
     '  node bin/oauth-client.js refresh-metadata <url|key>\n' +
     '  node bin/oauth-client.js template-from <clientId>\n\n' +
+    'Every command takes --config <file>: the configuration file the core is\n' +
+    'started with (a missing file is refused).\n\n' +
     'Metadata-document clients (oauth.clientMetadataDocuments): a client named by\n' +
     'the https URL of its client metadata document is stored under a derived key\n' +
     '(url~...); show, revoke, suspend, resume and purge-grants take the URL or the\n' +

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Operator tool: `bin/oauth-client.js --config`
+
+- Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
+  `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
+  --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
+  configuration. On 2.0.0-rc.112, give the file through the environment instead:
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
+  is now refused (exit 1) instead of being silently ignored.
+
 ### Key root: the account-transfer identities moved to a key of their own without loss
 
 - New: `node bin/keys.js rekey-envelopes` also moves the stored account-transfer identities (purpose
