@@ -41,6 +41,36 @@
   refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
   set during a later outage, as before.
 
+### Key root: the account-transfer identities moved to a key of their own without loss
+
+- New: `node bin/keys.js rekey-envelopes` also moves the stored account-transfer identities (purpose
+  `transfer-identity`: the beneficiary's name and date of birth) to a new random key of their own, core running,
+  without losing an identity (INSTALL.md, "Moving the TOTP secrets and transfer identities to keys of their own").
+  `prepare` handles both purposes by default (`--purposes totp` or `--purposes transfer-identity` for one);
+  `run` without `--purposes` moves the purposes whose former key is set; `forget --purpose transfer-identity`
+  records an intended loss. Done before a change of the key root, the identities need no pin and leave the former
+  root for good; after one, it takes them off the pin.
+- New setting `account.autoDeletion.transfer.identitySecretsKeyPrevious` (SECRET, YAML only, platform-wide): the
+  former identity key while the identities move; read only, never written under. Refused without
+  `identitySecretsKey`, equal to it, or not 32 bytes.
+- The claim and decline links of transfers follow: while `identitySecretsKeyPrevious` is set, a link made under the
+  former link key still verifies (also one made before an earlier pin, while that previous key is a pin of a root
+  the configuration holds), and each core's auto-deletion sweep sends the beneficiary of every open transfer its mail
+  once more with links under the new key (once per transfer, the re-sends and the claim window unchanged), whatever
+  the state of the key root. `rekey-envelopes status` says `identitySecretsKeyPrevious` can be removed only once
+  every core also reports no transfer waiting for that mail. The links then no longer depend on the key root.
+- **Operator action may be needed.** Changed: a core refuses to start when its transfer-identity key changed (the
+  dedicated key edited, or the key the root derives moved) and the former value is not in
+  `identitySecretsKeyPrevious`, and when that setting is removed before the re-key of that core is recorded done, as
+  it already does for the TOTP key. Before, such a core started and every stored identity read as none. The first
+  start on this release records the key in effect (no refusal): do not change the identity key, nor the root it is
+  derived from, in the restart that brings this release. Setting `identitySecretsKey` for the first time is refused
+  unless its value is the key in effect (a pin of the derived key passes); `forget --purpose transfer-identity
+  --yes` records the loss (0 rows when no transfer holds an identity).
+- `bin/backup.js --restore` with `identitySecretsKeyPrevious` set seals an identity found under the previous key under
+  the key in effect (also when restored under the same account id); one that opens under neither key is kept as it is
+  and named in the log.
+
 ### Password-reset mail: the link names the account
 
 - The link of the password-reset mail (`RESET_LINK`, sent by `POST /<username>/account/request-password-reset`)

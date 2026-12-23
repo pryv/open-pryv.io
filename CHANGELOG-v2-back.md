@@ -31,6 +31,46 @@
   suite's rqlited: up, no leader, connections closed), [BCRC*], [KRSD*], [RQNL*], [DBNL1], [RKFC*], [SCSD1],
   [MSEC1].
 
+### Key root: re-key of stored envelopes (account-transfer identities)
+
+- `keys/envelopeKeys.ts`: `ENVELOPE_PURPOSES` gains `transfer-identity`
+  (`account.autoDeletion.transfer.identitySecretsKey`, previous `...identitySecretsKeyPrevious`, label
+  `account-auto-deletion-identity-v1`): the start rule, the per-core row, the problems of the previous setting, the
+  setup check and `bin/keys.js status` cover it with no other change.
+- `keys/envelopeRekey.ts`: `walkTransferIdentities` (as `walkTotpSecrets`, over the account field
+  `autoDeletionTransferIdentity`, context `transfer-identity:<userId>`; the write is the new conditional in-place
+  rewrite, a lost condition read once more).
+- Storage: `UserAccountStorage.rewriteAccountFieldValue(userId, field, expected, next)` on both engines: one
+  statement replacing the latest version's value while it equals `expected` (JSON as stored), same time and author, no
+  version added; true when that one row changed (PostgreSQL `UPDATE ... RETURNING`, SQLite `changes`).
+- `autoDeletion/state.ts`: `IDENTITY_KEY_SETTING`, `IDENTITY_KEY_PREVIOUS_SETTING`, `resolveIdentityKeyPrevious`,
+  `identityContext` exported; `getIdentity` takes a key or a list of keys (the key in effect, then the previous one).
+  `autoDeletion/config.ts`: `transfer.identitySecretsKeyPrevious` (normalized, validated as its sibling).
+- `helpers/autoDeletionPolicy.ts`: `transferIdentityKeys` (in effect, then previous; used for the beneficiary name of
+  the mails); `transferLinkKeys` candidate 4: the link key the previous identity key derives,
+  and the one a root held derives while that previous key is a pin of it.
+- `keys/keyRootGuard.ts` `transferLinksRenewal`: `renew` also while `identitySecretsKeyPrevious` is set, whatever the
+  state of the root (the sweep's renewal and its `key-root/links/<coreId>` report are reused as they are); `ended` on
+  a platform that never changed its root, where the sweep then releases a row left by a re-key of the identities
+  (`releaseTransferLinksRow` `onlyAfterReport`: no row added on a core that never reported). The sweep's warning for
+  transfers still waiting at the release names the setting removed (`auth.keyRootPrevious` or
+  `identitySecretsKeyPrevious`), on both kinds of platform.
+- `autoDeletion/config.ts`: an empty `identitySecretsKeyPrevious` reads as not set (as its TOTP sibling).
+- `backup/RestoreOrchestrator.ts` `_rebindIdentityFields`: called for every restore (also under the same id); an
+  identity under the previous key is sealed under the key in effect (bound to the target id), one under neither is kept
+  and logged; `transferIdentityKeyPrevious` override for tests.
+- `bin/keys.js rekey-envelopes`: the identity walk, `run` without `--purposes` takes the purposes whose previous key is
+  set, `status` adds for the identities the transfer-links block of every core (a report counted when made after the
+  core's last start; a `released` one only after the latest start of the re-key; one released with transfers still
+  waiting shows them and the way back) and holds `removable` until it is done. Classification and schema entries for
+  the new setting (secret, platform-wide, YAML only); default config and
+  the `bin/init.js` appendix.
+- Tests: `[KRE9a]`-`[KRE9c]` (business unit), `[KRES1]` (storage conformance, both engines), `[KREL1]` (link keys),
+  `[KREL2]` (the sweep's renewal during a re-key, the mails' dual read, `rekey-envelopes status`), `[KREL3]` (the
+  release after the previous key is removed), `[KREI1]`-`[KREI4]` (`[KREI1]`: "can be removed" per links row), `[KRER3]`
+  (api-server, both engines); `[KRE3b]` pins the identity key too where it changes the root; the TOTP acceptance
+  tests pass `--purposes totp` to `status`.
+
 ### Relationship reach review fixes
 
 - `cmc/src/reachChildren.ts` (new): `beforeReachCreate` (the grant's expired reach children deleted, at most 50

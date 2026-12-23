@@ -7,7 +7,8 @@
 
 /**
  * The stored envelopes of a purpose moved to a new key without loss
- * (`bin/keys.js rekey-envelopes`): today the TOTP secrets.
+ * (`bin/keys.js rekey-envelopes`): the TOTP secrets and the account-transfer
+ * identities.
  *
  * A purpose has its key in effect (its dedicated setting, else the key the
  * root derives) and, while a re-key moves its rows, the former key in a
@@ -33,6 +34,7 @@ import { decrypt, deriveKey, KEY_BYTES } from '../acme/AtRestEncryption.ts';
 import { readKeyRoot, deriveFromRoot } from './keyRoot.ts';
 import type { KeyRootSource } from './keyRoot.ts';
 import { TOTP_KEY_PURPOSE, TOTP_KEY_SETTING, TOTP_KEY_PREVIOUS_SETTING } from '../mfa/totpKeys.ts';
+import { IDENTITY_KEY_PURPOSE, IDENTITY_KEY_SETTING, IDENTITY_KEY_PREVIOUS_SETTING } from '../autoDeletion/state.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
 
@@ -43,7 +45,13 @@ const ROW_VERSION = 1;
 
 /** The purposes whose stored envelopes `bin/keys.js rekey-envelopes` moves. */
 export const ENVELOPE_PURPOSES = {
-  totp: { title: 'TOTP secrets', setting: TOTP_KEY_SETTING, previousSetting: TOTP_KEY_PREVIOUS_SETTING, label: TOTP_KEY_PURPOSE }
+  totp: { title: 'TOTP secrets', setting: TOTP_KEY_SETTING, previousSetting: TOTP_KEY_PREVIOUS_SETTING, label: TOTP_KEY_PURPOSE },
+  'transfer-identity': {
+    title: 'account-transfer identities',
+    setting: IDENTITY_KEY_SETTING,
+    previousSetting: IDENTITY_KEY_PREVIOUS_SETTING,
+    label: IDENTITY_KEY_PURPOSE
+  }
 } as const;
 export type EnvelopePurposeId = keyof typeof ENVELOPE_PURPOSES;
 export const ENVELOPE_PURPOSE_IDS = Object.keys(ENVELOPE_PURPOSES) as EnvelopePurposeId[];

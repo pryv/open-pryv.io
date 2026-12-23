@@ -21,9 +21,13 @@ const {
   envelopeKeyCheck, openWithKeys, envelopeKeysOf, envelopeKeyProblems, envelopeStartRule, envelopesAtBoot, envelopesBeforeTool,
   envelopesRowKey, parseEnvelopesRow, openRekeyOf, ENVELOPES_ROW_PREFIX, rekeyRunEntry, forgetFromOf, forgetEntry
 } = require('../../src/keys/envelopeKeys.ts');
-const { classifyEnvelope, resealEnvelope, walkTotpSecrets, TOTP_SECRET_PATH } = require('../../src/keys/envelopeRekey.ts');
+const { classifyEnvelope, resealEnvelope, walkTotpSecrets, walkTransferIdentities, TOTP_SECRET_PATH } = require('../../src/keys/envelopeRekey.ts');
 const { keyRootAtBoot, KEY_ROOT_MISMATCH_ERROR_NAME } = require('../../src/keys/keyRootGuard.ts');
-const { encrypt, decrypt, deriveKey } = require('../../src/acme/AtRestEncryption.ts');
+const { encrypt, decrypt, deriveKey, encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
+const {
+  IDENTITY_KEY_PURPOSE, IDENTITY_FIELD, identityContext, resolveIdentityKeyPrevious, createAutoDeletionState
+} = require('../../src/autoDeletion/state.ts');
+const { describeAutoDeletionConfig, normalizeAutoDeletionConfig } = require('../../src/autoDeletion/config.ts');
 const { TOTP_KEY_PURPOSE, resolveTotpKeys } = require('../../src/mfa/totpKeys.ts');
 const { findRule } = require('../../src/effectiveConfig/classification.ts');
 const TotpService = require('../../src/mfa/TotpService.ts').default;
@@ -38,6 +42,8 @@ const K_OTHER = crypto.randomBytes(32);
 const b64 = (k) => k.toString('base64');
 const TOTP = 'services:mfa:methods:totp:secretsKey';
 const TOTP_PREV = 'services:mfa:methods:totp:secretsKeyPrevious';
+const IDENTITY = 'account:autoDeletion:transfer:identitySecretsKey';
+const IDENTITY_PREV = 'account:autoDeletion:transfer:identitySecretsKeyPrevious';
 
 /** The platform store rows, in memory, with the compare-and-set the row needs. */
 function memoryKv (rows = new Map(), opts = {}) {
@@ -227,7 +233,7 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
       // a key derived from the root counts as the key in effect: the same key pinned is the same check
       const kv2 = memoryKv();
       await boot({ 'auth:keyRoot': ROOT }, kv2);
-      await boot({ 'auth:keyRoot': 'another-root-0123456789abcdef0123456789', [TOTP]: b64(deriveKey(ROOT, TOTP_KEY_PURPOSE)) }, kv2);
+      await boot({ 'auth:keyRoot': 'another-root-0123456789abcdef0123456789', [TOTP]: b64(deriveKey(ROOT, TOTP_KEY_PURPOSE)), [IDENTITY]: b64(deriveKey(ROOT, IDENTITY_KEY_PURPOSE)) }, kv2);
       await assert.rejects(boot({ 'auth:keyRoot': 'another-root-0123456789abcdef0123456789' }, kv2), /changed and its former value is not in/);
       // failures: warnings, never a refusal
       out.warn.length = 0;
@@ -394,5 +400,167 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
       assert.equal(forgetEntry(ranMeanwhile, open, NEW, OLD, none, 9), null, 'a run meanwhile');
       assert.notEqual(forgetEntry(null, null, NEW, OLD, none, 9), null, 'no entry, still none');
     });
+  });
+});
+
+/** An account storage in memory: one version per field, with the conditional in-place write of both engines. */
+function memoryAccounts () {
+  const fields = new Map();
+  const k = (userId, field) => userId + '\u0000' + field;
+  return {
+    fields,
+    set (userId, field, value) { fields.set(k(userId, field), { value, time: 100, createdBy: 'holder' }); },
+    row (userId, field) { return fields.get(k(userId, field)) ?? null; },
+    async getAccountField (userId, field) { return structuredClone(fields.get(k(userId, field))?.value ?? null); },
+    async setAccountField (userId, field, value, createdBy) { fields.set(k(userId, field), { value, time: 200, createdBy }); },
+    async deleteAccountField (userId, field) { fields.delete(k(userId, field)); },
+    async rewriteAccountFieldValue (userId, field, expected, next) {
+      const row = fields.get(k(userId, field));
+      if (row == null || JSON.stringify(row.value) !== JSON.stringify(expected)) return false;
+      row.value = next;
+      return true;
+    },
+    getKeyValueDataForStore () { return { get: async () => null, set: async () => {} }; }
+  };
+}
+
+describe('[KRE9] stored account-transfer identities moved to a new key', () => {
+  const identityOf = (userId, identity, key) => encryptJson(identity, key, identityContext(userId));
+
+  it('[KRE9a] the previous-key setting of the identities: refused without a key of its own, equal to it, or not 32 bytes; secret, platform-wide; the keys of a configuration', () => {
+    assert.deepEqual(envelopeKeyProblems(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: b64(K_OLD) })), []);
+    assert.deepEqual(envelopeKeyProblems(configOf({ [IDENTITY]: null, [IDENTITY_PREV]: null })), [], 'the YAML default (null)');
+    const noSibling = envelopeKeyProblems(configOf({ [IDENTITY_PREV]: b64(K_OLD), 'auth:keyRoot': ROOT }));
+    assert.equal(noSibling.length, 1);
+    assert.equal(noSibling[0].setting, 'account.autoDeletion.transfer.identitySecretsKeyPrevious');
+    assert.match(noSibling[0].message, /is set while account\.autoDeletion\.transfer\.identitySecretsKey is not/);
+    assert.match(envelopeKeyProblems(configOf({ [IDENTITY]: b64(K_OLD), [IDENTITY_PREV]: b64(K_OLD) }))[0].message, /must differ from/);
+    assert.match(envelopeKeyProblems(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: crypto.randomBytes(16).toString('base64') }))[0].message, /32 bytes \(got 16 bytes\)/);
+    for (const p of noSibling) assert.ok(!p.message.includes(b64(K_OLD)), 'no value in a message');
+    const rule = findRule(['account', 'autoDeletion', 'transfer', 'identitySecretsKeyPrevious']);
+    assert.equal(rule.class, 'secret');
+    assert.equal(rule.scope, 'platform');
+    // the auto-deletion block checks it as its sibling, and keeps it
+    assert.deepEqual(describeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: b64(K_OLD) } }, { accessTrackingActive: true, mailOk: true, accountAppSet: true }).problems, []);
+    assert.deepEqual(describeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: 'short' } }, { accessTrackingActive: true, mailOk: true, accountAppSet: true })
+      .problems.map((p) => p.path.join('.')), ['account.autoDeletion.transfer.identitySecretsKeyPrevious']);
+    assert.equal(normalizeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: b64(K_OLD) } }).transfer.identitySecretsKeyPrevious, b64(K_OLD));
+    assert.equal(normalizeAutoDeletionConfig({}).transfer.identitySecretsKeyPrevious, null);
+    // empty reads as not set, as the TOTP sibling's
+    assert.deepEqual(describeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: '' } }, { accessTrackingActive: true, mailOk: true, accountAppSet: true }).problems, []);
+    assert.equal(normalizeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: '' } }).transfer.identitySecretsKeyPrevious, null);
+    assert.equal(envelopeKeysOf(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: '' }), 'transfer-identity').previous, null);
+    // the keys: dedicated, derived from the root, previous
+    assert.deepEqual(envelopeKeysOf(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: b64(K_OLD) }), 'transfer-identity'), { current: K_NEW, source: 'dedicated', previous: K_OLD });
+    const derived = envelopeKeysOf(configOf({ 'auth:keyRoot': ROOT }), 'transfer-identity');
+    assert.deepEqual(derived.current, deriveKey(ROOT, IDENTITY_KEY_PURPOSE));
+    assert.equal(derived.source, 'keyRoot');
+    assert.deepEqual(resolveIdentityKeyPrevious(b64(K_OLD)), K_OLD);
+    assert.equal(resolveIdentityKeyPrevious(null), null);
+    assert.throws(() => resolveIdentityKeyPrevious('c2hvcnQ='), /identitySecretsKeyPrevious must decode to 32 bytes/);
+  });
+
+  it('[KRE9b] the start rule of the identities: a key changed without its former value refused, a re-key opened with it, the TOTP purpose apart', async () => {
+    const OLD = envelopeKeyCheck(K_OLD);
+    const NEW = envelopeKeyCheck(K_NEW);
+    const refused = envelopeStartRule('transfer-identity', { key: OLD }, NEW, null, 1);
+    assert.match(refused.refuse, /the key of the account-transfer identities changed and its former value is not in account\.autoDeletion\.transfer\.identitySecretsKeyPrevious/);
+    assert.match(refused.refuse, /rekey-envelopes forget --purpose transfer-identity --yes/);
+    assert.match(envelopeStartRule('transfer-identity', { key: NEW, rekey: { from: OLD, to: NEW, startedAt: 1 } }, NEW, null, 2).refuse,
+      /not recorded done, and account\.autoDeletion\.transfer\.identitySecretsKeyPrevious is not set/);
+    const kv = memoryKv();
+    const out = { log: [], warn: [] };
+    const boot = (values) => envelopesAtBoot({ kv, config: configOf(values), coreId: 'c9', log: (m) => out.log.push(m), warn: (m) => out.warn.push(m), now: 3 });
+    await boot({ 'auth:keyRoot': ROOT });
+    const row = () => parseEnvelopesRow(kv.rows.get(envelopesRowKey('c9')));
+    assert.deepEqual(Object.keys(row().purposes).sort(), ['totp', 'transfer-identity']);
+    const derived = envelopeKeyCheck(deriveKey(ROOT, IDENTITY_KEY_PURPOSE));
+    assert.equal(row().purposes['transfer-identity'].key, derived);
+    // a key of its own without the former one: refused, nothing written
+    const first = kv.rows.get(envelopesRowKey('c9'));
+    await assert.rejects(boot({ 'auth:keyRoot': ROOT, [IDENTITY]: b64(K_NEW) }), /account-transfer identities changed and its former value is not in/);
+    assert.equal(kv.rows.get(envelopesRowKey('c9')), first);
+    // with the former key (the derived one) as previous: opened for the identities only
+    await boot({ 'auth:keyRoot': ROOT, [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: b64(deriveKey(ROOT, IDENTITY_KEY_PURPOSE)) });
+    assert.deepEqual(row().purposes['transfer-identity'], { key: NEW, rekey: { from: derived, to: NEW, startedAt: 3 } });
+    assert.equal(row().purposes.totp.rekey, undefined, 'the TOTP purpose untouched');
+    assert.match(out.log.join('\n'), /a re-key of the account-transfer identities is open on this core/);
+    await assert.rejects(boot({ 'auth:keyRoot': ROOT, [IDENTITY]: b64(K_NEW) }), /re-key of the account-transfer identities of this core is not recorded done/);
+    for (const m of [...out.log, ...out.warn]) for (const key of [K_OLD, K_NEW]) assert.ok(!m.includes(b64(key)));
+  });
+
+  it('[KRE9c] the walk of the identities: bound to their account id, sealed again in place (same time and author), a change made meanwhile kept, nothing written on a bad seal; read under both keys', async () => {
+    const accounts = memoryAccounts();
+    const users = ['u1', 'u2', 'u3', 'u4', 'u5'].map((id) => ({ id, username: 'user-' + id }));
+    accounts.set('u1', IDENTITY_FIELD, identityOf('u1', { name: 'Ada', dateOfBirth: '1970-01-01' }, K_OLD));
+    accounts.set('u2', IDENTITY_FIELD, identityOf('u2', { name: 'Bea' }, K_NEW));
+    accounts.set('u3', IDENTITY_FIELD, identityOf('u3', { name: 'Cy' }, K_OTHER));
+    // u4: an envelope of u1 copied under u4: bound to u1, it opens for no key as u4's
+    accounts.set('u4', IDENTITY_FIELD, identityOf('u1', { name: 'Ada' }, K_OLD));
+    accounts.set('u5', 'language', 'fr');
+    const keys = { current: K_NEW, previous: K_OLD };
+    const count = await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'count' });
+    assert.deepEqual(count, { accounts: 5, current: 1, previous: 1, resealed: 0, changedMeanwhile: 0, unopened: ['u3', 'u4'], failed: [], stopped: false });
+    const before = structuredClone(accounts.row('u1', IDENTITY_FIELD));
+    await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'dry-run' });
+    assert.deepEqual(accounts.row('u1', IDENTITY_FIELD), before, 'a dry run writes nothing');
+    const run = await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'run' });
+    assert.equal(run.resealed, 1);
+    const after = accounts.row('u1', IDENTITY_FIELD);
+    assert.deepEqual(decryptJson(after.value, K_NEW, identityContext('u1')), { name: 'Ada', dateOfBirth: '1970-01-01' });
+    assert.throws(() => decryptJson(after.value, K_NEW, identityContext('u2')), /authentication failed/, 'still bound to its account');
+    assert.equal(after.time, before.time, 'same time');
+    assert.equal(after.createdBy, before.createdBy, 'same author');
+    assert.equal(accounts.row('u5', 'language').value, 'fr', 'other fields untouched');
+    assert.equal((await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'run' })).resealed, 0, 'a second run re-seals nothing');
+
+    // an identity given again by the holder between the read and the write: kept
+    accounts.set('u1', IDENTITY_FIELD, identityOf('u1', { name: 'Ada' }, K_OLD));
+    const given = identityOf('u1', { name: 'Ada Lovelace' }, K_NEW);
+    const raced = await walkTransferIdentities({
+      accountStorage: accounts,
+      users: [users[0]],
+      keys,
+      mode: 'run',
+      beforeWrite: async (u) => { accounts.set(u.id, IDENTITY_FIELD, given); }
+    });
+    assert.equal(raced.resealed, 0);
+    assert.equal(raced.changedMeanwhile, 1);
+    assert.equal(raced.current, 1);
+    assert.equal(accounts.row('u1', IDENTITY_FIELD).value, given);
+    // erased meanwhile: nothing written back
+    accounts.set('u1', IDENTITY_FIELD, identityOf('u1', { name: 'Ada' }, K_OLD));
+    const erased = await walkTransferIdentities({ accountStorage: accounts, users: [users[0]], keys, mode: 'run', beforeWrite: async (u) => accounts.deleteAccountField(u.id, IDENTITY_FIELD) });
+    assert.equal(erased.resealed, 0);
+    assert.equal(accounts.row('u1', IDENTITY_FIELD), null, 'an erased identity stays erased');
+
+    // a bad seal: nothing written, the account reported
+    accounts.set('u1', IDENTITY_FIELD, identityOf('u1', { name: 'Ada' }, K_OLD));
+    const kept = accounts.row('u1', IDENTITY_FIELD).value;
+    for (const seal of [(clear, key, context) => encrypt(clear, K_OTHER, context), (clear, key) => encrypt(clear, key, identityContext('u2'))]) {
+      const res = await walkTransferIdentities({ accountStorage: accounts, users: [users[0]], keys, mode: 'run', seal });
+      assert.equal(res.resealed, 0);
+      assert.deepEqual(res.failed.map((f) => f.userId), ['u1']);
+      assert.equal(accounts.row('u1', IDENTITY_FIELD).value, kept, 'nothing written');
+    }
+
+    // stopped midway, run again
+    accounts.set('u2', IDENTITY_FIELD, identityOf('u2', { name: 'Bea' }, K_OLD));
+    const half = await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'run', stopAfter: 1 });
+    assert.equal(half.stopped, true);
+    assert.equal(half.resealed, 1);
+    assert.equal((await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'run' })).resealed, 1);
+    assert.equal((await walkTransferIdentities({ accountStorage: accounts, users, keys, mode: 'count' })).previous, 0);
+    for (const r of [count, run, raced, half]) for (const key of [K_OLD, K_NEW]) assert.ok(!JSON.stringify(r).includes(b64(key)));
+
+    // the state reads under the key in effect, then the previous one; writes under the key in effect
+    const state = createAutoDeletionState(accounts);
+    accounts.set('u3', IDENTITY_FIELD, identityOf('u3', { name: 'Cy' }, K_OLD));
+    assert.deepEqual(await state.getIdentity('u3', [K_NEW, K_OLD]), { name: 'Cy' });
+    assert.deepEqual(await state.getIdentity('u3', K_OLD), { name: 'Cy' }, 'one key, as before');
+    await assert.rejects(state.getIdentity('u3', [K_NEW]), /authentication failed/);
+    await assert.rejects(state.getIdentity('u3', []), /no key/);
+    await state.setIdentity('u3', { name: 'Cyd' }, K_NEW, 'holder');
+    assert.equal(classifyEnvelope(accounts.row('u3', IDENTITY_FIELD).value, keys, identityContext('u3')), 'current');
   });
 });

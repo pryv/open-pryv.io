@@ -189,7 +189,7 @@ describe('[KRAC] the key root on a running core', function () {
     const progressKey = keyRootProgressRowKey(String(config.get('core:id') ?? 'single'));
     const checkBefore = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
     const progressBefore = await platformDB.getPlatformKv(progressKey);
-    // The TOTP key moves with this root (no pin in this test): this core's record of it starts afresh.
+    // The TOTP and identity keys move with this root (no pin in this test): this core's record of them starts afresh.
     const envelopesKey = require('business/src/keys/envelopeKeys.ts').envelopesRowKey(String(config.get('core:id') ?? 'single'));
     const envelopesBefore = await platformDB.getPlatformKv(envelopesKey);
     await platformDB.deletePlatformKv(envelopesKey);

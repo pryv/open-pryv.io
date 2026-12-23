@@ -27,7 +27,7 @@ import { activityOf } from 'business/src/accesses/accountActivity.ts';
 import type { AccountActivity } from 'business/src/accesses/accountActivity.ts';
 import { buildMallForCmc } from './cmcMall.ts';
 import { sendmail, isLoggedMailFailure, isRecipientRejected, isRecipientDeferred, isTemplateMissing, mailLanguage } from './mailing.ts';
-import { availableActions, availableTriggers, autoDeletionConfig, transferIdentityKey, transferLinkKey } from './autoDeletionPolicy.ts';
+import { availableActions, availableTriggers, autoDeletionConfig, transferIdentityKeys, transferLinkKey } from './autoDeletionPolicy.ts';
 import { TRANSFER_INVITE_PURPOSE } from './transferDelegation.ts';
 
 /**
@@ -412,8 +412,9 @@ export async function transferVars (config: ConfigLike, user: UserRef, setting: 
   let name = '';
   if (t?.identityGiven === true) {
     try {
-      const key = transferIdentityKey(config);
-      if (key != null) name = (await (await getState()).getIdentity(user.id, key))?.name ?? '';
+      // The key in effect, then the previous one while a re-key moves the identities.
+      const keys = transferIdentityKeys(config);
+      if (keys.length > 0) name = (await (await getState()).getIdentity(user.id, keys))?.name ?? '';
     } catch (err) {
       logger.warn(`auto-deletion: the beneficiary name of account "${user.username}" could not be read: ${err instanceof Error ? err.message : String(err)}`);
     }

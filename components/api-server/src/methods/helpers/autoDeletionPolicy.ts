@@ -8,7 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
-import { resolveLinkKey, resolveIdentityKey } from 'business/src/autoDeletion/state.ts';
+import { resolveLinkKey, resolveIdentityKey, resolveIdentityKeyPrevious } from 'business/src/autoDeletion/state.ts';
 import { linkKeyId } from 'business/src/autoDeletion/transfer.ts';
 import { readKeyRoot, readKeyRootPrevious } from 'business/src/keys/keyRoot.ts';
 import { describeMailCapability, isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
@@ -82,7 +82,13 @@ export function transferLinksOutliveRoot (config: ConfigLike): boolean {
  *      takes the links already mailed off the root;
  *   3. while `auth.keyRootPrevious` is set: the key the previous root
  *      derives, under which the links mailed before a change of root were
- *      made.
+ *      made;
+ *   4. while `identitySecretsKeyPrevious` is set (a re-key of the identities,
+ *      `bin/keys.js rekey-envelopes`): the link key derived from it, under
+ *      which the links mailed before the re-key were made; and while that
+ *      previous key is a pin of a root this configuration holds
+ *      (`auth.keyRoot` or `auth.keyRootPrevious`), the link key that root
+ *      derives (links mailed before the pin).
  * Empty when no key is available.
  */
 export function transferLinkKeys (config: ConfigLike): Buffer[] {
@@ -92,8 +98,17 @@ export function transferLinkKeys (config: ConfigLike): Buffer[] {
   };
   add(transferLinkKey(config));
   const rootIkm = readKeyRoot(config)?.ikm;
-  if (identityKeyIsPin(autoDeletionConfig(config).transfer.identitySecretsKey, rootIkm)) add(resolveLinkKey(null, rootIkm));
-  add(resolveLinkKey(null, readKeyRootPrevious(config)?.ikm));
+  const previousRootIkm = readKeyRootPrevious(config)?.ikm;
+  const transfer = autoDeletionConfig(config).transfer;
+  if (identityKeyIsPin(transfer.identitySecretsKey, rootIkm)) add(resolveLinkKey(null, rootIkm));
+  add(resolveLinkKey(null, previousRootIkm));
+  const previousIdentity = transfer.identitySecretsKeyPrevious;
+  if (typeof previousIdentity === 'string' && previousIdentity.length > 0) {
+    add(resolveLinkKey(previousIdentity, null));
+    for (const ikm of [rootIkm, previousRootIkm]) {
+      if (identityKeyIsPin(previousIdentity, ikm)) add(resolveLinkKey(null, ikm));
+    }
+  }
   return keys;
 }
 
@@ -109,9 +124,23 @@ function identityKeyIsPin (secretsKey: unknown, rootIkm: string | undefined): bo
   return bytes.length === derived.length && timingSafeEqual(bytes, derived);
 }
 
-/** Key of the beneficiary identity envelopes (null: none can be stored). */
+/** Key of the beneficiary identity envelopes (null: none can be stored). Every write uses it. */
 export function transferIdentityKey (config: ConfigLike): Buffer | null {
   return resolveIdentityKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
+}
+
+/**
+ * The keys an identity envelope is read with, in order: the key in effect,
+ * then `identitySecretsKeyPrevious` while a re-key moves the stored
+ * identities (`bin/keys.js rekey-envelopes`). Empty when there is none.
+ */
+export function transferIdentityKeys (config: ConfigLike): Buffer[] {
+  const keys: Buffer[] = [];
+  const current = transferIdentityKey(config);
+  if (current != null) keys.push(current);
+  const previous = resolveIdentityKeyPrevious(autoDeletionConfig(config).transfer.identitySecretsKeyPrevious);
+  if (previous != null && !keys.some((k) => k.equals(previous))) keys.push(previous);
+  return keys;
 }
 
 /** Triggers offered: no inactivity without access tracking (it cannot be measured). */

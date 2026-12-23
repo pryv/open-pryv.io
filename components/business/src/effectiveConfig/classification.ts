@@ -187,6 +187,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['user-account.**', P, p],
   ['account.**', P, p],
   ['account.autoDeletion.transfer.identitySecretsKey', S, p],
+  ['account.autoDeletion.transfer.identitySecretsKeyPrevious', S, p],
   ['accountErasure.ledger.enabled', P, p],
   ['accountErasure.ledger.retentionDays', P, p],
   ['accountErasure.ledger.hmacKey', S, p],
