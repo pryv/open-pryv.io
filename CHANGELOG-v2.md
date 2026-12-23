@@ -32,6 +32,15 @@
   the key in effect (also when restored under the same account id); one that opens under neither key is kept as it is
   and named in the log.
 
+### Password-reset mail: the link names the account
+
+- The link of the password-reset mail (`RESET_LINK`, sent by `POST /<username>/account/request-password-reset`)
+  now carries the account's username after the token: `<auth.passwordResetPageURL>?resetToken=<token>&username=<username>`
+  (both URL-encoded; `&` instead of `?` when the page URL already has a query, whose parameters stay first). A reset
+  page can show which account is being reset. `RESET_URL` and `RESET_TOKEN` are unchanged. A custom template that
+  rebuilds the link from `RESET_URL` and `RESET_TOKEN` does not get the username; use `RESET_LINK` or add
+  `&username=#{USERNAME}` yourself.
+
 ### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
 
 - **BREAKING** (clients registered with `--account-binding`): the first consent no longer binds the client. The
