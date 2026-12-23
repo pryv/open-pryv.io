@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Dependencies: axios advisory; domutils advisories accepted
+
+- `overrides`: `axios` `^1.21.0` (was `^1.16.0`; `acme-client` pins 1.20.0): GHSA-6746-99mh-37fc, an uncaught
+  exception in fetch signal cleanup, high, failed the runtime dependency audit.
+- `scripts/audit-prod-deps` allowlists the six `domutils` <= 4.0.2 advisories of 2026-12-22 (GHSA-42h4-gpjh-8xhf,
+  GHSA-qx47-vpjg-465w, GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj, GHSA-pvqx-4ghw-x6gp, GHSA-67qx-9g9r-35qr: quadratic time
+  or stack overflow on deeply nested documents, media multiplication in `getFeed()`): reached only by the mail
+  templates (`email-templates` > `juice` > `cheerio`, and `html-to-text`) on operator-written HTML (the preview path
+  is off, `getFeed()` is never called); the patched 4.1.0 cannot be used yet (cheerio 1.2.0 and cheerio-select 2.1.0
+  require domutils ^3, and forcing 4.x breaks the CSS inliner). To drop once cheerio accepts domutils >= 4.1.0.
+
 ### Key root: `auth.keyRoot` mandatory
 
 - `keys/keyRoot.ts`: `KEY_ROOT_UNSET_WARNING` replaced by `KEY_ROOT_UNSET_PROBLEM`, a problem of `describeKeyRoot`
