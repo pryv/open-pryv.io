@@ -364,10 +364,13 @@ function checkStateKey (key, featureOn, featureHint) {
 
 // cluster.peerAuth: the core-to-core credential. A signing mode needs
 // cluster.peerKey, and it must not be the admin key (mirrors checkPeerAuth in
-// config-validation.js).
+// config-validation.js). A multi-core node still sending the admin key gets
+// the boot's warning (peerAuthWarnings).
 {
-  const { peerAuthConfigProblems } = require('../components/business/src/auth/peerSignature.ts');
+  const { peerAuthConfigProblems, peerAuthAdminKeyWarning } = require('../components/business/src/auth/peerSignature.ts');
   for (const p of peerAuthConfigProblems((k) => get(k.replace(/:/g, '.')))) problems.push(p.message);
+  const adminKeySent = peerAuthAdminKeyWarning({ get: (key) => key === 'core:isSingleCore' ? coreIdentity.isSingleCore : configReader.get(key) });
+  if (adminKeySent != null) warnings.push(adminKeySent);
 }
 
 // auth.trustedApps: required at boot, every entry must parse (same parser as
@@ -1076,9 +1079,12 @@ if (isMissingOrSentinel(get('serviceInfoUrl'))) {
     // (The password's strength is checked with the other optional secrets.)
     let auth = null;
     if (!passwordSet || typeof password === 'string') {
-      const { readAuthConfig, cleartextCredentialsWarning } = require('../storages/engines/rqlite/src/auth.ts');
+      const { readAuthConfig, cleartextCredentialsWarning, missingCredentialsWarning } = require('../storages/engines/rqlite/src/auth.ts');
       try {
         auth = readAuthConfig(authRaw);
+        // Same warning as the boot (config-validation.js) and the setup checks.
+        const missing = missingCredentialsWarning(platformEngine, auth);
+        if (missing != null) warnings.push(missing);
       } catch (e) {
         problems.push(e.message);
       }

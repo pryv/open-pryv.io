@@ -40,25 +40,29 @@ jobs:
     # but with no secret configured it serves a shared, self-signed public
     # certificate that the warm script now trusts (it looks in the `public/`
     # cache dir); no BACKLOOPDEV secret is required for this job to pass.
+    # The image's POSTGRES_USER is a superuser, so it is not the role the
+    # suites run as: the step "Create the core's PostgreSQL role" below
+    # creates `pryv` without superuser (NOSUPERUSER NOBYPASSRLS, plus CREATEDB
+    # for the test harness) and its database, as INSTALL.md ("The PostgreSQL
+    # role") tells operators to; every migration and suite then runs as it.
     services:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: pryv
-          POSTGRES_PASSWORD: pryv
-          POSTGRES_DB: pryv-node-test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
         ports:
           - 5432:5432
-        # pg_isready WITHOUT -d defaults to db=$USER (pryv), which is not
-        # created — every healthcheck triggered a backend fork that hit
-        # `FATAL: database "pryv" does not exist` (visible 5s-interval
+        # pg_isready WITHOUT -d defaults to db=$USER, which may not exist:
+        # every healthcheck then triggered a backend fork that hit
+        # `FATAL: database "..." does not exist` (visible 5s-interval
         # spam in PG service logs). Hypothesis: that churn (~615 PG-touching
         # processes / 5s window during test startup) contributed to the
         # first pool.connect() ECONNRESET that broke test-postgres since
-        # 2026-05-21. Probing the real test DB stops the spam and avoids
+        # 2026-05-21. Probing a database that exists stops the spam and avoids
         # backend churn during the bootstrap window.
         options: >-
-          --health-cmd "pg_isready -U pryv -d pryv-node-test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
@@ -91,6 +95,15 @@ jobs:
           ./storages/engines/rqlite/scripts/start &
           influxd &
           sleep 10
+      - name: Create the core's PostgreSQL role (no superuser)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE pryv WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE CREATEDB PASSWORD 'pryv'" \
+            -c 'CREATE DATABASE "pryv-node-test" OWNER pryv'
+          ATTRS=$(psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -tAc "SELECT rolsuper::text || ',' || rolbypassrls::text FROM pg_roles WHERE rolname = 'pryv'")
+          if [ "$ATTRS" != "false,false" ]; then echo "role pryv is not least-privilege: $ATTRS"; exit 1; fi
       - name: Warm up PostgreSQL connection
         # The first pg-pool connect from the test runner sporadically returns
         # ECONNRESET (broken on master since 2026-05-21). Doing one real client
@@ -146,6 +159,9 @@ jobs:
         run: just clean-test-data && just test-pg-audit audit
         env:
           PGPASSWORD: pryv
+          # [ACCL9] creates a read-only role: `pryv` may not (no CREATEROLE).
+          PRYV_TEST_PG_ADMIN_USER: postgres
+          PRYV_TEST_PG_ADMIN_PASSWORD: postgres
           storages__engines__postgresql__host: localhost
           storages__engines__postgresql__port: 5432
           storages__engines__postgresql__user: pryv
@@ -158,6 +174,8 @@ jobs:
         run: just clean-test-data && just test-sqlite-pg-audit audit
         env:
           PGPASSWORD: pryv
+          PRYV_TEST_PG_ADMIN_USER: postgres
+          PRYV_TEST_PG_ADMIN_PASSWORD: postgres
           storages__engines__postgresql__host: localhost
           storages__engines__postgresql__port: 5432
           storages__engines__postgresql__user: pryv

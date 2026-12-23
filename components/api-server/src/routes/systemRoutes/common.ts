@@ -20,7 +20,6 @@ export type SystemRouteEntry = {
 };
 
 /** Subject kinds a route accepts (`rule.accepts`), when not the default key and session. */
-export const KEY_ONLY = ['key'] as const;
 export const SESSION_ONLY = ['session'] as const;
 export const SETUP_ONLY = ['setup'] as const;
 export const WITH_SETUP = ['key', 'session', 'setup'] as const;

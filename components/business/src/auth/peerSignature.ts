@@ -81,6 +81,20 @@ export function sendsSignedCalls (config: ConfigReader): boolean {
   return readPeerAuth(config).mode !== 'adminKey';
 }
 
+/**
+ * A warning when a node of a multi-core platform (`core:isSingleCore` false)
+ * still authenticates its calls to other cores with the admin key
+ * (`cluster.peerAuth: adminKey`, the default), which then travels to every
+ * core URL a call targets. Null on a single core (no core-to-core calls) and
+ * once the calls are signed.
+ */
+export function peerAuthAdminKeyWarning (config: ConfigReader): string | null {
+  if (config.get('core:isSingleCore') !== false) return null;
+  if (sendsSignedCalls(config)) return null;
+  return 'core-to-core calls authenticate with the admin key (cluster.peerAuth: adminKey, the default): set cluster.peerKey ' +
+    'and cluster.peerAuth on every core (INSTALL.md, "Turning on the cluster credentials") to stop sending it.';
+}
+
 /** The lowercase `host[:port]` of a URL, or null. */
 export function hostOfUrl (url: unknown): string | null {
   if (typeof url !== 'string' || url === '') return null;

@@ -744,10 +744,23 @@ function checkPeerAuth (config, problems) {
 // A multi-core node that still authenticates its core-to-core calls with the
 // admin key: said once at boot, until the platform switches to signed calls.
 function peerAuthWarnings (config) {
-  if (config.get('core:isSingleCore') !== false) return [];
-  const { readPeerAuth } = require('../../components/business/src/auth/peerSignature.ts');
-  if (readPeerAuth(config).mode !== 'adminKey') return [];
-  return ['core-to-core calls authenticate with the admin key (cluster.peerAuth: adminKey); see cluster.peerKey to stop sending it.'];
+  const warning = require('../../components/business/src/auth/peerSignature.ts').peerAuthAdminKeyWarning(config);
+  return warning == null ? [] : [warning];
+}
+
+// The rqlite platform database without credentials on its HTTP API: said once
+// at boot (also by bin/check-config.js and the `cluster-credentials` setup
+// check). A password of the wrong shape refuses the boot (checkRqliteAuth).
+function rqliteAuthWarnings (config) {
+  const { readAuthConfig, missingCredentialsWarning } = require('../../storages/engines/rqlite/src/auth.ts');
+  let auth;
+  try {
+    auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  } catch {
+    return [];
+  }
+  const warning = missingCredentialsWarning(config.get('storages:platform:engine'), auth);
+  return warning == null ? [] : [warning];
 }
 
 // A multi-core node (core.ip set) that spawns its own rqlited needs Raft TLS:
@@ -1173,6 +1186,7 @@ function collectWarnings (config) {
   warnings.push(...describeDeveloperConfig(config).warnings);
   warnings.push(...ssoWarnings(config));
   warnings.push(...peerAuthWarnings(config));
+  warnings.push(...rqliteAuthWarnings(config));
   warnings.push(...require('../../components/business/src/keys/keyRoot.ts').describeKeyRoot(config).warnings);
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
@@ -1476,6 +1490,7 @@ module.exports = {
   peerAuthWarnings,
   checkRaftTls,
   checkRqliteAuth,
+  rqliteAuthWarnings,
   isMissingOrSentinel,
   weakSecretReason,
   MIN_SECRET_LENGTH,

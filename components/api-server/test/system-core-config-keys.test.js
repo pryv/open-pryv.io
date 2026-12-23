@@ -555,7 +555,7 @@ describe('[PCK] the per-core keys through the API', function () {
       assert.deepEqual(await pc.listCoreEntries(db, 'pck-gone'), []);
     });
 
-    it('[PCK18] a write whose platform-trail record this process cannot write: done, and the tool exits 3', async function () {
+    it('[PCK18] a write whose platform-trail record this process cannot write: refused, nothing written; with --force written, exit 3', async function () {
       const storage = require('storages').auditStorage;
       if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
       if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
@@ -563,17 +563,39 @@ describe('[PCK] the per-core keys through the API', function () {
       await storage.forUser(PLATFORM_TRAIL_USER_ID); // the trail file exists
       const trailFile = storage.existingPathForUser(PLATFORM_TRAIL_USER_ID);
       const mode = fs.statSync(trailFile).mode & 0o777;
+      const key = 'limits.batch.maxTotalItems';
+      const REFUSED = /refused, nothing written: this write is recorded in the platform trail of this core and this process cannot write it: .*Run this tool as the OS user the server runs as/;
+      await coreRows.setCoreEntry(db, 'pck-gone2', key, 700, by());
       fs.chmodSync(trailFile, 0o444);
       try {
-        const set = run('core', 'set', 'limits.batch.maxTotalItems', '900');
-        assert.equal(set.status, 3, set.stdout + set.stderr);
-        assert.match(set.stderr, /platform-trail record of the write was not written/);
-        assert.equal((await pc.getCoreEntry(db, coreId, 'limits.batch.maxTotalItems')).value, 900, 'the row is written');
-        assert.equal(run('core', 'unset', 'limits.batch.maxTotalItems').status, 3);
-        assert.equal(await pc.getCoreEntry(db, coreId, 'limits.batch.maxTotalItems'), null);
+        const set = run('core', 'set', key, '900');
+        assert.equal(set.status, 1, set.stdout + set.stderr);
+        assert.match(set.stderr, REFUSED);
+        assert.match(set.stderr, /--force writes it without its record/);
+        assert.equal(await pc.getCoreEntry(db, coreId, key), null, 'nothing written');
+        const forced = run('core', 'set', key, '900', '--force');
+        assert.equal(forced.status, 3, forced.stdout + forced.stderr);
+        assert.match(forced.stderr, /written without its platform-trail record \(--force\)/);
+        assert.match(forced.stderr, /platform-trail record of the write was not written \(written anyway: --force\)/);
+        assert.equal((await pc.getCoreEntry(db, coreId, key)).value, 900, 'the row is written');
+        const unset = run('core', 'unset', key);
+        assert.equal(unset.status, 1, unset.stdout + unset.stderr);
+        assert.match(unset.stderr, REFUSED);
+        assert.equal((await pc.getCoreEntry(db, coreId, key)).value, 900, 'not removed');
+        assert.equal(run('core', 'unset', key, '--force').status, 3);
+        assert.equal(await pc.getCoreEntry(db, coreId, key), null);
+        // No row: nothing to write, nothing refused.
+        assert.match(run('core', 'unset', key).stdout, /nothing to do/);
+        // A command without --force: no way around it.
+        const pruned = run('core', 'prune', 'pck-gone2');
+        assert.equal(pruned.status, 1, pruned.stdout + pruned.stderr);
+        assert.match(pruned.stderr, REFUSED);
+        assert.doesNotMatch(pruned.stderr, /--force/);
+        assert.equal((await pc.listCoreEntries(db, 'pck-gone2')).length, 1, 'not pruned');
       } finally {
         fs.chmodSync(trailFile, mode);
       }
+      assert.equal(run('core', 'prune', 'pck-gone2').status, 0);
     });
   });
 });

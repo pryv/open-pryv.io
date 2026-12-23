@@ -5,9 +5,17 @@ covers how a new platform gets its first administrator (the setup code and the b
 administrators authenticate (administrator sessions), how more administrators get a role (claim codes), what the
 admin key still does, and the command-line tool `bin/admin.js`.
 
-Today there is one role, `owner` (every administration permission), at one scope, `platform`. The permission names
-the server checks are in `components/business/src/admin/permissions.ts`; every `/system` route and the
-permission it needs are in `components/api-server/src/routes/system-permissions.ts`.
+There are six roles: `owner` (every administration permission), `operator`, `support`, `auditor`, `app-reviewer`
+and `viewer`; the permissions of each are `ROLE_PERMISSIONS` in `components/business/src/admin/roles.ts`. A grant
+holds a role at a scope (`components/business/src/admin/scopes.ts`): `platform` (every core), `region:<id>`,
+`zone:<id>` or `hosting:<id>` (the cores of that part of the `hostings` hierarchy) or `core:<id>`. A grant at a
+scope other than `platform` gives its role's permissions minus the platform-only writes (`PLATFORM_ONLY_WRITES` in
+`permissions.ts`); the OAuth client and publisher permissions come from `platform` and `region:<id>` grants only. A core can also give
+grants of its own (`admin.localPolicy.localGrants`), refuse the replicated ones
+(`admin.localPolicy.acceptReplicatedGrants: false`), or keep some permissions to its local grants
+(`admin.localPolicy.requireLocalScope`). The permission names the server checks are in
+`components/business/src/admin/permissions.ts`; every `/system` route and the permission it needs are in
+`components/api-server/src/routes/system-permissions.ts` and the lists under `routes/systemRoutes/`.
 
 ## Setup state
 
@@ -41,7 +49,7 @@ claim code. (Or set `setup.registrationWhilePending: open` to keep registration 
 - Valid `setup.codeTtlHours` (24). Redeeming it is limited to 10 tries per 15 minutes per core; past that the
   attempts answer 429 until the window ends, and the code stays valid (130 bits cannot be guessed at that rate).
 - **Replace it**: `node bin/admin.js setup-code --new` on a core (shell access is the proof of being the operator;
-  in a container `docker exec <container> node bin/admin.js setup-code --new`), or `POST /system/admin/setup/code`
+  in a container `docker exec --user node <container> node bin/admin.js setup-code --new`), or `POST /system/admin/setup/code`
   with the admin key. The previous code stops working.
 - **Choose it yourself** (images, CI, marketplace): `node bin/admin.js setup-code --hash` prints a new code and
   its SHA-256; put only the hash in `setup.codeHash` (env `pryv_setup__codeHash`, or `init --setup-code-hash=`).
@@ -57,7 +65,7 @@ outbound access: it is the way in when the portal cannot be reached yet (DNS or 
 to the portal's host). It answers 404 once setup is done.
 
 Steps: enter the setup code; read the checks (configuration, public address, DNS delegation, certificates and
-how they are issued, migrations, second factor, portal, admin key scope); sign in with an account of the platform
+how they are issued, migrations, second factor, portal, admin key scope, cluster credentials, key root); sign in with an account of the platform
 or create one; enable a TOTP second factor when administrators need one (`services.mfa` on and
 `admin.session.requireMfa: true`), then sign in again with it; finish.
 
@@ -86,7 +94,7 @@ checked against `auth.trustedApps` as any other.
 | `GET /system/setup/checks` | setup session or admin key |
 | `POST /system/setup/session { code }` | none (rate limited); answers the setup session (2 h) |
 | `POST /system/setup/first-admin { username, personalToken }` | setup session; the account gets `owner` |
-| `POST /system/setup/finish` | setup session (needs an owner) or admin key (finishes without one) |
+| `POST /system/setup/finish` | setup session (needs an owner) or admin key (finishes without one; not break-glass) |
 | `POST /system/admin/setup/code` | admin key or setup session |
 | `POST /system/admin/session { username }` | the account's personal token (`Authorization`), on its home core |
 | `GET`, `DELETE /system/admin/session` | administrator session |
@@ -94,7 +102,11 @@ checked against `auth.trustedApps` as any other.
 | `POST /system/admin/claim-codes { role, scope, ttlMinutes }` | admin key or `claimCodes:mint` (step-up); not the setup session (a code outlives it) |
 | `POST /system/admin/roles/claim { username, code }` | the account's personal token, on its home core |
 | `GET /system/admin/roles` | `roles:read` or admin key |
+| `GET /system/admin/roles/:userId` | `roles:read` or admin key |
+| `GET /system/admin/roles/by-username/:username` | `roles:read` or admin key (not break-glass); names the account's home core when asked elsewhere |
+| `PUT /system/admin/roles/:userId` | `roles:grant` (step-up) or admin key (not break-glass), on the account's home core |
 | `DELETE /system/admin/roles/:userId[?role=&scope=]` | `roles:grant` (step-up) or admin key |
+| `GET /system/admin/cores` | `cores:read` or admin key |
 | `POST /system/admin/users/erase { username, userId?, dryRun? }` | `users:erase` (`owner`; step-up; an administrator's account needs `roles:grant`) or admin key (not break-glass), on the account's home core |
 | `GET /system/admin/portal/context` | any administrator subject |
 | `GET /system/portal/settings` | none; answers `{ contract, spaces, modules: { disabled, order } }` from `portal.*` |
@@ -249,15 +261,37 @@ when it stops midway, every step outside the database time limits of request han
 ## The admin key: `auth.adminAccessKeyScope`
 
 - `full` (default, unchanged behaviour): the admin key authenticates every route that takes it.
-- `break-glass`: on `/system`, the admin key reaches only the routes marked so in the route table (calls between
-  cores, the setup code, claim codes, role listing and revocation, status routes); a `/system` path the table does
-  not list is refused too. Outside `/system` the key no longer deletes accounts (`DELETE /users/:username`: the
-  account's own token still can, when `user-account.delete` allows it) nor reaches `/reg/records` (use
-  `bin/dns-records.js`) and the `/reg/admin/*` routes. The previews cache clean-up keeps the key (an operations
-  route of the previews server). Everything else needs an administrator session. A refused admin-key call answers
-  404.
+- `break-glass`: on `/system`, the admin key reaches only the routes marked `breakGlass` in the route table
+  (`system-permissions.ts`); a `/system` path the table does not list is refused too. These are:
+  - calls between cores: `POST /system/ext-id/holds`, `POST /system/delegation/invite`,
+    `POST /system/delegation/create-account` (with `cluster.peerAuth: signed-only` the signed call only, the key is
+    refused there too);
+  - the setup code and checks: `GET /system/setup/checks`, `POST /system/admin/setup/code` (not
+    `POST /system/setup/finish`: under break-glass it takes the setup session only; `bin/admin.js setup finish` on a
+    shell);
+  - claim codes and roles: `POST /system/admin/claim-codes`, `GET /system/admin/roles`,
+    `GET /system/admin/roles/:userId`, `DELETE /system/admin/roles/:userId`;
+  - the cores list `GET /system/admin/cores` and the portal context `GET /system/admin/portal/context`;
+  - status: `GET /system/event-types-status`, `/system/migrations-status`, `/system/audit-status`,
+    `/system/check-platform-integrity`.
 
-The key cannot be retired (other secrets are derived from it); keep it for recovery.
+  Everything else under `/system` needs an administrator session, among them the account list
+  (`GET /system/admin/users`), account creation and erasure, role grants (`PUT /system/admin/roles/:userId`), the
+  managed store routes, mail templates and the platform configuration. No non-interactive administrator credential
+  exists: a session comes from an account's own sign-in. On a core's shell some of these acts have tools that need
+  neither the key nor a session: `bin/erasures.js --replay`, `bin/admin.js managed-storage ...`,
+  `bin/admin.js roles grant`, `bin/mail.js`, `bin/platform-config.js`.
+
+  Outside `/system` the key no longer deletes accounts (`DELETE /users/:username`: the account's own token still
+  can, when `user-account.delete` allows it) nor reaches `/reg/records` (use `bin/dns-records.js`) and the
+  `/reg/admin/*` routes. The previews cache clean-up keeps the key (an operations route of the previews server).
+  Everything else needs an administrator session. A refused admin-key call answers 404.
+
+The key is still required (`bin/check-config.js` and the boot refuse a core without it) and stays the way back in
+when no administrator can sign in, so keep it. It is no longer the root of any derived key: since `auth.keyRoot`
+(required from 2.0.0-rc.112) the keys of stored tokens, TOTP secrets and the erasure ledger derive from the key
+root, so the admin key can be rotated at any time (INSTALL.md, "The key root", and "Rotating the admin key" in
+`SINGLE-TO-MULTIPLE.md`).
 
 ## `bin/admin.js`
 
@@ -270,6 +304,7 @@ node bin/admin.js setup-code --hash [<code>]  a code and its SHA-256 for setup.c
 node bin/admin.js setup finish                setup done without a first administrator (automated installs)
 node bin/admin.js claim-code [--role owner] [--scope platform] [--ttl 15m]
 node bin/admin.js roles list
+node bin/admin.js roles grant <userId|username> --role <r> --scope <s> [--expires <when>] [--force]
 node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]
 node bin/admin.js sessions revoke <userId|username>
 node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
@@ -277,10 +312,22 @@ node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <n
 node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 node bin/admin.js audit prune --before <when> --dry-run | --yes
 node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes
+node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
+node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]
+node bin/admin.js managed-storage status <username>
+node bin/admin.js managed-storage root create <username>
+node bin/admin.js managed-storage root delete <username>
+node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]... [--json]
 ```
 
-`--config <file>` layers a host-config file as for `bin/master.js`. A username is looked up on the core the tool
-runs on; give the user id for an account of another core (`roles revoke`, `sessions revoke`).
+`node bin/admin.js --help` describes each command. `--config <file>` layers a host-config file as for
+`bin/master.js`. A username is looked up on the core the tool runs on; give the user id for an account of another
+core (`roles revoke`, `sessions revoke`). `roles grant` takes an account of the core it runs on only (an account of
+another core is granted on its home core); replacing the last lasting owner grant by an expiring one needs
+`--force`. `cmc audit-peers` and `delegation audit-delegates` are described below; `managed-storage` in
+[docs/managed-storage.md](managed-storage.md); `limits report` is read-only (what each account of this core holds
+against its quotas and size limits). In a container, run the tool as the server's user (`docker exec --user node
+<container> node bin/admin.js ...`): an act whose platform-trail record this process cannot write is refused.
 
 `accesses revoke` deletes one access of an account of the core it runs on, without the owner's token, as
 `accesses.delete` deletes it: the accesses it created go with it (listed in the output), and the deletion is

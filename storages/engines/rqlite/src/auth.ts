@@ -80,6 +80,19 @@ function isLoopbackHostname (hostname: string): boolean {
 }
 
 /**
+ * A warning when the platform engine is rqlite (`platformEngine`, the value of
+ * `storages.platform.engine`) and no password is set: the HTTP API of the
+ * platform database then takes calls from whoever reaches its port. Null with
+ * credentials, or with another platform engine (no rqlited is used).
+ */
+export function missingCredentialsWarning (platformEngine: unknown, auth: RqliteAuth | null): string | null {
+  if (platformEngine !== 'rqlite' || auth != null) return null;
+  return `${CONFIG_PATH}.password is not set: the HTTP API of the platform database (rqlite) takes calls without ` +
+    'credentials from whoever reaches its port (another local user, a request a server-side bug aims at it). Set a ' +
+    'long random value (INSTALL.md, "Turning on the cluster credentials").';
+}
+
+/**
  * A warning when credentials are set and `url` (`storages.engines.rqlite.url`,
  * where the core sends them) is plain `http:` to a host that is not loopback:
  * the password then crosses the network in clear on every platform call.
