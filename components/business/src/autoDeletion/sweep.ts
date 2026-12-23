@@ -31,30 +31,12 @@
  *    last time once the erasure is recorded as in progress (a change made
  *    meanwhile, by the holder or an administrator, leaves the account to the
  *    next pass), then the account is erased between two WARN log lines.
+ *    The erasure keeps its own record: one that fails half-way is completed
+ *    by a later pass.
  *
  * The pass never writes its schedule row over one changed since it read it,
- * and reads the setting, the row and the transfer record again before every
- * act it cannot undo (an erasure, a claim window opening, its end, its
- * cancellation): a change made meanwhile stops the account's pass there.
- * The erasure keeps its own record: one that fails half-way is completed by a
- * later pass.
- *
- * A `transfer` policy runs the same schedule and reminders; when it is due the
- * sweep opens the claim window instead of erasing (`transfer.claimWindowDays`):
- * the beneficiary gets the claim link (sent again 30 and 60 days later), the
- * owner is told. While the window is open, a pass completes the transfer once
- * the claimant controls the account, cancels it when the account was used
- * before a claim (inactivity schedules; the clock restarts), treats an invite
- * gone before its accept as a decline, and at the window end applies the owner's fallback:
- * `keep` lapses the transfer (the account stays), `delete` erases the account
- * as a direct deletion would (guards, self-deletion, the cap).
- *
- * After a change of the key root (`linkRenewal`: declared, or finished while
- * the former root still verifies links), the beneficiary's mail whose links
- * were made under another link key than the one in effect (the claim mail of
- * an open or claimed transfer, the notice at setup of a named one) is sent
- * once more, so that no link depends on the former root. Each pass reports
- * the transfers still waiting for it (`reportLinkRenewal`).
+ * and reads the setting and the row again before an erasure or a suspension:
+ * a change made meanwhile stops the account's pass there.
  *
  * With a grace (`suspension.graceDays` above 0), a due `delete` schedule is
  * suspended instead of erased (the same checks first: activity, guards, the
@@ -64,10 +46,10 @@
  * out and one final notice the day before the erasure (graces of 2 days and
  * more), lifts the suspension when the policy that set it changed or went (an
  * operator's act: the schedule restarts, the holder is mailed), and erases the
- * account once the grace is over, through the same guarded erasure. Transfers
- * are never suspended.
+ * account once the grace is over, through the same guarded erasure.
  *
- * A pass still running when the next one is asked for makes that one a no-op.
+ * `transfer` policies are left alone: their action is not deletion. A pass
+ * still running when the next one is asked for makes that one a no-op.
  * `maxDeletionsPerPass` caps the erasures a pass starts (0: no cap), and with
  * the same number the suspensions it starts; the rest wait for the next pass.
  * `dryRun` logs what would be sent, suspended and erased, sends, suspends,
@@ -76,16 +58,13 @@
  */
 
 import type { AutoDeletionConfig } from './config.ts';
-import type { Setting, Bookkeeping, TransferRecord, Suspension } from './state.ts';
+import type { Setting, Bookkeeping, Suspension } from './state.ts';
 import { isMaterialChange, sameState } from './state.ts';
 import { suspensionStep, suspend, finalNoticeDue } from './suspension.ts';
 import type { AccountActivity } from '../accesses/accountActivity.ts';
-import { effectivePolicy, evaluate, withNotice, ENGINE_BLOCKS, DAY_SECONDS } from './deadline.ts';
+import { effectivePolicy, evaluate, withNotice, ENGINE_BLOCKS } from './deadline.ts';
 import type { Policy, Evaluation } from './deadline.ts';
 import { STALE_ERASURE_MS } from '../auth/erasures.ts';
-import { newSalt, claimMailDue, windowEnded, linkRenewalDue, linkRenewalWaiting, liveLinkMail } from './transfer.ts';
-import { completeTransfer, lapseTransfer, cancelTransfer, finishTransfer } from './transferFlow.ts';
-import type { TransferFlowState, TransferNotice, TransferFlowDeps } from './transferFlow.ts';
 
 export type SweepAccount = { id: string; username: string };
 
@@ -108,8 +87,6 @@ export type Notice = {
   /** The reminder's lead in days (reminders only). */
   leadDays?: number;
   now: number;
-  /** The holder's setting (a transfer's beneficiary and fallback). */
-  setting?: Setting | null;
   /** A suspension mail: the notice of the day before the erasure. */
   final?: boolean;
 };
@@ -150,10 +127,7 @@ export type SendOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed'
 /** `guard`: the deletion guard that objected, when one did. */
 export type Objection = { reason: string; message: string; guard?: string };
 
-export type Trigger = 'date' | 'inactivity' | 'transfer-fallback';
-
-/** The account a transfer was claimed for. */
-export type ClaimedBy = NonNullable<TransferRecord['claimedBy']>;
+export type Trigger = 'date' | 'inactivity';
 
 /** An erasure left unfinished, from the core's record of erasures in progress. */
 export type PendingErasure = {
@@ -177,28 +151,6 @@ export type ErasureRecord = {
   suspendedAt: number | null;
 };
 
-/**
- * What a pass reports while links are to be mailed again (`linkRenewal`):
- * the transfers still waiting for their mail at its end, those mailed by this
- * pass, and whether this core can mail them (`renews`; false: `waiting`
- * counts every transfer holding a live link, all made under the key root).
- * `off`: the feature is off (no transfer runs). `dryRun`: nothing was mailed,
- * the transfers were counted. `unprocessed`: accounts this pass did not get
- * through (an error, or a change meanwhile), so their transfers are not
- * counted. `mailOff`: transfers waiting because their mail kind is switched
- * off.
- */
-export type LinkRenewalReport = {
-  waiting: number;
-  renewed: number;
-  renews: boolean;
-  off?: boolean;
-  dryRun?: boolean;
-  unprocessed?: number;
-  mailOff?: number;
-  at: number;
-};
-
 /** The three levels the sweep writes to (a narrower view than the boiler Logger, so a test can pass a capture). */
 type LoggerLike = {
   info: (msg: string, ctx?: Record<string, unknown>) => void;
@@ -206,7 +158,13 @@ type LoggerLike = {
   error: (msg: string, ctx?: Record<string, unknown>) => void;
 };
 
-export type SweepState = TransferFlowState;
+export type SweepState = {
+  getSetting (userId: string): Promise<Setting | null>;
+  /** A suspension lifted by use removes the holder's past date. */
+  setSetting (userId: string, setting: Setting | null, createdBy: string): Promise<void>;
+  getBookkeeping (userId: string): Promise<Bookkeeping | null>;
+  saveBookkeeping (userId: string, prev: Bookkeeping | null, next: Bookkeeping | null): Promise<boolean>;
+};
 
 export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   /** Read at every pass: a config change applies from the next one. */
@@ -222,12 +180,6 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   readActivity: (account: SweepAccount) => Promise<AccountActivity>;
   sendReminder: (account: SweepAccount, facts: F, notice: Notice) => Promise<SendOutcome>;
   sendBlocked: (account: SweepAccount, facts: F, notice: Notice) => Promise<SendOutcome>;
-  /** The transfer mails, to the owner or the beneficiary. */
-  sendTransferMail: (account: SweepAccount, facts: F, notice: TransferNotice) => Promise<SendOutcome>;
-  /** The delegation of the account to the claimant: `active` completes the transfer. Throws when it cannot be read. */
-  delegationOf: (account: SweepAccount, claimedBy: ClaimedBy) => Promise<'active' | 'invite' | 'none'>;
-  /** Withdraws the claimant's pending invite (window ended). Best effort. */
-  withdrawInvite: (account: SweepAccount, claimedBy: ClaimedBy) => Promise<void>;
   /** The deletion guards' objection, or null. Throws when the erasure cannot be attempted (an operator problem). */
   checkErasable: (account: SweepAccount) => Promise<Objection | null>;
   /**
@@ -255,20 +207,6 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   lockSettleSeconds?: () => number;
   /** Record of a suspension, or of its lift by a change of policy, in the account's own trail. Never throws. */
   recordSuspension?: (account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord) => Promise<void>;
-  /**
-   * Id of the link key the beneficiary's mails are made with (`linkKeyId`),
-   * null: none. Recorded with each claim mail and notice at setup.
-   */
-  linkKeyId?: () => string | null;
-  /**
-   * Read at the start of each pass: null when no link is to be mailed again;
-   * else a change of the key root asks for it, and `renews` says whether this
-   * core can (false: its link key comes from the key root itself, the links
-   * it would mail would not outlive the former root either).
-   */
-  linkRenewal?: () => Promise<{ renews: boolean } | null>;
-  /** The pass's `LinkRenewalReport` (only while `linkRenewal` asks for it, a dry run included). Throws are logged. */
-  reportLinkRenewal?: (report: LinkRenewalReport) => Promise<void>;
   /** Pryv seconds. */
   now: () => number;
   logger: LoggerLike;
@@ -298,23 +236,10 @@ export type PassResult = {
   failed: number;
   wouldRemind: number;
   wouldErase: number;
-  /** Claim windows opened, transfers completed, lapsed (`keep`) and cancelled by account use. */
-  transfersOpened: number;
-  transfersCompleted: number;
-  transfersLapsed: number;
-  transfersCancelled: number;
-  wouldOpen: number;
   /** Accounts suspended before their erasure, and suspensions lifted by a change of policy. */
   suspended: number;
   reactivated: number;
   wouldSuspend: number;
-  /** After a change of the key root: beneficiary mails sent once more, and transfers still waiting for theirs. */
-  linksRenewed: number;
-  linksWaiting: number;
-  /** Of those waiting: their mail kind is switched off. */
-  linksMailOff: number;
-  /** Accounts this pass did not get through (an error, or a change meanwhile). */
-  unprocessed: number;
 };
 
 /**
@@ -331,35 +256,7 @@ export const LOCK_SETTLE_SECONDS = 300;
 export { STALE_ERASURE_MS };
 
 function emptyResult (dryRun: boolean, skipped = false): PassResult {
-  return {
-    skipped,
-    dryRun,
-    accounts: 0,
-    reminders: 0,
-    reminderFailures: 0,
-    remindersOff: 0,
-    mailHeld: 0,
-    mailNoTemplate: 0,
-    erased: 0,
-    completed: 0,
-    blocked: 0,
-    deferred: 0,
-    failed: 0,
-    wouldRemind: 0,
-    wouldErase: 0,
-    transfersOpened: 0,
-    transfersCompleted: 0,
-    transfersLapsed: 0,
-    transfersCancelled: 0,
-    wouldOpen: 0,
-    suspended: 0,
-    reactivated: 0,
-    wouldSuspend: 0,
-    linksRenewed: 0,
-    linksWaiting: 0,
-    linksMailOff: 0,
-    unprocessed: 0
-  };
+  return { skipped, dryRun, accounts: 0, reminders: 0, reminderFailures: 0, remindersOff: 0, mailHeld: 0, mailNoTemplate: 0, erased: 0, completed: 0, blocked: 0, deferred: 0, failed: 0, wouldRemind: 0, wouldErase: 0, suspended: 0, reactivated: 0, wouldSuspend: 0 };
 }
 
 /** The message of `err`, or of the error an API error wraps (its own says only "Unexpected error"). */
@@ -377,9 +274,9 @@ function withoutBlocked (b: Bookkeeping): Bookkeeping {
 const isGuardBlock = (blocked: Bookkeeping['blocked'] | undefined): boolean => blocked != null && !ENGINE_BLOCKS.includes(blocked.reason);
 
 /**
- * The holder's setting, the schedule row or the transfer record changed
- * while the pass was checking the account (the holder changed their setting,
- * an administrator reset the schedule, a beneficiary claimed): the account's
+ * The holder's setting or the schedule row changed while the pass was
+ * checking the account (the holder changed their setting, an administrator
+ * reset the schedule): the account's
  * pass stops there, the next pass judges it on what is there then.
  */
 class ChangedMeanwhile extends Error {
@@ -394,11 +291,10 @@ class ChangedMeanwhile extends Error {
 export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F>) {
   const { state, logger } = deps;
   let running = false;
-  // Log-once memory, per process: a recipient refused at every pass is
-  // reported once, not at every pass.
+  // Log-once memories, per process: a recipient refused at every pass and a
+  // transfer policy are reported once, not at every pass.
   const refusedReminders = new Set<string>();
-  const refusedNamed = new Set<string>();
-  const refusedTransferMails = new Set<string>();
+  const transfersSeen = new Set<string>();
   const refusedSuspensionMails = new Set<string>();
 
   type PassContext = {
@@ -411,10 +307,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     mailDown: boolean;
     /** Accounts with an erasure in progress: not scheduled again. */
     erasing: Set<string>;
-    /** Id of the link key in effect (recorded with the beneficiary's mails), null: none. */
-    linkKeyId: string | null;
-    /** Links to mail again after a change of the key root (see `linkRenewal`), null: none this pass. */
-    renewal: { keyId: string; renews: boolean } | null;
   };
 
   async function runPass (): Promise<PassResult> {
@@ -433,31 +325,14 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   async function pass (): Promise<PassResult> {
     deps.beginPass?.();
     const config = deps.getConfig();
-    const ctx: PassContext = {
-      config,
-      result: emptyResult(config.dryRun),
-      erasuresStarted: 0,
-      suspensionsStarted: 0,
-      mailDown: false,
-      erasing: new Set(),
-      linkKeyId: readLinkKeyId(),
-      renewal: null
-    };
+    const ctx: PassContext = { config, result: emptyResult(config.dryRun), erasuresStarted: 0, suspensionsStarted: 0, mailDown: false, erasing: new Set() };
     await completeErasures(ctx);
-    // Read in a dry run too: nothing is mailed, the transfers waiting are counted and reported.
-    ctx.renewal = await readLinkRenewal(ctx.linkKeyId);
-    if (!config.enabled) {
-      // No transfer runs: none waits for its links (a claim is refused while the feature is off).
-      if (ctx.renewal != null) await reportRenewal(ctx, true);
-      return ctx.result;
-    }
+    if (!config.enabled) return ctx.result;
     for (const account of await deps.listAccounts()) {
       if (ctx.erasing.has(account.id)) continue;
       try {
         await processAccount(account, ctx);
       } catch (err) {
-        // Its transfer, if any, is neither mailed again nor counted: reported as such.
-        ctx.result.unprocessed++;
         if (err instanceof ChangedMeanwhile) {
           logger.info(`auto-deletion sweep: the schedule of account "${account.username}" (${account.id}) changed while being checked: ${err.act} left to the next pass`);
           continue;
@@ -467,17 +342,14 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       }
     }
     const r = ctx.result;
-    if (r.dryRun && (r.wouldRemind > 0 || r.wouldErase > 0 || r.wouldOpen > 0)) {
-      logger.info(`auto-deletion sweep (dry run): ${r.wouldRemind} reminder(s), ${r.wouldErase} erasure(s) and ${r.wouldOpen} transfer(s) would have been done; nothing was sent, erased or written`);
+    if (r.dryRun && (r.wouldRemind > 0 || r.wouldErase > 0)) {
+      logger.info(`auto-deletion sweep (dry run): ${r.wouldRemind} reminder(s) and ${r.wouldErase} erasure(s) would have been done; nothing was sent, erased or written`);
     }
     if (r.dryRun && r.wouldSuspend > 0) {
       logger.info(`auto-deletion sweep (dry run): ${r.wouldSuspend} account(s) would have been suspended; nothing was locked`);
     }
     if (r.suspended > 0 || r.reactivated > 0) {
       logger.info(`auto-deletion sweep: ${r.suspended} account(s) suspended before their erasure, ${r.reactivated} suspension(s) lifted by a change of policy`);
-    }
-    if (r.transfersOpened > 0 || r.transfersCompleted > 0 || r.transfersLapsed > 0 || r.transfersCancelled > 0) {
-      logger.info(`auto-deletion sweep: transfers: ${r.transfersOpened} claim window(s) opened, ${r.transfersCompleted} completed, ${r.transfersLapsed} lapsed, ${r.transfersCancelled} cancelled by account use`);
     }
     if (ctx.mailDown) {
       logger.warn(`auto-deletion sweep: the mail transport failed; ${r.mailHeld} mail(s) of this pass not sent, sent at the next pass (the deletions they announce wait for them)`);
@@ -492,64 +364,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (r.remindersOff > 0) {
       logger.info(`auto-deletion sweep: ${r.remindersOff} reminder(s) due but services.email.sendAccountDeletionReminder is false: without a first notice, those accounts are not deleted`);
     }
-    if (ctx.renewal != null) await reportRenewal(ctx, false);
     return r;
-  }
-
-  function readLinkKeyId (): string | null {
-    try {
-      return deps.linkKeyId?.() ?? null;
-    } catch (err) {
-      logger.warn(`auto-deletion sweep: the id of the transfer link key could not be computed, not recorded with this pass's mails: ${errorText(err)}`);
-      return null;
-    }
-  }
-
-  /** Whether links are to be mailed again this pass; a failed read is logged and leaves it to the next pass. */
-  async function readLinkRenewal (keyId: string | null): Promise<PassContext['renewal']> {
-    if (deps.linkRenewal == null || keyId == null) return null;
-    try {
-      const asked = await deps.linkRenewal();
-      return asked == null ? null : { keyId, renews: asked.renews };
-    } catch (err) {
-      logger.warn(`auto-deletion sweep: whether transfer links are to be mailed again after a change of the key root could not be read, asked again next pass: ${errorText(err)}`);
-      return null;
-    }
-  }
-
-  /** The pass's report of the links mailed again (`off`: the feature is off, no transfer runs). */
-  async function reportRenewal (ctx: PassContext, off: boolean): Promise<void> {
-    const r = ctx.result;
-    const renews = ctx.renewal?.renews === true;
-    const dry = ctx.config.dryRun ? ' (dry run: nothing mailed)' : '';
-    if (r.linksRenewed > 0 || r.linksWaiting > 0) {
-      logger.info(`auto-deletion sweep${dry}: after the change of the key root, ${r.linksRenewed} transfer beneficiary mail(s) sent once more with links under the link key in effect, ${r.linksWaiting} transfer(s) still waiting for theirs`);
-    }
-    if (!renews && r.linksWaiting > 0) {
-      logger.warn(`auto-deletion sweep: ${r.linksWaiting} open transfer(s) hold links made under the key root, and this core's transfer link key comes from the key root itself ` +
-        '(account.autoDeletion.transfer.identitySecretsKey is not set): pin it (node bin/keys.js pin) so that their mails can be sent again here');
-    }
-    if (r.linksMailOff > 0) {
-      logger.warn(`auto-deletion sweep: ${r.linksMailOff} transfer(s) cannot get their links mailed again, their mail kind is switched off ` +
-        '(services.email.sendAccountTransferClaim, services.email.sendAccountTransferNamed)');
-    }
-    if (r.unprocessed > 0) {
-      logger.warn(`auto-deletion sweep: ${r.unprocessed} account(s) not processed in this pass (named above): their transfers are not counted in the links waiting`);
-    }
-    try {
-      await deps.reportLinkRenewal?.({
-        waiting: r.linksWaiting,
-        renewed: r.linksRenewed,
-        renews,
-        ...(off ? { off: true } : {}),
-        ...(ctx.config.dryRun ? { dryRun: true } : {}),
-        ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
-        ...(r.linksMailOff > 0 ? { mailOff: r.linksMailOff } : {}),
-        at: deps.now()
-      });
-    } catch (err) {
-      logger.warn(`auto-deletion sweep: the count of transfers waiting for their links could not be recorded (bin/keys.js change-root status shows the last one): ${errorText(err)}`);
-    }
   }
 
   /** Completes the erasures left unfinished (a failed step, a crash); not counted in the cap. */
@@ -619,6 +434,15 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
 
     const facts = await deps.loadFacts(account);
     const policy = effectivePolicy(setting, config, facts.presetApplies);
+    // A suspended account is judged below whatever its policy is now: a policy
+    // that is no longer the one that suspended it lifts the suspension.
+    if (policy?.action === 'transfer' && prev?.suspended == null) {
+      if (!transfersSeen.has(account.id)) {
+        transfersSeen.add(account.id);
+        logger.info(`auto-deletion sweep: account "${account.username}" (${account.id}) is set to be transferred, not deleted: left to the transfer process`);
+      }
+      return;
+    }
     if (policy != null && policy.mode !== 'never') result.accounts++;
     let stored = prev;
     const save = async (next: Bookkeeping | null): Promise<void> => {
@@ -639,7 +463,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       await runSuspended({ account, ctx, facts, setting, policy, prev: prev as SuspendedRow, save, current });
       return;
     }
-    const transfer = policy?.action === 'transfer' ? await state.getTransfer(account.id) : null;
 
     // A guard refusal holds the engine's `due`: judge the schedule without it,
     // then ask the guards again.
@@ -659,45 +482,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (b?.blocked?.reason === 'inactivity-unavailable' && prev?.blocked?.reason !== 'inactivity-unavailable') {
       logger.warn(`auto-deletion sweep: the inactivity schedule of account "${account.username}" (${account.id}) is suspended: account use is not recorded (accessTracking.isActive is false)`);
     }
-    // The transfer record as this pass last left it (compared before acting).
-    let seenTransfer = transfer;
-
-    // A transfer that ended while the setting that armed it is still there (the
-    // process stopped between the two writes): its end is finished, no new
-    // window is opened.
-    if (policy != null && setting != null && transfer != null && (transfer.status === 'completed' || transfer.status === 'lapsed') &&
-        transfer.closedAt != null && setting.updatedAt < transfer.closedAt) {
-      if (!config.dryRun) {
-        await finishTransfer(flowDeps(ctx), account, transfer);
-        logger.warn(`auto-deletion sweep: the ${transfer.status} transfer of account "${account.username}" (${account.id}) was left half-done; finished`);
-      }
-      return;
-    }
-    const transferRead = (): TransferRecord | null => seenTransfer;
-    if (policy != null && setting != null && transfer != null && (transfer.status === 'open' || transfer.status === 'claimed')) {
-      await runWindow({ account, ctx, facts, setting, policy, prev, guardBlock, evaluation, save, current, transferRead }, transfer);
-      return;
-    }
-    if (policy != null && setting?.transfer != null && transfer?.status === 'named' && transfer.namedAt == null &&
-        transfer.email === setting.transfer.email && !config.dryRun) {
-      // The beneficiary's notice at setup did not go out: tried again.
-      const now = deps.now();
-      const outcome = await send(ctx, () => deps.sendTransferMail(account, facts, { kind: 'named', to: 'beneficiary', record: transfer, setting, now }));
-      if (outcome === 'sent') {
-        refusedNamed.delete(account.id);
-        seenTransfer = { ...transfer, namedAt: now, ...keyIdOf(ctx, 'namedKeyId') };
-        await state.saveTransfer(account.id, seenTransfer);
-      } else if (outcome === 'rejected' && !refusedNamed.has(account.id)) {
-        refusedNamed.add(account.id);
-        logger.warn(`auto-deletion sweep: the mail server refuses the transfer beneficiary of account "${account.username}" (${account.id}); retried at every pass, not logged again`);
-      }
-    }
-    // A notice at setup made under a former link key: its decline link, once more (a dry run counts it).
-    if (policy != null && setting?.transfer != null && seenTransfer?.status === 'named' && seenTransfer.namedAt != null &&
-        seenTransfer.email === setting.transfer.email) {
-      if (config.dryRun) countWaiting(ctx, seenTransfer);
-      else seenTransfer = await renewLinks({ account, ctx, facts, setting }, seenTransfer);
-    }
 
     if (evaluation.reminder != null && b != null && policy != null) {
       const leadDays = evaluation.reminder;
@@ -709,7 +493,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       } else {
         await save(b); // intent first: a crash after the send repeats it, never skips it
         const now = deps.now();
-        const notice = { policy, bookkeeping: b, leadDays, now, setting };
+        const notice = { policy, bookkeeping: b, leadDays, now };
         const outcome = await send(ctx, () => deps.sendReminder(account, facts, notice));
         const key = `${account.id}:${b.reminders.deadlineDay}:${leadDays}`;
         if (outcome === 'sent') {
@@ -734,12 +518,10 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       return;
     }
 
-    // Due. A transfer opens its claim window instead (not an erasure: no cap).
-    // With a grace the account is suspended instead (capped on its own count).
-    const isTransfer = policy.action === 'transfer';
-    const suspends = !isTransfer && config.suspension.graceDays > 0;
+    // Due. With a grace the account is suspended instead (capped on its own count).
+    const suspends = config.suspension.graceDays > 0;
     const started = suspends ? ctx.suspensionsStarted : ctx.erasuresStarted;
-    if (!isTransfer && config.maxDeletionsPerPass > 0 && started >= config.maxDeletionsPerPass) {
+    if (config.maxDeletionsPerPass > 0 && started >= config.maxDeletionsPerPass) {
       result.deferred++;
       if (guardBlock != null) b = { ...b, blocked: guardBlock };
       await save(b);
@@ -751,16 +533,12 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       evaluation = judge(fresh);
       b = evaluation.bookkeeping;
       if (!evaluation.due || b == null) {
-        logger.info(`auto-deletion sweep: account "${account.username}" (${account.id}) was used while being checked: not ${isTransfer ? 'transferred' : 'erased'}`);
+        logger.info(`auto-deletion sweep: account "${account.username}" (${account.id}) was used while being checked: not erased`);
         await save(b);
         return;
       }
     }
-    const p: AccountPass = { account, ctx, facts, setting, policy, prev, guardBlock, evaluation, save, current, transferRead };
-    if (isTransfer) {
-      await openWindow(p, b, seenTransfer);
-      return;
-    }
+    const p: AccountPass = { account, ctx, facts, setting, policy, prev, guardBlock, evaluation, save, current };
 
     // A deletion the holder chose needs self-deletion still allowed (the
     // operator may have withdrawn it since); the operator's preset does not.
@@ -800,24 +578,20 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     save: (next: Bookkeeping | null) => Promise<void>;
     /** The schedule row as this pass last left it. */
     current: () => Bookkeeping | null;
-    /** The transfer record as this pass last left it (read for a transfer policy only). */
-    transferRead: () => TransferRecord | null;
   };
 
   /**
-   * Whether the holder's setting, the schedule row and (for a transfer) the
-   * transfer record are still what this pass holds. Read again right before
-   * an act that cannot be undone: an erasure (again once its record is open,
-   * see `erase`), a claim window opening, a window's end or its cancellation.
+   * Whether the holder's setting and the schedule row are still what this
+   * pass holds: read again right before an erasure or a suspension, and once
+   * more once an erasure is recorded as in progress (see `erase`).
    */
   async function isUnchanged (p: AccountPass): Promise<boolean> {
     if (!sameState(await state.getSetting(p.account.id), p.setting)) return false;
     if (isMaterialChange(p.current(), await state.getBookkeeping(p.account.id))) return false;
-    if (p.policy.action === 'transfer' && !sameState(await state.getTransfer(p.account.id), p.transferRead())) return false;
     return true;
   }
 
-  /** A change made meanwhile (the holder, an administrator, a claim) stops the account's pass: the next one judges it. */
+  /** A change made meanwhile (the holder, an administrator) stops the account's pass: the next one judges it. */
   async function checkUnchanged (p: AccountPass, act: string): Promise<void> {
     if (!(await isUnchanged(p))) throw new ChangedMeanwhile(act);
   }
@@ -846,7 +620,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     let next: Bookkeeping = { ...b, blocked };
     if (blocked.notifiedAt == null && facts.notifiable) {
       const now = deps.now();
-      const notice = { policy, bookkeeping: next, now, setting: p.setting };
+      const notice = { policy, bookkeeping: next, now };
       if (await send(ctx, () => deps.sendBlocked(account, facts, notice)) === 'sent') {
         next = { ...next, blocked: { ...blocked, notifiedAt: now } };
       }
@@ -942,8 +716,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       guardBlock,
       evaluation: { bookkeeping: prev, reminder: null, due: true },
       save: s.save,
-      current: s.current,
-      transferRead: () => null
+      current: s.current
     };
     if (step !== 'erase') {
       await sendSuspensionMail(p, prev, step === 'final-notice');
@@ -1041,14 +814,14 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
    * as the final notice too.
    */
   async function sendSuspensionMail (p: AccountPass, row: SuspendedRow, final: boolean): Promise<void> {
-    const { account, ctx, facts, policy, setting } = p;
+    const { account, ctx, facts, policy } = p;
     const kind = final ? 'final notice' : 'suspension mail';
     if (ctx.config.dryRun) {
       logger.info(`auto-deletion sweep (dry run): would send the ${kind} to account "${account.username}" (${account.id})`);
       return;
     }
     const now = deps.now();
-    const outcome = await send(ctx, () => deps.sendSuspended(account, facts, { policy, bookkeeping: row, now, setting, final }));
+    const outcome = await send(ctx, () => deps.sendSuspended(account, facts, { policy, bookkeeping: row, now, final }));
     const key = account.id + ':' + kind;
     if (outcome === 'rejected') {
       if (!refusedSuspensionMails.has(key)) {
@@ -1065,325 +838,16 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     await p.save({ ...row, suspended });
   }
 
-  function flowDeps (ctx: PassContext): TransferFlowDeps<F> {
-    return {
-      state,
-      config: ctx.config,
-      now: deps.now,
-      // The flow's mails respect the pass's transport state like the others.
-      sendTransferMail: async (account, facts, notice) => {
-        const outcome = await send(ctx, () => deps.sendTransferMail(account, facts, notice));
-        return outcome === 'held' ? 'failed' : outcome;
-      }
-    };
-  }
-
-  /** The schedule of a transfer is due: open the claim window and tell both. */
-  async function openWindow (p: AccountPass, b: Bookkeeping, previous: TransferRecord | null): Promise<void> {
-    const { account, ctx, setting } = p;
-    const transferSetting = setting?.transfer;
-    if (transferSetting == null) throw new Error('a transfer policy without its transfer setting');
-    if (ctx.config.dryRun) {
-      ctx.result.wouldOpen++;
-      logger.info(`auto-deletion sweep (dry run): would open the transfer claim window of account "${account.username}" (${account.id})`);
-      return;
-    }
-    await checkUnchanged(p, 'its claim window');
-    const now = deps.now();
-    const named = previous?.status === 'named' && previous.email === transferSetting.email ? previous : null;
-    let record: TransferRecord = {
-      email: transferSetting.email,
-      status: 'open',
-      createdAt: named?.createdAt ?? now,
-      declineSalt: named?.declineSalt ?? newSalt(),
-      openedAt: now,
-      endsAt: now + ctx.config.transfer.claimWindowDays * DAY_SECONDS,
-      claimSalt: newSalt(),
-      claimMailsSent: []
-    };
-    if (named?.namedAt != null) record.namedAt = named.namedAt;
-    if (named?.namedKeyId != null) record.namedKeyId = named.namedKeyId;
-    await p.save(withoutBlocked(b));
-    await state.saveTransfer(account.id, record);
-    ctx.result.transfersOpened++;
-    logger.warn(`auto-deletion: transfer of account "${account.username}" (${account.id}) started, claim window until ${new Date(record.endsAt! * 1000).toISOString()}`);
-    record = await sendClaimMail(p, record);
-    await tellOwnerStarted(p, record);
-  }
-
-  /** The owner's "started" mail, recorded once sent (retried by later passes). */
-  async function tellOwnerStarted (p: AccountPass, record: TransferRecord): Promise<TransferRecord> {
-    const now = deps.now();
-    const outcome = await send(p.ctx, () => deps.sendTransferMail(p.account, p.facts, { kind: 'started', to: 'owner', record, setting: p.setting, now }));
-    logRefused(p.account, 'started', outcome);
-    if (outcome !== 'sent' && outcome !== 'off') return record;
-    const next = { ...record, ownerToldAt: now };
-    await state.saveTransfer(p.account.id, next);
-    return next;
-  }
-
-  /** A transfer mail the mail server refuses is retried at every pass, logged once. */
-  function logRefused (account: SweepAccount, kind: string, outcome: SendOutcome | 'held'): void {
-    const key = account.id + ':' + kind;
-    if (outcome !== 'rejected') {
-      if (outcome === 'sent') refusedTransferMails.delete(key);
-      return;
-    }
-    if (refusedTransferMails.has(key)) return;
-    refusedTransferMails.add(key);
-    logger.warn(`auto-deletion sweep: the mail server refuses the transfer ${kind} mail of account "${account.username}" (${account.id}); retried at every pass, not logged again`);
-  }
-
-  async function sendClaimMail (p: AccountPass, record: TransferRecord): Promise<TransferRecord> {
-    const now = deps.now();
-    const outcome = await send(p.ctx, () => deps.sendTransferMail(p.account, p.facts, { kind: 'claim', to: 'beneficiary', record, setting: p.setting, now }));
-    logRefused(p.account, 'claim', outcome);
-    if (outcome !== 'sent') return record;
-    const next = { ...record, claimMailsSent: [...(record.claimMailsSent ?? []), now], ...keyIdOf(p.ctx, 'claimMailKeyId') };
-    await state.saveTransfer(p.account.id, next);
-    return next;
-  }
-
-  /** The id of the link key in effect, as the field of the mail just sent (nothing when unknown). */
-  function keyIdOf (ctx: PassContext, field: 'claimMailKeyId' | 'namedKeyId'): Partial<TransferRecord> {
-    if (ctx.linkKeyId == null) return {};
-    return field === 'claimMailKeyId' ? { claimMailKeyId: ctx.linkKeyId } : { namedKeyId: ctx.linkKeyId };
-  }
-
-  type RenewPass = { account: SweepAccount; ctx: PassContext; facts: F; setting: Setting | null };
-
-  /**
-   * Counts the transfer as waiting for its mail when it still does (see
-   * `linkRenewalWaiting`). On a core that cannot mail links again (`renews`
-   * false: its link key comes from the key root), every live link is made
-   * under that root: each transfer holding one waits.
-   */
-  function countWaiting (ctx: PassContext, record: TransferRecord): void {
-    const renewal = ctx.renewal;
-    if (renewal == null) return;
-    const now = deps.now();
-    const waits = renewal.renews ? linkRenewalWaiting(record, renewal.keyId, now) : liveLinkMail(record, now) != null;
-    if (waits) ctx.result.linksWaiting++;
-  }
-
-  /**
-   * Writes the outcome of a renewal onto the record as it is now: over the
-   * marked one when it did not change during the send, else onto the fresh one
-   * when it is still the same transfer (same salts), the account's pass then
-   * stopping there (`ChangedMeanwhile`, the next pass judges it).
-   */
-  async function settleRenewal (account: SweepAccount, marked: TransferRecord, apply: (r: TransferRecord) => TransferRecord): Promise<TransferRecord> {
-    const fresh = await state.getTransfer(account.id);
-    if (sameState(fresh, marked)) {
-      const next = apply(marked);
-      await state.saveTransfer(account.id, next);
-      return next;
-    }
-    if (fresh != null && fresh.claimSalt === marked.claimSalt && fresh.declineSalt === marked.declineSalt) {
-      await state.saveTransfer(account.id, apply(fresh));
-    }
-    throw new ChangedMeanwhile('the rest of its pass, after the links mailed again to its transfer beneficiary');
-  }
-
-  /**
-   * Sends once more the beneficiary's mail whose links were made under another
-   * link key than the one in effect (`linkRenewalDue`), while a change of the
-   * key root asks for it. The record is read again first (changed meanwhile:
-   * left to the next pass, as every act of the pass) and marked before the
-   * send, so that no later pass mails it again. A mail refused for its
-   * recipient stays marked and is tried again `LINK_RENEWAL_RETRY_SECONDS`
-   * later (so is a mark left by a crash between the send and its record: one
-   * more mail then, the price of never skipping it); a mail that certainly did
-   * not go out (the transport down, no template, its kind switched off) is
-   * unmarked and tried again at the next pass. Not a claim mail: the re-sends
-   * of day 30 and 60 and the window are left as they were.
-   */
-  async function renewLinks (p: RenewPass, record: TransferRecord): Promise<TransferRecord> {
-    const { ctx, account } = p;
-    const renewal = ctx.renewal;
-    if (renewal == null) return record;
-    const now = deps.now();
-    const kind = linkRenewalDue(record, renewal.keyId, now);
-    if (kind == null || !renewal.renews) {
-      countWaiting(ctx, record);
-      return record;
-    }
-    if (ctx.mailDown) {
-      ctx.result.mailHeld++;
-      ctx.result.linksWaiting++;
-      return record;
-    }
-    if (!sameState(await state.getTransfer(account.id), record)) throw new ChangedMeanwhile('the links mailed again to its transfer beneficiary');
-    const marked: TransferRecord = { ...record, linkRenewal: { keyId: renewal.keyId, at: now } };
-    await state.saveTransfer(account.id, marked);
-    const outcome = await send(ctx, () => deps.sendTransferMail(account, p.facts, { kind, to: 'beneficiary', record: marked, setting: p.setting, now }));
-    logRefused(account, kind, outcome);
-    if (outcome === 'sent') {
-      ctx.result.linksRenewed++;
-      return await settleRenewal(account, marked, (r) => ({
-        ...r,
-        linkRenewal: { keyId: renewal.keyId, at: now, doneAt: now },
-        ...(kind === 'claim' ? { claimMailKeyId: renewal.keyId } : { namedKeyId: renewal.keyId })
-      }));
-    }
-    ctx.result.linksWaiting++;
-    if (outcome === 'rejected') return marked;
-    if (outcome === 'off') ctx.result.linksMailOff++;
-    // Nothing went out: the mark is taken back, the next pass tries again.
-    return await settleRenewal(account, marked, (r) => {
-      const { linkRenewal: _mark, ...rest } = r;
-      return record.linkRenewal != null ? { ...rest, linkRenewal: record.linkRenewal } : rest;
-    });
-  }
-
-  /** A claim window is open (or claimed, invite out). */
-  async function runWindow (p: AccountPass, record: TransferRecord): Promise<void> {
-    const { account, ctx } = p;
-    if (ctx.config.dryRun) {
-      logger.info(`auto-deletion sweep (dry run): account "${account.username}" (${account.id}) has a transfer claim window open; left as it is`);
-      countWaiting(ctx, record);
-      return;
-    }
-    const now = deps.now();
-    if (record.status === 'claimed' && record.claimedBy != null) {
-      const rel = await deps.delegationOf(account, record.claimedBy);
-      if (rel === 'active') {
-        await complete(p, record);
-        return;
-      }
-      // The invite that went out is gone (refused by the claimant, or
-      // withdrawn): as a decline, the owner's fallback applies now.
-      if (rel === 'none' && record.claimedBy.relId != null) {
-        logger.info(`auto-deletion sweep: the transfer invite of account "${account.username}" (${account.id}) to "${record.claimedBy.username}" is gone: treated as declined`);
-        await endWindow(p, { ...record, endsAt: now, closedReason: 'declined' });
-        return;
-      }
-    }
-    // Used before anyone claimed it (inactivity): the transfer is moot, the
-    // clock restarts. Judged before the window end: a use in the last interval
-    // still wins over the fallback.
-    if (await cancelledByUse(p, record, p.facts.activity)) return;
-    if (windowEnded(record, now)) {
-      await endWindow(p, record);
-      return;
-    }
-    let current = record;
-    if (current.ownerToldAt == null) current = await tellOwnerStarted(p, current);
-    if (claimMailDue(current, now) != null) {
-      // A claim mail due anyway is made under the link key in effect: it renews the links itself.
-      countWaiting(ctx, await sendClaimMail(p, current));
-      return;
-    }
-    await renewLinks(p, current);
-  }
-
-  async function complete (p: AccountPass, record: TransferRecord): Promise<void> {
-    await completeTransfer(flowDeps(p.ctx), p.account, p.facts, record);
-    p.ctx.result.transfersCompleted++;
-    logger.warn(`auto-deletion: transfer of account "${p.account.username}" (${p.account.id}) completed: "${record.claimedBy?.username}" controls it`);
-  }
-
-  /** In inactivity mode, a use of the account after the window opened and before a claim cancels the transfer. */
-  async function cancelledByUse (p: AccountPass, record: TransferRecord, activity: AccountActivity): Promise<boolean> {
-    if ((record.status !== 'open' && record.status !== 'claimed') || p.policy.mode !== 'inactivity') return false;
-    if (activity.at == null || record.openedAt == null || activity.at <= record.openedAt) return false;
-    // The writes below are built from this pass's view of the setting.
-    await checkUnchanged(p, 'the cancellation of its transfer');
-    // A claim not accepted yet has transferred nothing: the owner's use still wins.
-    if (record.status === 'claimed' && record.claimedBy != null) {
-      if (await deps.delegationOf(p.account, record.claimedBy) !== 'invite') return false;
-      try {
-        await deps.withdrawInvite(p.account, record.claimedBy);
-      } catch (err) {
-        logger.warn(`auto-deletion sweep: the pending invite of account "${p.account.username}" (${p.account.id}) to "${record.claimedBy.username}" was not withdrawn: ${errorText(err)}`);
-      }
-    }
-    const reason = activity.by === 'delegate' ? 'delegate-activity' : 'owner-activity';
-    const declined = record.closedReason === 'declined';
-    await cancelTransfer(flowDeps(p.ctx), p.account, p.facts, record, { reason, mailOwner: true, keepIdentity: !declined });
-    // The beneficiary had declined: the schedule goes on as the owner's
-    // fallback, never as a transfer to them again.
-    if (declined && p.setting != null) {
-      const { transfer: _t, ...rest } = p.setting;
-      await state.setSetting(p.account.id, { ...rest, action: 'delete', updatedAt: deps.now() }, 'system');
-    }
-    const evaluation = activity === p.facts.activity
-      ? p.evaluation
-      : evaluate({
-        policy: p.policy,
-        activity,
-        prev: p.prev,
-        now: deps.now(),
-        config: p.ctx.config,
-        notifiable: p.facts.notifiable,
-        acknowledgedNoReminders: p.setting?.acknowledgedNoReminders === true,
-        inactivityMeasurable: p.facts.inactivityMeasurable
-      });
-    await p.save(evaluation.bookkeeping);
-    p.ctx.result.transfersCancelled++;
-    logger.info(`auto-deletion sweep: transfer of account "${p.account.username}" (${p.account.id}) cancelled: the account was used (${reason})`);
-    return true;
-  }
-
-  /** The claim window is over (or the beneficiary declined): the owner's fallback. */
-  async function endWindow (p: AccountPass, record: TransferRecord): Promise<void> {
-    const { account, ctx, facts, setting } = p;
-    const flow = flowDeps(ctx);
-    // The fallback (`keep` rewrites the setting) follows this pass's view of it.
-    await checkUnchanged(p, 'the end of its claim window');
-    if (record.status === 'claimed' && record.claimedBy != null) {
-      try {
-        await deps.withdrawInvite(account, record.claimedBy);
-      } catch (err) {
-        logger.warn(`auto-deletion sweep: the pending invite of account "${account.username}" (${account.id}) to "${record.claimedBy.username}" was not withdrawn: ${errorText(err)}`);
-      }
-    }
-    if (setting?.transfer?.fallback !== 'delete') {
-      await lapseTransfer(flow, account, facts, record, record.closedReason);
-      ctx.result.transfersLapsed++;
-      logger.warn(`auto-deletion: transfer of account "${account.username}" (${account.id}) lapsed without a claim: the account is kept`);
-      return;
-    }
-    // Fallback `delete`: as a direct deletion (cap, self-deletion, guards).
-    if (ctx.config.maxDeletionsPerPass > 0 && ctx.erasuresStarted >= ctx.config.maxDeletionsPerPass) {
-      ctx.result.deferred++;
-      return;
-    }
-    const b = p.evaluation.bookkeeping ?? p.prev;
-    if (b == null) throw new Error('a transfer window without a schedule');
-    // Right before erasing: a use since the pass began wins, and so does an
-    // accept already completed. The invite was withdrawn above; if that
-    // failed, an accept landing between the read below and the
-    // `fallback-delete` mark still passes (milliseconds, the erasure wins),
-    // and once the record reads `fallback-delete` a late accept is refused.
-    if (await cancelledByUse(p, record, await deps.readActivity(account))) return;
-    if (record.claimedBy != null && await deps.delegationOf(account, record.claimedBy) === 'active') {
-      await complete(p, record);
-      return;
-    }
-    const objection = await erasureObjection(p);
-    if (objection != null) {
-      await hold(p, b, objection);
-      return;
-    }
-    await checkUnchanged(p, 'its erasure');
-    const cleared = withoutBlocked(b);
-    await p.save(cleared);
-    await erase(p, cleared, 'transfer-fallback', async () => {
-      await state.saveTransfer(account.id, { ...record, status: 'fallback-delete', closedAt: deps.now() });
-    });
-  }
-
   /**
    * Erases the account. Once its erasure is recorded as in progress (from
    * then on an administrator's reset sees it and answers so), the setting and
-   * the schedule are read a last time before the first step: a change made
-   * before that point wins, the record is withdrawn and nothing is erased.
-   * `beforeStart` runs after that check (what records the start).
+   * the schedule are read a last time before the first step (`isUnchanged`):
+   * a change made before that point wins, the record is withdrawn and nothing
+   * is erased.
    */
-  async function erase (p: AccountPass, b: Bookkeeping, triggerOverride?: Trigger, beforeStart?: () => Promise<void>): Promise<void> {
+  async function erase (p: AccountPass, b: Bookkeeping): Promise<void> {
     const { account, ctx } = p;
-    const trigger: Trigger = triggerOverride ?? (b.appliedPolicy.mode === 'date' ? 'date' : 'inactivity');
+    const trigger: Trigger = b.appliedPolicy.mode === 'date' ? 'date' : 'inactivity';
     const sent = b.reminders.sent.filter((s) => s.skipped !== true).map((s) => s.at);
     const reminders = b.firstNoticeAt != null && !sent.includes(b.firstNoticeAt) ? [b.firstNoticeAt, ...sent] : sent;
     const suspensionMails = [b.suspended?.notifiedAt, b.suspended?.finalNoticeAt].filter((t): t is number => t != null);
@@ -1401,8 +865,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     // What records the start: once the last look said go, or after the
     // erasure when `deps.erase` did not ask (an unfinished erasure of the
     // account taken over instead, which completes whatever happened since).
-    // `beforeStart` runs only before an erasure: after one, the account and
-    // what it would mark are gone, and nothing is written for it.
     let started = false;
     const announce = async (): Promise<void> => {
       started = true;
@@ -1420,7 +882,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const confirm = async (): Promise<boolean> => {
       try {
         if (!(await isUnchanged(p))) return false;
-        await beforeStart?.();
       } catch (err) {
         // The erasure is withdrawn (not started, no slot taken): judged again next pass.
         lookFailed = err;

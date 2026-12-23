@@ -24,9 +24,6 @@ const { getConfigSync } = require('@pryv/boiler');
 const { childTestEnv } = require('test-helpers');
 const { resolveTokenProtection } = require('business/src/accesses/tokenProtection.ts');
 const { ledgerKey, writeErasureRecord, readErasureRecord, usernameHash, LEDGER_PREFIX, userIdHash } = require('business/src/erasureLedger/index.ts');
-const { transferIdentityKey, transferLinkKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
-const { deriveLinkToken, linkTokenMatches, newSalt } = require('business/src/autoDeletion/transfer.ts');
-const { encryptJson, decryptJson } = require('business/src/acme/AtRestEncryption.ts');
 const { KEY_ROOT_CHECK_ROW, parseCheckRow } = require('business/src/keys/keyRootGuard.ts');
 const { keyRootCheck } = require('business/src/keys/keyRoot.ts');
 const { tokensAtRestAtBoot } = require('storages/interfaces/_shared/tokenProtection.ts');
@@ -61,22 +58,18 @@ describe('[KRAC] the key root on a running core', function () {
     assert.fail('the start should have been refused');
   }
 
-  it('[KRAC1] admin key rotated with auth.keyRoot = its former value: tokens, sessions, ledger rows, transfer identity and links, all as before; only the new key opens /system', async () => {
+  it('[KRAC1] admin key rotated with auth.keyRoot = its former value: tokens, sessions, ledger rows, all as before; only the new key opens /system', async () => {
     const username = cuid();
     const user = await fixtures.user(username);
     const personalToken = cuid();
     await user.access({ type: 'personal', token: personalToken });
     await user.session(personalToken);
-    const userId = user.attrs.id;
     const kidBefore = resolveTokenProtection(getConfigSync()).kid;
-    // A ledger row, a transfer identity envelope and a claim link, under the admin key alone.
+    // A ledger row, under the admin key alone.
     const erasedId = 'krac1-' + cuid();
     await writeErasureRecord(platformDB, ledgerKey(getConfigSync()), {
       userId: erasedId, username: 'Krac1-' + erasedId, startedAt: 1, deletedAt: 2, trigger: 'holder', coreId: null, stepsCompleted: [], auditMode: 'erase', attempts: 1, serverVersion: null
     });
-    const identity = encryptJson({ name: 'Bea' }, transferIdentityKey(getConfigSync()), 'krac1');
-    const salt = newSalt();
-    const claimLink = deriveLinkToken(transferLinkKey(getConfigSync()), 'claim', userId, salt);
 
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: formerAdminKey, adminAccessKey: NEW_ADMIN } });
     try {
@@ -89,8 +82,6 @@ describe('[KRAC] the key root on a running core', function () {
       const row = await readErasureRecord(platformDB, ledgerKey(config), erasedId);
       assert.ok(row != null, 'the ledger row is found by user id');
       assert.equal(row.usernameHash, usernameHash(ledgerKey(config), 'krac1-' + erasedId), 'and by username');
-      assert.deepEqual(decryptJson(identity, transferIdentityKey(config), 'krac1'), { name: 'Bea' });
-      assert.ok(linkTokenMatches(transferLinkKey(config), 'claim', userId, salt, claimLink));
       // The new admin key is the bearer now; the former value, still the root, is not.
       const app = globalThis.app;
       if (!app.systemAPI.has('system.getUserInfo')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
@@ -231,15 +222,11 @@ describe('[KRAC] the key root on a running core', function () {
   it('[KRAC3] rollback: what is written under (root A, admin B) reads under (admin A, no root), as an earlier release sees it', async () => {
     const erasedId = 'krac3-' + cuid();
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: formerAdminKey, adminAccessKey: NEW_ADMIN } });
-    let identity, claimLink;
-    const salt = newSalt();
     try {
       const config = getConfigSync();
       await writeErasureRecord(platformDB, ledgerKey(config), {
         userId: erasedId, username: erasedId, startedAt: 1, deletedAt: 2, trigger: 'holder', coreId: null, stepsCompleted: [], auditMode: 'erase', attempts: 1, serverVersion: null
       });
-      identity = encryptJson({ dateOfBirth: '1970-01-01' }, transferIdentityKey(config), 'krac3');
-      claimLink = deriveLinkToken(transferLinkKey(config), 'claim', erasedId, salt);
     } finally { restore(); }
     // The admin key, no root: as an earlier release reads it.
     const config = getConfigSync();
@@ -248,30 +235,20 @@ describe('[KRAC] the key root on a running core', function () {
       assert.equal(config.get('auth:adminAccessKey'), formerAdminKey);
       assert.equal(config.get('auth:keyRoot'), '');
       assert.ok(await readErasureRecord(platformDB, ledgerKey(config), erasedId) != null);
-      assert.deepEqual(decryptJson(identity, transferIdentityKey(config), 'krac3'), { dateOfBirth: '1970-01-01' });
-      assert.ok(linkTokenMatches(transferLinkKey(config), 'claim', erasedId, salt, claimLink));
     } finally {
       asEarlier();
       await platformDB.deletePlatformKv(LEDGER_PREFIX + userIdHash(ledgerKey(config), erasedId));
     }
   });
 
-  it('[KRAC4] backup and restore: the restore resolves the same identity and ledger keys before and after the rotation', async () => {
+  it('[KRAC4] backup and restore: the restore resolves the same ledger key before and after the rotation', async () => {
     const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
-    const { rebindIdentityEnvelope } = require('business/src/autoDeletion/state.ts');
-    const before = await new RestoreOrchestrator()._transferIdentityKey();
     const ledgerBefore = ledgerKey(getConfigSync()).keyId;
-    const envelope = encryptJson({ name: 'Bea' }, before, 'transfer-identity:source-id');
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: formerAdminKey, adminAccessKey: NEW_ADMIN } });
     try {
       const orchestrator = new RestoreOrchestrator();
       orchestrator.ledgerConfig = getConfigSync();
       orchestrator.platformDB = platformDB;
-      const after = await orchestrator._transferIdentityKey();
-      assert.deepEqual(after, before);
-      // re-bound to another user id, as a restore under another id does
-      const rebound = rebindIdentityEnvelope(envelope, after, 'source-id', 'target-id');
-      assert.deepEqual(decryptJson(rebound, before, 'transfer-identity:target-id'), { name: 'Bea' });
       const ledger = orchestrator._erasureLedger();
       assert.ok(ledger != null && 'key' in ledger, 'the restore consults the ledger: ' + JSON.stringify(ledger));
       assert.equal(ledger.key.keyId, ledgerBefore, 'an account erased after the backup is still refused');

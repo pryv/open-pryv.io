@@ -196,8 +196,7 @@ export const KEY_ROOT_CHANGED_FROM_THIS_ROOT = 'This platform changed its key ro
 /** The warning of an `auth.keyRootPrevious` that the platform row does not record. */
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records (the change of ' +
   'root is finished, or the value is wrong): no platform secret row, telemetry header nor boot cache is read under it ' +
-  'any more (a boot cache signed under it, read before the store at the start, is dropped at the key-root check); remove it once `node bin/keys.js change-root status` shows no account transfer waiting for its links ' +
-  'mailed again (while it is set, the links made under it are still accepted).';
+  'any more (a boot cache signed under it, read before the store at the start, is dropped at the key-root check); remove it.';
 
 /** The log line of a core still under the former root while a change is declared. */
 export const KEY_ROOT_CHANGE_FROM_INFO = 'a change of the key root is declared; this core still runs under the previous root.';
