@@ -558,7 +558,7 @@ const COMMIT_FAILED_MARKER = 'COMMIT-FAILED';
 function markCommitFailed (stagingDir: string, detail: string): boolean {
   try {
     fs.writeFileSync(path.join(stagingDir, COMMIT_FAILED_MARKER),
-      `The ack was accepted on ${new Date().toISOString()} and moving these files into place failed: ${detail}\n` +
+      `The join (or, for a bundle of the earlier form, its ack) was accepted on ${new Date().toISOString()} and moving these files into place failed: ${detail}\n` +
       'Move them into place by hand, then delete this directory.\n', { mode: 0o600 });
     return true;
   } catch {

@@ -288,6 +288,33 @@ describe('[BOOTSTRAPE2E] join by certificate request (version 8 bundle), full fl
     assertNothingWritten(dirs);
   });
 
+  it('[BE8J13] a gateway answer (502, 504) is a lost answer: the same request is sent again; a 500 says the token was given back and the same bundle joins after', async () => {
+    const issued = await issue();
+    let calls = 0;
+    const httpClient = async (url, body, caPem) => {
+      calls++;
+      const answer = await consumer.defaultHttpClient(url, body, caPem);
+      // The CA holder served the first two; a proxy in front lost both answers.
+      if (calls === 1) return { statusCode: 502, body: { raw: 'Bad Gateway' } };
+      if (calls === 2) return { statusCode: 504, body: null };
+      return answer;
+    };
+    const result = await consume({ bundlePath: issued.outPath, passphrase: issued.passphrase, ...joinerDirs(), httpClient });
+    assert.equal(result.coreId, 'core-b');
+    assert.equal(calls, 3);
+    assert.equal(tokenStore.getJoin(holder.state.requests[0].tokenId).answers, 3);
+
+    // A signing failure on the CA holder: 500, the use given back.
+    const second = await issue({ file: 'second.age', opts: { replace: true } });
+    holder.state.signer = { signCsr: () => { throw new Error('openssl x509 failed'); } };
+    const dirs = joinerDirs('c');
+    await assert.rejects(consume({ bundlePath: second.outPath, passphrase: second.passphrase, ...dirs }),
+      /join refused: HTTP 500[\s\S]*failed while serving the join[\s\S]*gives the join token back, so run this command again/);
+    assertNothingWritten(dirs);
+    holder.state.signer = null;
+    assert.equal((await consume({ bundlePath: second.outPath, passphrase: second.passphrase, ...dirs })).coreId, 'core-b');
+  });
+
   it('[BE8J5] an answer that fails this core\'s checks (a certificate for another key, or from another CA) is refused: nothing written, the advice says the token is used', async () => {
     const issued = await issue();
     const dirs = joinerDirs();

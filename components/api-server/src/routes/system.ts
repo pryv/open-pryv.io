@@ -9,6 +9,8 @@ import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { withInProcessMail } from '../methods/helpers/mailing.ts';
+import { clientIp } from 'middleware/src/clientIp.ts';
+import * as coreJoinBudget from './coreJoinBudget.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -47,8 +49,9 @@ function isFieldMap (v: unknown): boolean {
  * methods/helpers/adminAudit.ts `adminRoute`): set by the handler, read once
  * the answer is sent. Never a secret, a body or a value of a unique field.
  */
-function setAdminAct (res: Response, act: { target?: Record<string, string | undefined>; diff?: Record<string, unknown>; targetUserId?: string; targetAction?: string }): void {
+function setAdminAct (res: Response, act: { target?: Record<string, string | undefined>; diff?: Record<string, unknown>; result?: Record<string, unknown>; targetUserId?: string; targetAction?: string }): void {
   const next: Record<string, unknown> = Object.assign({}, res.locals.adminAct);
+  if (act.result != null) next.result = Object.assign({}, next.result, act.result);
   if (act.target != null) {
     const target: Record<string, string> = {};
     for (const [k, v] of Object.entries(act.target)) if (v != null) target[k] = v;
@@ -519,11 +522,20 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // see system-permissions.ts); it gets its node certificate and the platform
   // secrets back, sealed to its ephemeral key and the token
   // (business/src/bootstrap/joinHandler.ts). Refusals share one 401 body and
-  // are logged, not stored; an accepted join is recorded with its core id.
+  // are logged, not stored; an accepted join is recorded with its core id and
+  // the certificate's fingerprint and serial (`replay: true` for the same
+  // request answered again). An address past its budget of refusals
+  // (coreJoinBudget.ts) is answered 429 unread.
   expressApp.post(Paths.System + '/admin/cores/join', contentType.json, setMethodId('system.cores.join'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
-      // Recorded without a subject (the token is the credential, never recorded).
-      setAdminAct(res, { target: { coreId: shortText(req.body?.coreId) } });
+      const ip = clientIp(req);
+      const retryAfter = await coreJoinBudget.joinRefusalsSpent(ip);
+      if (retryAfter != null) {
+        // Answered here, not through the error middleware: neither stored nor logged per request.
+        res.set('Retry-After', String(retryAfter));
+        res.status(429).json({ error: { id: 'too-many-attempts', message: `Too many refused join requests from this address; retry in ${retryAfter} s.`, data: { retryAfterSeconds: retryAfter } } });
+        return;
+      }
       const { TokenStore, NodeCertLedger, ClusterCA, joinHandler, resolveContext, cliOps } = require('business/src/bootstrap/index.ts');
       const tokensPath = config.get('cluster:tokens:path');
       if (!tokensPath) {
@@ -552,9 +564,20 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
           };
         },
         log: (msg: string) => logger.warn(msg),
+        logDebug: (msg: string) => logger.debug(msg),
         logIssued: (msg: string) => logger.info(msg)
       });
       const result = await handle({ body: req.body, ip: req.ip });
+      if (result.statusCode === 400 || result.statusCode === 401) await coreJoinBudget.countJoinRefusal(ip);
+      if (result.issued != null) {
+        // Recorded without a subject (the token is the credential, never recorded). The core id is
+        // set only once the join is accepted: an internal error (recorded by the error middleware)
+        // never stores a value an unauthenticated caller chose.
+        setAdminAct(res, {
+          target: { coreId: shortText(req.body?.coreId) },
+          result: { certFingerprint: result.issued.fingerprint, certSerial: result.issued.serial, ...(result.issued.replay ? { replay: true } : {}) }
+        });
+      }
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       logger.error('cores/join handler failed: ' + errMessage(err));

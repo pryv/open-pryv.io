@@ -507,6 +507,10 @@ function validatePlatformSecrets (platformSecrets: unknown, { version = SECRETS_
   need(platformSecrets, REQUIRED_PLATFORM_SECRETS, where);
   const secrets = platformSecrets as PlatformSecretsAssembled;
   need(secrets.auth, REQUIRED_AUTH_SECRETS, where + '.auth');
+  for (const k of REQUIRED_AUTH_SECRETS) {
+    const v = (secrets.auth as Record<string, unknown>)[k];
+    if (typeof v !== 'string' || v.length === 0) throw new Error(`${context}: ${where}.auth.${k} must be a non-empty string`);
+  }
   const keyRoot = (secrets.auth as Record<string, unknown>).keyRoot;
   if (keyRoot !== undefined && (typeof keyRoot !== 'string' || keyRoot.length === 0)) {
     throw new Error(`${context}: ${where}.auth.keyRoot must be a non-empty string`);

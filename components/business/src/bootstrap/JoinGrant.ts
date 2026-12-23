@@ -6,7 +6,7 @@
  */
 import crypto from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
-import { HOST_LABELS } from './NodeKey.ts';
+import { HOST_LABELS, requestPemDer } from './NodeKey.ts';
 /**
  * The cryptography of a join by certificate request. Pure: no file, no
  * network, no clock unless given.
@@ -21,7 +21,7 @@ import { HOST_LABELS } from './NodeKey.ts';
  *   cannot swap any of these fields.
  * - the seal key enters the key of the answer (`sealGrant`): AES-256-GCM
  *   under HKDF(ECDH(issuer ephemeral, joiner ephemeral) || seal key), salt and
- *   additional data the request hash. Only the core that generated the
+ *   additional data the request hash, info both ephemeral public keys. Only the core that generated the
  *   ephemeral key AND holds the token opens it (`openGrant`); an answer is
  *   bound to the one request it answers.
  *
@@ -41,9 +41,6 @@ const MAC_INFO = 'pryv-join-mac-v1';
 const SEAL_INFO = 'pryv-join-seal-v1';
 const GRANT_INFO = 'pryv-join-grant-v1';
 const MAC_LABEL = 'pryv-join-v1';
-/** Largest certificate request accepted (as `NodeKey.checkRequest`). */
-const MAX_REQUEST_PEM_BYTES = 8192;
-const REQUEST_PEM = /^-----BEGIN CERTIFICATE REQUEST-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE REQUEST-----\s*$/;
 const COREID_MAX = 253;
 
 /** base64url of exactly `bytes` bytes (no padding). */
@@ -119,13 +116,13 @@ export function deriveTokenKeys (tokenId: string, secret: string): JoinTokenKeys
   };
 }
 
-/** The DER of a PEM certificate request (one block, of a usable size), or null. */
+/**
+ * The DER of a PEM certificate request (one block, of a usable size, in
+ * canonical base64: `NodeKey.requestPemDer`), or null. The MAC covers the
+ * hash of these bytes, the very bytes `checkRequest` checks and the CA signs.
+ */
 export function requestDer (csrPem: unknown): Buffer | null {
-  if (typeof csrPem !== 'string' || csrPem.length > MAX_REQUEST_PEM_BYTES) return null;
-  const m = REQUEST_PEM.exec(csrPem.trim() + '\n');
-  if (m == null) return null;
-  const der = Buffer.from(m[1].replace(/[\r\n]/g, ''), 'base64');
-  return der.length > 0 ? der : null;
+  return requestPemDer(csrPem);
 }
 
 /** What the request's MAC covers, one field per line after the protocol label. */
@@ -220,20 +217,33 @@ export function createJoinRequest ({ token, coreId, csrPem, now = Date.now() }: 
  * @param opts.sealKey - the token's seal key
  * @param opts.requestHash - hex, of the request answered
  */
-export function sealGrant (grant: Record<string, unknown>, { joinerEphPub, sealKey, requestHash: reqHash }: { joinerEphPub: string; sealKey: Buffer; requestHash: string }): SealedGrant {
+export function sealGrant (grant: Record<string, unknown>, opts: { joinerEphPub: string; sealKey: Buffer; requestHash: string }): SealedGrant {
+  return grantSealer(opts)(grant);
+}
+
+/**
+ * The key agreement of `sealGrant`, done before anything is spent: throws
+ * now on an unusable joiner key (a low-order point), and returns the
+ * function that seals the grant once it is ready.
+ */
+export function grantSealer ({ joinerEphPub, sealKey, requestHash: reqHash }: { joinerEphPub: string; sealKey: Buffer; requestHash: string }): (grant: Record<string, unknown>) => SealedGrant {
   const joiner = publicKeyFromRaw(joinerEphPub);
   const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
-  const key = grantKey(privateKey, joiner, sealKey, reqHash);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(hashBytes(reqHash));
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(grant), 'utf8'), cipher.final()]);
-  return {
-    v: JOIN_PROTOCOL_VERSION,
-    issEphPub: rawPublicKey(publicKey),
-    iv: iv.toString('base64url'),
-    ciphertext: ciphertext.toString('base64url'),
-    tag: cipher.getAuthTag().toString('base64url')
+  const issEphPub = rawPublicKey(publicKey);
+  const key = grantKey(privateKey, joiner, sealKey, reqHash, { issEphPub, joinerEphPub });
+  const aad = hashBytes(reqHash);
+  return (grant) => {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(aad);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(grant), 'utf8'), cipher.final()]);
+    return {
+      v: JOIN_PROTOCOL_VERSION,
+      issEphPub,
+      iv: iv.toString('base64url'),
+      ciphertext: ciphertext.toString('base64url'),
+      tag: cipher.getAuthTag().toString('base64url')
+    };
   };
 }
 
@@ -253,7 +263,8 @@ export function openGrant (answer: unknown, { ephPrivateKey, sealKey, requestHas
   }
   let plain: Buffer;
   try {
-    const key = grantKey(ephPrivateKey, publicKeyFromRaw(a.issEphPub), sealKey, reqHash);
+    const joinerEphPub = rawPublicKey(crypto.createPublicKey(ephPrivateKey));
+    const key = grantKey(ephPrivateKey, publicKeyFromRaw(a.issEphPub), sealKey, reqHash, { issEphPub: a.issEphPub, joinerEphPub });
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(a.iv, 'base64url'));
     decipher.setAAD(hashBytes(reqHash));
     decipher.setAuthTag(Buffer.from(a.tag, 'base64url'));
@@ -261,9 +272,14 @@ export function openGrant (answer: unknown, { ephPrivateKey, sealKey, requestHas
   } catch {
     throw new Error('JoinGrant.openGrant: the grant does not open with this request\'s keys');
   }
-  const grant = JSON.parse(plain.toString('utf8'));
+  let grant: unknown;
+  try {
+    grant = JSON.parse(plain.toString('utf8'));
+  } catch {
+    throw new Error('JoinGrant.openGrant: the grant is not JSON');
+  }
   if (grant == null || typeof grant !== 'object' || Array.isArray(grant)) throw new Error('JoinGrant.openGrant: the grant is not an object');
-  return grant;
+  return grant as Record<string, unknown>;
 }
 
 // --- helpers ---
@@ -284,11 +300,21 @@ function hashBytes (reqHash: string): Buffer {
   return Buffer.from(reqHash, 'hex');
 }
 
-/** HKDF-SHA256(ECDH || seal key, salt the request hash): the AES-256-GCM key of one grant. */
-function grantKey (privateKey: KeyObject, publicKey: KeyObject, sealKey: Buffer, reqHash: string): Buffer {
+/**
+ * HKDF-SHA256(ECDH || seal key, salt the request hash, info the label and
+ * both ephemeral public keys): the AES-256-GCM key of one grant.
+ */
+function grantKey (privateKey: KeyObject, publicKey: KeyObject, sealKey: Buffer, reqHash: string, { issEphPub, joinerEphPub }: { issEphPub: string; joinerEphPub: string }): Buffer {
   if (!Buffer.isBuffer(sealKey) || sealKey.length !== 32) throw new Error('JoinGrant: sealKey must be 32 bytes');
-  const shared = crypto.diffieHellman({ privateKey, publicKey });
+  let shared: Buffer;
+  try {
+    shared = crypto.diffieHellman({ privateKey, publicKey });
+  } catch {
+    // Some openssl builds refuse a low-order point themselves.
+    throw new Error('JoinGrant: unusable ephemeral key');
+  }
   // A low-order public key gives an all-zero secret: refused.
   if (shared.every((b: number) => b === 0)) throw new Error('JoinGrant: unusable ephemeral key');
-  return Buffer.from(crypto.hkdfSync('sha256', Buffer.concat([shared, sealKey]), hashBytes(reqHash), GRANT_INFO, 32));
+  const info = [GRANT_INFO, issEphPub, joinerEphPub].join('\n');
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.concat([shared, sealKey]), hashBytes(reqHash), info, 32));
 }

@@ -71,7 +71,7 @@ describe('[JOINHD] join handler', function () {
   }
 
   function handler (over = {}) {
-    return joinHandler.makeHandler({ tokenStore, platformDB: db, ca, ledger, caProblem, grantContext, log: (m) => logs.push(m), now: () => clock, ...over });
+    return joinHandler.makeHandler({ tokenStore, platformDB: db, ca, ledger, caProblem, grantContext, log: (m) => logs.push(m), logDebug: (m) => logs.push('debug: ' + m), now: () => clock, ...over });
   }
 
   function mint (coreId = 'core-b', opts = {}) {
@@ -157,9 +157,23 @@ describe('[JOINHD] join handler', function () {
       assert.match(logs[logs.length - 1], reason);
     }
 
-    it('[JHRF1] an unknown token id', async () => {
+    it('[JHRF1] an unknown token id (anyone can send one: logged at debug)', async () => {
       const { request } = joinRequest(JoinGrant.newJoinToken().token);
-      await refused(request, /token unknown/);
+      await refused(request, /^debug: .*token unknown/);
+    });
+
+    // Mutation caught: the key agreement left after the token is used.
+    it('[JHRF10] an ephemeral key that is a low-order point (valid MAC): refused before the token is used, nothing signed', async () => {
+      const minted = mint();
+      const { tokenId, secret } = JoinGrant.parseJoinToken(minted.token);
+      const { macKey } = JoinGrant.deriveTokenKeys(tokenId, secret);
+      const ephPub = Buffer.alloc(32).toString('base64url'); // the all-zero X25519 point
+      const nonce = crypto.randomBytes(16).toString('base64url');
+      const input = JoinGrant.macInput({ tokenId, coreId: 'core-b', csrDer: JoinGrant.requestDer(csrPem), ephPub, ts: clock, nonce });
+      const body = { v: 1, tokenId, coreId: 'core-b', csrPem, ephPub, ts: clock, nonce, mac: JoinGrant.computeMac(macKey, input) };
+      await refused(body, /unusable ephemeral key/);
+      assertUnused(minted.tokenId);
+      assert.equal(ledger.get('core-b'), null, 'no orphan certificate');
     });
 
     it('[JHRF2] an expired token', async () => {
@@ -285,5 +299,26 @@ describe('[JOINHD] join handler', function () {
     const lateJoiner = joinRequest(late.token);
     assert.equal((await handler()({ body: lateJoiner.request })).statusCode, 200);
     assert.equal(tokenStore.consumeJoin(late.tokenId, { requestHash: lateJoiner.requestHash, now: clock + 10 * MIN + 1 }).ok, false);
+  });
+
+  // Mutation caught: a replay issued as a first join (it would lift the deny).
+  it('[JHRP2] the same request again after the core was denied: refused, the deny kept, the answer count given back; the accepted join reports the certificate and whether it was a replay', async () => {
+    const minted = mint();
+    const joiner = joinRequest(minted.token);
+    const first = await handler()({ body: joiner.request });
+    assert.equal(first.statusCode, 200);
+    const cert = new crypto.X509Certificate(JoinGrant.openGrant(first.body, joiner).certPem);
+    assert.deepEqual(first.issued, { fingerprint: cert.fingerprint256, serial: cert.serialNumber, replay: false });
+    const again = await handler()({ body: joiner.request });
+    assert.equal(again.issued.replay, true);
+    // The operator removes the core: the ledger denies it.
+    ledger.deny('core-b', { now: clock });
+    const replay = await handler()({ body: joiner.request });
+    assert.equal(replay.statusCode, 401);
+    assert.deepEqual(replay.body, REFUSED);
+    assert.match(logs.pop(), /node certificate ledger: denied/);
+    assert.deepEqual(ledger.get('core-b').denied, { at: clock }, 'still denied');
+    assert.equal(ledger.get('core-b').certs.length, 2, 'nothing more signed');
+    assert.equal(tokenStore.getJoin(minted.tokenId).answers, 2, 'the refused replay is not counted');
   });
 });

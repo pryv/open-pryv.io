@@ -291,7 +291,10 @@ class TokenStore {
   /**
    * Give back a use of `consumeJoin` whose answer was never given (signing
    * failed): the token is unused again, or its retry count back where it
-   * was. Only for the same request. Returns whether anything changed.
+   * was. Only for the same request. A first use is given back in full only
+   * while it is the only answer counted: when a replay of the same request
+   * was counted meanwhile (another worker, maybe answered already), only the
+   * count goes down and the token stays used. Returns whether anything changed.
    */
   releaseJoin (tokenId: string, { requestHash, replay }: { requestHash: string; replay: boolean }): boolean {
     if (!isTokenId(tokenId)) return false;
@@ -299,7 +302,7 @@ class TokenStore {
       const store = this._load();
       const entry = store.tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
       if (entry == null || entry.kind !== 'join' || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
-      if (replay) {
+      if (replay || entry.answers > 1) {
         if (entry.answers <= 1) return false;
         entry.answers -= 1;
       } else {
@@ -358,18 +361,32 @@ class TokenStore {
    */
   usageByCoreId (coreId: string, { now = Date.now() }: { now?: number } = {}) {
     if (!coreId) throw new Error('TokenStore.usageByCoreId: coreId is required');
-    const out = {
-      join: { unused: 0, expired: 0, used: 0 },
-      ack: { unused: 0, expired: 0, used: 0 }
-    };
-    for (const [key, e] of Object.entries(this._load().tokens)) {
-      if (e.coreId !== coreId) continue;
-      const kind = key.startsWith(JOIN_KEY_PREFIX) ? out.join : out.ack;
-      if (e.consumedAt != null) kind.used++;
-      else if (e.expiresAt <= now) kind.expired++;
-      else kind.unused++;
-    }
-    return out;
+    return usageOf(this._load(), coreId, now);
+  }
+
+  /**
+   * `usageByCoreId` then `revokeByCoreId`, under one lock: a join landing
+   * between the two cannot be reported as unused. Returns the usage before
+   * revoking and the number of tokens revoked.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  revokeByCoreIdWithUsage (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.revokeByCoreIdWithUsage: coreId is required');
+    return this._locked(() => {
+      const store = this._load();
+      const usage = usageOf(store, coreId, now);
+      let count = 0;
+      for (const key of Object.keys(store.tokens)) {
+        const e = store.tokens[key];
+        if (e.coreId === coreId && e.consumedAt == null) {
+          delete store.tokens[key];
+          count++;
+        }
+      }
+      if (count > 0) this._save(store);
+      return { usage, count };
+    });
   }
 
   /**
@@ -466,6 +483,22 @@ class TokenStore {
     // owner of its directory, so the server can still consume the token.
     writeFileAtomic(this.path, JSON.stringify(store, null, 2));
   }
+}
+
+/** What `store` holds for `coreId`, by kind and state (see `usageByCoreId`). */
+function usageOf (store: StoreData, coreId: string, now: number) {
+  const out = {
+    join: { unused: 0, expired: 0, used: 0 },
+    ack: { unused: 0, expired: 0, used: 0 }
+  };
+  for (const [key, e] of Object.entries(store.tokens)) {
+    if (e.coreId !== coreId) continue;
+    const kind = key.startsWith(JOIN_KEY_PREFIX) ? out.join : out.ack;
+    if (e.consumedAt != null) kind.used++;
+    else if (e.expiresAt <= now) kind.expired++;
+    else kind.unused++;
+  }
+  return out;
 }
 
 function sha256 (s: string): string {

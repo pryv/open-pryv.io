@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import { HOST_LABELS, checkRequest, createKeyAndRequest, openssl } from './NodeKey.ts';
+import { HOST_LABELS, checkRequest, createKeyAndRequest, openssl, requestPemOf } from './NodeKey.ts';
 const require = createRequire(import.meta.url);
 /**
  * Cluster CA and node-cert issuance.
@@ -197,7 +197,8 @@ class ClusterCA {
       const csrPath = path.join(tmp, 'node.csr');
       const certPath = path.join(tmp, 'node.crt');
       const extPath = path.join(tmp, 'node.ext');
-      fs.writeFileSync(csrPath, csrPem);
+      // The checked bytes, re-encoded: openssl never reads the text as given.
+      fs.writeFileSync(csrPath, requestPemOf(check.der));
       fs.writeFileSync(extPath, buildSanExtfile({ coreId, ip, hostname }));
       openssl([
         'x509', '-req',

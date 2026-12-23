@@ -153,6 +153,32 @@ describe('[NODEKEY] NodeKey', function () {
       }
       assert.equal(NodeKey.checkRequest(derToPem(der.subarray(0, der.length - 10)), { coreId: 'core-b' }).reason, 'malformed');
     });
+
+    it('[NKCK8] refuses a body that decoders could read differently: padding inside it, or base64 that is not canonical; the join request\'s shape check reads it the same way', () => {
+      const JoinGrant = require('../../src/bootstrap/JoinGrant.ts');
+      const a = opensslRequest();
+      const b = opensslRequest({ subj: '/CN=core-c' });
+      const bodyOf = (pem) => pem.replace(/-----[^-]+-----/g, '').trim();
+      // Node's decoder stops at the first `=` (it would read request A alone), openssl's goes on.
+      const twoInOne = '-----BEGIN CERTIFICATE REQUEST-----\n' + bodyOf(a.csrPem) + '\n====\n' + bodyOf(b.csrPem) + '\n-----END CERTIFICATE REQUEST-----\n';
+      const b64 = pemToDer(a.csrPem).toString('base64');
+      const notCanonical = b64.endsWith('=') ? b64.replace(/=+$/, '') : b64 + 'A';
+      const notCanonicalPem = '-----BEGIN CERTIFICATE REQUEST-----\n' + notCanonical + '\n-----END CERTIFICATE REQUEST-----\n';
+      for (const pem of [twoInOne, notCanonicalPem]) {
+        const check = NodeKey.checkRequest(pem, { coreId: 'core-b' });
+        assert.deepEqual([check.ok, check.reason], [false, 'malformed']);
+        assert.equal(NodeKey.requestPemDer(pem), null);
+        assert.equal(JoinGrant.requestDer(pem), null);
+        const body = { v: 1, tokenId: JoinGrant.newJoinToken().tokenId, coreId: 'core-b', csrPem: pem, ephPub: 'A'.repeat(43), ts: Date.now(), nonce: 'A'.repeat(22), mac: 'A'.repeat(43) };
+        assert.match(JoinGrant.requestShapeProblem(body), /csrPem is not one PEM certificate request/);
+      }
+      // Line breaks of any width and CRLF are the same bytes: accepted, and re-encoded canonically for the signer.
+      const crlf = a.csrPem.replace(/\n/g, '\r\n');
+      const check = NodeKey.checkRequest(crlf, { coreId: 'core-b' });
+      assert.equal(check.ok, true, JSON.stringify(check));
+      assert.deepEqual(check.der, pemToDer(a.csrPem));
+      assert.equal(NodeKey.requestPemOf(check.der), derToPem(check.der));
+    });
   });
 
   describe('[NKMK] certMatchesKey()', () => {

@@ -287,7 +287,7 @@ async function newCore (opts: NewCoreOpts) {
   }
 }
 
-type OwnerStat = { uid: number; gid: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
+type OwnerStat = { uid: number; gid: number; nlink?: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
 
 /**
  * On the CA holder, the API process reads the cluster CA at each join (its
@@ -298,14 +298,31 @@ type OwnerStat = { uid: number; gid: number; isFile: () => boolean; isDirectory:
  * (the server's user; the token store hands its own file to that owner the
  * same way). Nothing is done when not run as root, when that directory is
  * root's or does not exist, or when everything already belongs to its owner.
- * Symbolic links are left as they are, never followed.
+ *
+ * Once handed over, the server's user can write in the CA directory, and
+ * this runs as root at every `new-core`: each file is opened without
+ * following a link (and without blocking on a FIFO), checked on the open
+ * descriptor (a regular file with one name only: a hard link to a file
+ * elsewhere is left as it is) and handed over by that descriptor, never by
+ * its path. Symbolic links are left as they are, never followed.
  * Returns the uid handed to, or null when nothing changed.
  *
- * @param deps - injectable for tests: `uid` (this process's), `lstat`, `chown`
+ * @param deps - injectable for tests: `uid` (this process's), `lstat`, `chown` (the directory), `fstat`, `fchown` (its files)
  */
 function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath: string | null | undefined },
-  { uid = typeof process.getuid === 'function' ? process.getuid() : null, lstat = fs.lstatSync as (p: string) => OwnerStat, chown = fs.chownSync as (p: string, uid: number, gid: number) => void }:
-  { uid?: number | null; lstat?: (p: string) => OwnerStat; chown?: (p: string, uid: number, gid: number) => void } = {}): number | null {
+  {
+    uid = typeof process.getuid === 'function' ? process.getuid() : null,
+    lstat = fs.lstatSync as (p: string) => OwnerStat,
+    chown = fs.chownSync as (p: string, uid: number, gid: number) => void,
+    fstat = fs.fstatSync as (fd: number) => OwnerStat,
+    fchown = fs.fchownSync as (fd: number, uid: number, gid: number) => void
+  }: {
+    uid?: number | null;
+    lstat?: (p: string) => OwnerStat;
+    chown?: (p: string, uid: number, gid: number) => void;
+    fstat?: (fd: number) => OwnerStat;
+    fchown?: (fd: number, uid: number, gid: number) => void;
+  } = {}): number | null {
   if (uid !== 0 || !tokensPath) return null;
   let owner: OwnerStat;
   let caStat: OwnerStat;
@@ -317,16 +334,31 @@ function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath:
   }
   if (owner.uid === 0 || !owner.isDirectory() || !caStat.isDirectory()) return null;
   let changed = false;
-  const handOver = (p: string, st: OwnerStat) => {
-    if (st.uid === owner.uid && st.gid === owner.gid) return;
-    chown(p, owner.uid, owner.gid);
+  // The directory by path: its parent is root's (e.g. /etc/pryv).
+  if (caStat.uid !== owner.uid || caStat.gid !== owner.gid) {
+    chown(caDir, owner.uid, owner.gid);
     changed = true;
-  };
-  handOver(caDir, caStat);
+  }
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   for (const name of fs.readdirSync(caDir) as string[]) {
     const file = path.join(caDir, name);
-    const st = lstat(file);
-    if (st.isFile() && !st.isSymbolicLink()) handOver(file, st);
+    // A first look by path (nothing else is opened), then the decision on the open descriptor.
+    if (!lstat(file).isFile()) continue;
+    let fd: number;
+    try {
+      fd = fs.openSync(file, openFlags);
+    } catch {
+      continue; // swapped for a link meanwhile (ELOOP), or gone
+    }
+    try {
+      const st = fstat(fd);
+      if (!st.isFile() || st.nlink !== 1) continue;
+      if (st.uid === owner.uid && st.gid === owner.gid) continue;
+      fchown(fd, owner.uid, owner.gid);
+      changed = true;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
   return changed ? owner.uid : null;
 }
@@ -428,8 +460,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
   if (!coreId) throw new Error('revokeToken: coreId is required');
 
   const tokenStore = new TokenStore({ path: tokensPath });
-  const usage = tokenStore.usageByCoreId(coreId);
-  const tokensRevoked = tokenStore.revokeByCoreId(coreId);
+  const { usage, count: tokensRevoked } = tokenStore.revokeByCoreIdWithUsage(coreId);
 
   let unregister = null;
   if (platformDB != null && ip != null) {

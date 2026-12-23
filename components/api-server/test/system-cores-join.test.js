@@ -26,6 +26,7 @@ const timestamp = require('unix-timestamp');
 const { injectTestConfigSnapshot } = require('test-helpers');
 const { ClusterCA, TokenStore, NodeKey, JoinGrant } = require('business/src/bootstrap/index.ts');
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+const coreJoinBudget = require('../src/routes/coreJoinBudget.ts');
 
 /* global initTests, initCore, coreRequest, assert, cuid */
 
@@ -110,6 +111,10 @@ describe('[SCJN] join by certificate request: POST /system/admin/cores/join', fu
     const record = rows[0].content.record;
     assert.deepEqual(record.target, { coreId });
     assert.deepEqual(record.subject, {}, 'no credential recorded');
+    // The issued certificate's public values, for the trail to stand on its own.
+    assert.equal(record.result.certFingerprint, cert.fingerprint256);
+    assert.equal(record.result.certSerial, cert.serialNumber);
+    assert.equal(record.result.replay, undefined);
     const all = JSON.stringify(rows[0]);
     for (const s of [minted.token, minted.tokenId, joiner.request.mac, adminKey]) assert.ok(!all.includes(s), 'the record holds no credential');
   });
@@ -146,6 +151,57 @@ describe('[SCJN] join by certificate request: POST /system/admin/cores/join', fu
     const retry = await post(first.request);
     assert.equal(retry.status, 200);
     assert.equal(NodeKey.certMatchesKey(JoinGrant.openGrant(retry.body, first).certPem, keyPem), true);
+  });
+
+  it('[SCJN6] an address past its budget of refused requests is answered 429, unread and not stored, until the window ends; an accepted join and a 503 do not count', async () => {
+    await coreJoinBudget.clear();
+    try {
+      const minted = mint();
+      const joiner = JoinGrant.createJoinRequest({ token: minted.token, coreId, csrPem });
+      const since = nowSeconds();
+      for (let i = 0; i < coreJoinBudget.REFUSALS_PER_WINDOW; i++) {
+        const res = await post(JoinGrant.createJoinRequest({ token: JoinGrant.newJoinToken().token, coreId, csrPem }).request);
+        assert.equal(res.status, 401, 'refusal ' + (i + 1));
+      }
+      const held = await post(joiner.request);
+      assert.equal(held.status, 429);
+      assert.equal(held.body.error.id, 'too-many-attempts');
+      assert.ok(Number(held.headers['retry-after']) > 0);
+      assert.equal(tokenStore.getJoin(minted.tokenId).consumedAt, null, 'not read: the token unused');
+      if (auditActive) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal((await trail('system.cores.join', since, 0)).length, 0, 'nothing stored');
+      }
+      await coreJoinBudget.clear();
+      assert.equal((await post(joiner.request)).status, 200, 'served once the window is over');
+      assert.equal((await post(joiner.request)).status, 200, 'its retry too');
+    } finally {
+      await coreJoinBudget.clear();
+    }
+  });
+
+  it('[SCJN7] a token file that cannot be read: 500; its error record holds no value the caller chose', async () => {
+    const minted = mint();
+    const { request } = JoinGrant.createJoinRequest({ token: minted.token, coreId, csrPem });
+    const saved = fs.readFileSync(tokenStore.path, 'utf8');
+    const since = nowSeconds();
+    fs.writeFileSync(tokenStore.path, 'not json');
+    try {
+      const res = await post(request);
+      assert.equal(res.status, 500);
+      assert.ok(!JSON.stringify(res.body).includes(tokenStore.path), 'no server path in the answer');
+    } finally {
+      fs.writeFileSync(tokenStore.path, saved);
+    }
+    if (!auditActive) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // An internal error is recorded by the error middleware (unlike a refusal), without the caller's core id.
+    const rows = await trail('system.cores.join', since, 0);
+    assert.ok(rows.length <= 1, JSON.stringify(rows.map((r) => r.content)));
+    for (const row of rows) {
+      assert.equal(row.content.record?.target, undefined, 'no target: ' + JSON.stringify(row.content));
+      assert.ok(!JSON.stringify(row).includes(coreId), 'the caller\'s core id is not stored');
+    }
   });
 
   it('[SCJN4] 503 when this core holds no cluster CA; the token unused', async () => {

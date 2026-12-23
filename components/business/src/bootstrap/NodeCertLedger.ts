@@ -23,9 +23,12 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  *   key, one of which is not the core (`node-cert-fork`). The same key asking
  *   again is signed again. A parent unknown to the ledger (issued before it
  *   existed) has no children yet: its first child is accepted and recorded.
- * - **Denied cores** get no certificate by `renewal` or `reissue`. A `join`
- *   (a certificate for a token the operator issued) is never refused here and
- *   lifts an earlier deny: the operator chose to add that core again.
+ * - **Denied cores** get no certificate by `renewal`, `reissue` or
+ *   `join-replay`. A `join` (the first use of a token the operator issued)
+ *   is never refused here and lifts an earlier deny: the operator chose to
+ *   add that core again. A `join-replay` (the same join request answered
+ *   again, a lost answer) never lifts one: a core removed after its join
+ *   cannot get a certificate back by sending its old request again.
  *
  * File format:
  *   {
@@ -67,7 +70,7 @@ interface LedgerData {
   cores: Record<string, LedgerCore>;
 }
 
-export type IssueKind = 'join' | 'renewal' | 'reissue';
+export type IssueKind = 'join' | 'join-replay' | 'renewal' | 'reissue';
 
 export type IssueResult =
   | { ok: true; cert: IssuedNodeCert }
@@ -102,7 +105,7 @@ class NodeCertLedger {
    * A `sign` that throws records nothing.
    *
    * @param opts.coreId
-   * @param opts.kind - `join` (parent null), `renewal` or `reissue`
+   * @param opts.kind - `join` or `join-replay` (parent null), `renewal` or `reissue`
    * @param opts.parent - fingerprint of the certificate presented (renewal), else null
    * @param [opts.parentNotAfter=null] - end of that certificate's validity (epoch ms), required with `parent`
    * @param opts.keyHash - SHA-256 (hex) of the requested public key (`checkRequest`)
@@ -140,7 +143,7 @@ class NodeCertLedger {
     });
   }
 
-  /** Stop signing for `coreId` (renewals and reissues refused until a join). */
+  /** Stop signing for `coreId` (renewals, reissues and join replays refused until a join). */
   deny (coreId: string, { now = Date.now() }: { now?: number } = {}): void {
     if (!coreId) throw new Error('NodeCertLedger.deny: coreId is required');
     this._locked(() => {

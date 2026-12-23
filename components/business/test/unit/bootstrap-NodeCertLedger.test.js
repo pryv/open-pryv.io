@@ -86,14 +86,22 @@ describe('[NCLG] NodeCertLedger', () => {
   });
 
   // Mutation caught: no deny check.
-  it('[NCLG5] a denied core gets no renewal nor reissue; a join lifts the deny', () => {
+  it('[NCLG5] a denied core gets no renewal, reissue nor join replay (which never lifts the deny); a first join lifts the deny', () => {
     ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, signer('k1'));
     ledger.deny('core-b', { now: NOW });
     assert.deepEqual(ledger.get('core-b').denied, { at: NOW });
     const s = signer('k2');
     assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: 'FP-k1-1', parentNotAfter: NOW + DAY, keyHash: 'k2', now: NOW }, s), { ok: false, reason: 'denied' });
     assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'reissue', parent: null, keyHash: 'k2', now: NOW }, s), { ok: false, reason: 'denied' });
+    // The join request of before the deny, sent again (same key).
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'join-replay', parent: null, keyHash: 'k1', now: NOW }, s), { ok: false, reason: 'denied' });
     assert.equal(s.calls(), 0);
+    assert.deepEqual(ledger.get('core-b').denied, { at: NOW }, 'still denied');
+    // Not denied: a replay is signed, and recorded like the join.
+    const fresh = signer('k5');
+    ledger.issue({ coreId: 'core-r', kind: 'join', parent: null, keyHash: 'k5', now: NOW }, fresh);
+    assert.equal(ledger.issue({ coreId: 'core-r', kind: 'join-replay', parent: null, keyHash: 'k5', now: NOW }, fresh).ok, true);
+    assert.equal(ledger.get('core-r').certs.length, 2);
     assert.equal(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k4', now: NOW }, signer('k4')).ok, true);
     assert.equal(ledger.get('core-b').denied, null);
     // a deny of a core with no certificate is kept

@@ -45,8 +45,13 @@
   core can retry a lost answer. The request time must be within 5 minutes of the CA holder's clock.
 - Refusals: `400 invalid-body` for a body of another shape; one `401 join-refused` for every other refusal (the
   reason is in the CA holder's log); `503 ca-unavailable` when the core cannot sign (no readable cluster CA, or not
-  the one its rqlited trusts) or holds no usable platform secrets, the token left unused. A refusal is a log line,
-  never a stored record; an accepted join is in the platform trail as `system.cores.join`, with the core id only.
+  the one its rqlited trusts) or holds no usable platform secrets, the token left unused; `429 too-many-attempts`
+  (with `Retry-After`) for an address that had 20 requests refused within 10 minutes, until that window ends. A
+  refusal is a log line (none for a 429), never a stored record; an accepted join is in the platform trail as
+  `system.cores.join`, with the core id and the issued certificate's fingerprint and serial (`replay: true` when the
+  same request was answered again).
+- The joining core sends the same request again after a `502` or `504` from a gateway in front of the CA holder (the
+  answer may have been lost), and says that a `500` gave the token back (run the command again).
 - `POST /system/admin/cores/ack` is unchanged. The tokens of the join route live in the same file
   (`cluster.tokens.path`), under keys a core of an earlier release never matches, so it keeps reading the file.
 - The Docker image keeps the `openssl` command installed (the CA holder signs with it, a joining core creates its key

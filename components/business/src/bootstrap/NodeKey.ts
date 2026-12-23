@@ -31,7 +31,10 @@ export const HOST_LABELS = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za
 
 /** Largest certificate request accepted (a P-256 request is under 600 bytes). */
 const MAX_REQUEST_PEM_BYTES = 8192;
-const REQUEST_PEM = /^-----BEGIN CERTIFICATE REQUEST-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE REQUEST-----\s*$/;
+// Padding only at the end: node's base64 decoder stops at the first `=`,
+// openssl's does not, so a body with padding inside would be read as two
+// different requests.
+const REQUEST_PEM = /^-----BEGIN CERTIFICATE REQUEST-----\r?\n([A-Za-z0-9+/\r\n]+={0,2})\s*-----END CERTIFICATE REQUEST-----\s*$/;
 
 // DER encodings of the object identifiers read in a request.
 const OID_COMMON_NAME = Buffer.from('550403', 'hex'); // 2.5.4.3
@@ -82,9 +85,8 @@ export function createKeyAndRequest ({ coreId }: { coreId: string }): { keyPem: 
 export function checkRequest (csrPem: unknown, { coreId }: { coreId: string }): RequestCheck {
   const refuse = (reason: RequestRefusal, message: string): RequestCheck => ({ ok: false, reason, message });
   if (typeof csrPem !== 'string' || csrPem.length > MAX_REQUEST_PEM_BYTES) return refuse('malformed', 'not a certificate request of a usable size');
-  const m = REQUEST_PEM.exec(csrPem.trim() + '\n');
-  if (m == null) return refuse('malformed', 'not exactly one PEM certificate request');
-  const der = Buffer.from(m[1].replace(/[\r\n]/g, ''), 'base64');
+  const der = requestPemDer(csrPem);
+  if (der == null) return refuse('malformed', 'not exactly one PEM certificate request in canonical base64');
 
   let parsed: ParsedRequest;
   try {
@@ -112,6 +114,29 @@ export function checkRequest (csrPem: unknown, { coreId }: { coreId: string }): 
     return refuse('subject', `the subject is not exactly CN=${coreId}`);
   }
   return { ok: true, der, keyHash: publicKeyHash(publicKey) };
+}
+
+/**
+ * The DER of a PEM certificate request, or null: one block of a usable size,
+ * its body canonical base64 (padding at the end only, the DER encoding back
+ * to exactly the body without its line breaks), so that every decoder reads
+ * the same bytes. `checkRequest` and the join request's MAC both read the
+ * request through this.
+ */
+export function requestPemDer (csrPem: unknown): Buffer | null {
+  if (typeof csrPem !== 'string' || csrPem.length > MAX_REQUEST_PEM_BYTES) return null;
+  const m = REQUEST_PEM.exec(csrPem.trim() + '\n');
+  if (m == null) return null;
+  const body = m[1].replace(/[\r\n]/g, '');
+  const der = Buffer.from(body, 'base64');
+  if (der.length === 0 || der.toString('base64') !== body) return null;
+  return der;
+}
+
+/** The canonical PEM of a certificate request's DER (base64 in lines of 64): what the signer is given. */
+export function requestPemOf (der: Buffer): string {
+  const lines = der.toString('base64').match(/.{1,64}/g) ?? [];
+  return '-----BEGIN CERTIFICATE REQUEST-----\n' + lines.join('\n') + '\n-----END CERTIFICATE REQUEST-----\n';
 }
 
 /** True when `keyPem` is the private key of the certificate `certPem`; false on anything unreadable. */

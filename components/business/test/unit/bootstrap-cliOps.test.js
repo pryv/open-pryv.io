@@ -415,26 +415,63 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const tokensPath = path.join(tmp, 'tokens', 'tokens.json');
       fs.mkdirSync(path.dirname(tokensPath));
       fs.symlinkSync(path.join(caDir, 'ca.crt'), path.join(caDir, 'link.crt'));
+      // A hard link to a file outside the CA directory (the server's user
+      // could plant one to a root-owned file): left as it is.
+      const outside = path.join(tmp, 'outside.txt');
+      fs.writeFileSync(outside, 'not the CA');
+      fs.linkSync(outside, path.join(caDir, 'hard.crt'));
+      // A FIFO would block a plain open: skipped without blocking.
+      const { execFileSync } = require('node:child_process');
+      execFileSync('mkfifo', [path.join(caDir, 'pipe')]);
       const real = fs.lstatSync;
       const SERVER = { uid: 1000, gid: 1000 };
+      // Owners faked by inode: the files are handed over by descriptor.
       const owners = new Map();
+      const ownerOf = (st) => owners.get(st.ino) ?? { uid: 0, gid: 0 };
+      const asOwnerStat = (st, fake) => ({ uid: fake.uid, gid: fake.gid, nlink: st.nlink, isFile: () => st.isFile(), isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink() });
       const lstat = (p) => {
         const st = real(p);
-        const fake = p === path.dirname(tokensPath) ? SERVER : (owners.get(p) ?? { uid: 0, gid: 0 });
-        return { uid: fake.uid, gid: fake.gid, isFile: () => st.isFile(), isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink() };
+        return asOwnerStat(st, p === path.dirname(tokensPath) ? SERVER : ownerOf(st));
       };
+      const fstat = (fd) => { const st = fs.fstatSync(fd); return asOwnerStat(st, ownerOf(st)); };
       const chowned = [];
-      const chown = (p, uid, gid) => { chowned.push(p); owners.set(p, { uid, gid }); };
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 1001, lstat, chown }), null, 'not root: nothing');
+      const chown = (p, uid, gid) => { const st = real(p); chowned.push(st.ino); owners.set(st.ino, { uid, gid }); };
+      const fchown = (fd, uid, gid) => { const st = fs.fstatSync(fd); chowned.push(st.ino); owners.set(st.ino, { uid, gid }); };
+      const deps = { lstat, chown, fstat, fchown };
+      const ino = (p) => real(p).ino;
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 1001, ...deps }), null, 'not root: nothing');
       assert.deepEqual(chowned, []);
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat, chown }), 1000);
-      assert.deepEqual(chowned.sort(), [caDir, path.join(caDir, 'ca.crt'), path.join(caDir, 'ca.key')].sort(), 'the link is left');
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat, chown }), null, 'already handed over');
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), 1000);
+      assert.deepEqual(chowned.sort(), [ino(caDir), ino(path.join(caDir, 'ca.crt')), ino(path.join(caDir, 'ca.key'))].sort(),
+        'the symbolic link, the hard link and the FIFO are left');
+      assert.ok(!chowned.includes(ino(outside)), 'the hard-linked file is not handed over');
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), null, 'already handed over');
+      // The race the descriptor closes: the name swapped for a link to another file between the check and the act.
+      const swapped = path.join(caDir, 'swap.pem');
+      fs.writeFileSync(swapped, 'new CA file');
+      const victim = path.join(tmp, 'victim.txt');
+      fs.writeFileSync(victim, 'a file of root\'s elsewhere');
+      const swapIno = ino(swapped);
+      let swappedOnce = false;
+      const swapping = (fd) => {
+        const st = fs.fstatSync(fd);
+        if (st.ino === swapIno && !swappedOnce) {
+          swappedOnce = true;
+          fs.unlinkSync(swapped);
+          fs.linkSync(victim, swapped);
+        }
+        return asOwnerStat(st, ownerOf(st));
+      };
+      chowned.length = 0;
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps, fstat: swapping }), 1000);
+      assert.ok(swappedOnce);
+      assert.deepEqual(chowned, [swapIno], 'the file that was checked is the one handed over');
+      assert.ok(!chowned.includes(ino(victim)), 'never the file the name points to afterwards');
       // A token directory of root's, or missing: nothing.
-      const rootOwned = (p) => { const st = real(p); return { uid: 0, gid: 0, isFile: () => st.isFile(), isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink() }; };
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, lstat: rootOwned, chown }), null);
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: path.join(tmp, 'missing', 't.json') }, { uid: 0, lstat, chown }), null);
-      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: null }, { uid: 0, lstat, chown }), null);
+      const rootOwned = (p) => asOwnerStat(real(p), { uid: 0, gid: 0 });
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps, lstat: rootOwned }), null);
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: path.join(tmp, 'missing', 't.json') }, { uid: 0, ...deps }), null);
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: null }, { uid: 0, ...deps }), null);
     });
 
     it('rejects ttlMs that is not a positive integer', async () => {

@@ -78,15 +78,33 @@
   instead of the serial file).
 - `business/src/bootstrap/fileLock.ts` (new): the cross-process lock and the atomic write of `TokenStore`,
   extracted unchanged (`withFileLock`, `writeFileAtomic`); `TokenStore` uses them.
-- `business/src/bootstrap/NodeCertLedger.ts` (new, not used yet): `node-certs.json` beside the join-token store,
-  under the same lock. Per core id, the certificates signed (fingerprint, serial, end of validity, parent
+- `business/src/bootstrap/NodeCertLedger.ts` (new, used by the join route): `node-certs.json` beside the join-token
+  store, under the same lock. Per core id, the certificates signed (fingerprint, serial, end of validity, parent
   certificate, key hash) and a deny mark. `issue` applies one child key per parent certificate (a second key on
-  the same parent is refused as `node-cert-fork`, the same key is signed again) and refuses renewals and reissues
-  for a denied core (a join lifts the deny), then signs and records under the lock. An entry is kept until both
-  it and its parent have expired.
+  the same parent is refused as `node-cert-fork`, the same key is signed again) and refuses renewals, reissues and
+  join replays (`join-replay`, the same join request answered again) for a denied core (a first join lifts the
+  deny, a replay never does), then signs and records under the lock. An entry is kept until both it and its parent
+  have expired.
 - Config `cluster.ca.nodeCertDays` (new, default 365, 1 to 3650): lifetime of the node certificates the CA holder
-  signs, read by `bin/bootstrap.js new-core` and `init-ca-holder`; checked at boot (`checkNodeCertDays`) and by
-  `bin/check-config.js`.
+  signs, read by the join route (and by `bin/bootstrap.js init-ca-holder` for the CA holder's own certificate);
+  checked at boot (`checkNodeCertDays`) and by `bin/check-config.js`.
+- Review fixes. `ClusterCA.signCsr` hands openssl the canonical PEM of the request DER it checked, never the text it
+  was given; `NodeKey.requestPemDer` (shared by `checkRequest` and the join request's MAC) accepts base64 padding at
+  the end of the body only and refuses a body that is not canonical base64 (node and openssl decode padding inside a
+  body differently). `cliOps.handCaToServerUser` hands each CA file over by descriptor (`O_NOFOLLOW | O_NONBLOCK`
+  open, `fstat`, `fchown`), skipping anything but a regular file with one link (a hard link planted in the CA
+  directory is left as it is). `TokenStore.releaseJoin` gives a first use back in full only while no replay of the
+  same request was counted; `revokeByCoreIdWithUsage` (usage and revocation under one lock) for `revokeToken`. The
+  join handler refuses an unusable ephemeral key (`JoinGrant.grantSealer`, the key agreement done before the token
+  is used), gives the use back when sealing fails, logs an unknown token id at debug, and returns the certificate's
+  fingerprint and serial, recorded with the accepted join (`replay: true` for a replay); the route sets the record's
+  core id only once the join is accepted, so an internal error record never holds a value the caller chose. The grant key's HKDF info
+  holds both ephemeral public keys; `openGrant` reports a non-JSON grant as such. The join route answers 429 to an
+  address past 20 refused requests in 10 minutes (`routes/coreJoinBudget.ts` on `createAddressBudget`), unread and
+  not logged per request (`adminRoute` no longer logs a 429 refusal). The joining core sends the same request again
+  after a 502 or 504 from a gateway, gives a 500 and a 429 their own advice, and its default HTTP client times out
+  after 60 s and reads at most 1 MiB. `validatePlatformSecrets` requires `auth.adminAccessKey` and
+  `auth.filesReadTokenSecret` to be non-empty strings.
 
 ### Relationship reach review fixes
 

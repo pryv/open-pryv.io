@@ -425,6 +425,15 @@ process.stdout.write(JSON.stringify({ result, at: Date.now() }) + '\\n');`;
       const entry = s.getJoin(tokenId);
       assert.deepEqual([entry.consumedAt, entry.consumerIp, entry.requestHash, entry.answers], [null, null, null, 0]);
       assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_B, now: NOW }), { ok: true, replay: false }, 'usable by any request again');
+
+      // A first use, then a replay of it counted by another worker (maybe answered), then the first use given back: the token stays used.
+      const raced = s.mintJoin({ coreId: 'core-b', now: NOW });
+      assert.deepEqual(s.consumeJoin(raced.tokenId, { requestHash: HASH_A, consumerIp: '1.2.3.4', now: NOW }), { ok: true, replay: false });
+      assert.deepEqual(s.consumeJoin(raced.tokenId, { requestHash: HASH_A, now: NOW + 1 }), { ok: true, replay: true });
+      assert.equal(s.releaseJoin(raced.tokenId, { requestHash: HASH_A, replay: false }), true);
+      const kept = s.getJoin(raced.tokenId);
+      assert.deepEqual([kept.consumedAt, kept.requestHash, kept.answers], [NOW, HASH_A, 1], 'still used by that request');
+      assert.deepEqual(s.consumeJoin(raced.tokenId, { requestHash: HASH_B, now: NOW + 2 }), { ok: false, reason: 'already-consumed' });
     });
 
     it('[TKJN4] revoke-token removes an unused join entry; listActive and purge see join entries', () => {
@@ -437,6 +446,19 @@ process.stdout.write(JSON.stringify({ result, at: Date.now() }) + '\\n');`;
       assert.equal(s.listActive({ now: NOW }).length, 0);
       assert.ok(s.getJoin(used.tokenId) != null, 'a used entry stays (its record)');
       assert.equal(s.purge({ now: NOW + 8 * 24 * 60 * 60 * 1000 }), 1);
+    });
+
+    it('[TKJN7] revokeByCoreIdWithUsage reports what it found and revokes in one step', () => {
+      const s = new TokenStore({ path: storePath });
+      const used = s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.mint({ coreId: 'core-b', now: NOW });
+      s.mintJoin({ coreId: 'core-c', now: NOW });
+      s.consumeJoin(used.tokenId, { requestHash: HASH_A, now: NOW });
+      const out = s.revokeByCoreIdWithUsage('core-b', { now: NOW });
+      assert.deepEqual(out, { count: 2, usage: { join: { unused: 1, expired: 0, used: 1 }, ack: { unused: 1, expired: 0, used: 0 } } });
+      assert.deepEqual(s.usageByCoreId('core-b', { now: NOW }), { join: { unused: 0, expired: 0, used: 1 }, ack: { unused: 0, expired: 0, used: 0 } });
+      assert.equal(s.usageByCoreId('core-c', { now: NOW }).join.unused, 1, 'another core untouched');
     });
 
     it('[TKJN5] one join token used by several processes at once, each for its own request: one wins', async () => {
@@ -460,6 +482,31 @@ process.stdout.write(JSON.stringify(s.consumeJoin(${JSON.stringify(tokenId)}, { 
       })));
       assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
       assert.equal(results.filter((r) => r.reason === 'already-consumed').length, 4);
+    }).timeout(20000);
+
+    it('[TKJN6] the same join request in several processes at once: one first use, the others replays, each counted once', async () => {
+      const { spawn } = require('node:child_process');
+      const s = new TokenStore({ path: storePath });
+      const { tokenId } = s.mintJoin({ coreId: 'core-b' });
+      const modulePath = require.resolve('../../src/bootstrap/TokenStore.ts');
+      const startAt = Date.now() + 700;
+      const results = await Promise.all(Array.from({ length: 5 }, () => new Promise((resolve, reject) => {
+        const script = `const TokenStore = require(${JSON.stringify(modulePath)}).default;
+const s = new TokenStore({ path: ${JSON.stringify(storePath)} });
+while (Date.now() < ${startAt}) {}
+process.stdout.write(JSON.stringify(s.consumeJoin(${JSON.stringify(tokenId)}, { requestHash: '${HASH_A}' })));`;
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('error', reject);
+        child.on('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
+      })));
+      assert.equal(results.filter((r) => r.ok && r.replay === false).length, 1, JSON.stringify(results));
+      assert.equal(results.filter((r) => r.ok && r.replay === true).length, 3);
+      assert.equal(results.filter((r) => r.reason === 'answer-limit').length, 1);
+      assert.equal(s.getJoin(tokenId).answers, 4);
     }).timeout(20000);
   });
 });

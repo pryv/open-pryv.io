@@ -69,6 +69,10 @@ const JoinGrant = require('./JoinGrant.ts');
 
 /** Retries of a join request after a network error, with the same request. */
 const JOIN_RETRIES = 3;
+/** How long the default HTTP client waits for an answer. */
+const HTTP_TIMEOUT_MS = 60 * 1000;
+/** Largest answer the default HTTP client reads (a join grant or an ack snapshot is far smaller). */
+const MAX_ANSWER_BYTES = 1024 * 1024;
 
 interface HttpResponse {
   statusCode: number | undefined;
@@ -445,7 +449,13 @@ async function checkClockAndJoin ({ applied, trustSystemCa, clockSkewSeconds, cl
       if (joinRetryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, joinRetryDelayMs));
     }
     try {
-      response = await httpClient(applied.joinUrl, request as unknown as Record<string, unknown>, ca);
+      const answer = await httpClient(applied.joinUrl, request as unknown as Record<string, unknown>, ca);
+      // A gateway in front of the CA holder lost or timed out the answer: the request may have been served, send it again.
+      if (answer.statusCode === 502 || answer.statusCode === 504) {
+        lastError = new Error(`HTTP ${answer.statusCode} from a gateway in front of the CA holder`);
+      } else {
+        response = answer;
+      }
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
     }
@@ -460,8 +470,14 @@ async function checkClockAndJoin ({ applied, trustSystemCa, clockSkewSeconds, cl
       ? 'the CA holder cannot sign node certificates now (its log says why); the join token was not used: run this command again once it can'
       : response.statusCode === 404
         ? 'the issuing core does not serve the join route (it runs an earlier release: upgrade the CA holder first); the join token was not used'
-        : 'the CA holder refused the join request (its log says why: a token unknown, expired, revoked or already used, or a ' +
-          'request it could not verify)';
+        : response.statusCode === 500
+          ? 'the CA holder failed while serving the join (its log says why, e.g. the signing); it gives the join token back, so ' +
+            'run this command again (should that be refused as a used token, issue a new bundle)'
+          : response.statusCode === 429
+            ? 'the CA holder refused too many join requests from this address recently; the join token was not used: run this ' +
+              'command again once the delay has passed'
+            : 'the CA holder refused the join request (its log says why: a token unknown, expired, revoked or already used, or a ' +
+              'request it could not verify)';
     throw new Error(`join refused: HTTP ${response.statusCode}: ${JSON.stringify(response.body)}: ${what}`);
   }
   try {
@@ -641,7 +657,16 @@ function defaultHttpClient (url: string, payload: Record<string, unknown>, caCer
     }
     const req = lib.request(options, (res: IncomingMessage) => {
       const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_ANSWER_BYTES) {
+          req.destroy(new Error(`the answer from ${u.origin} exceeds ${MAX_ANSWER_BYTES} bytes`));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on('error', reject);
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         let parsed: unknown = null;
@@ -651,6 +676,8 @@ function defaultHttpClient (url: string, payload: Record<string, unknown>, caCer
         resolve({ statusCode: res.statusCode, body: parsed });
       });
     });
+    // A server that accepts the connection and never answers must not hold the start for ever.
+    req.setTimeout(HTTP_TIMEOUT_MS, () => req.destroy(new Error(`no answer from ${u.origin} within ${HTTP_TIMEOUT_MS / 1000} s`)));
     req.on('error', reject);
     req.write(body);
     req.end();

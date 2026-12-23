@@ -331,6 +331,43 @@ describe('[CLUSTERCA] ClusterCA', function () {
       }
       assert.equal(fs.existsSync(path.join(tmpDir, 'ca.srl')), false);
     });
+
+    // Mutation caught: openssl handed the request text as received instead of the checked DER.
+    it('[CLSG7] openssl signs the canonical PEM of the DER that was checked, never the text it was given', () => {
+      const ca = holder();
+      const joiner = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      // The same request, written otherwise: CRLF line breaks, one line for the body.
+      const der = NodeKey.checkRequest(joiner.csrPem, { coreId: 'core-b' }).der;
+      const given = '-----BEGIN CERTIFICATE REQUEST-----\r\n' + der.toString('base64') + '\r\n-----END CERTIFICATE REQUEST-----\r\n';
+      // An `openssl` first on the PATH that keeps a copy of the request handed to `x509 -req`, then runs the real one.
+      const real = execFileSync('sh', ['-c', 'command -v openssl']).toString().trim();
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-fake-openssl-'));
+      const capture = path.join(binDir, 'captured.csr');
+      fs.writeFileSync(path.join(binDir, 'openssl'), [
+        '#!/bin/sh',
+        'if [ "$1" = "x509" ]; then prev=""; for a in "$@"; do [ "$prev" = "-in" ] && cp "$a" "$PRYV_TEST_OPENSSL_CAPTURE"; prev="$a"; done; fi',
+        `exec ${JSON.stringify(real)} "$@"`,
+        ''
+      ].join('\n'), { mode: 0o755 });
+      const savedPath = process.env.PATH;
+      process.env.PATH = binDir + path.delimiter + savedPath;
+      process.env.PRYV_TEST_OPENSSL_CAPTURE = capture;
+      let issued;
+      try {
+        issued = ca.signCsr({ csrPem: given, coreId: 'core-b' });
+      } finally {
+        process.env.PATH = savedPath;
+        delete process.env.PRYV_TEST_OPENSSL_CAPTURE;
+      }
+      try {
+        const handed = fs.readFileSync(capture, 'utf8');
+        assert.equal(handed, NodeKey.requestPemOf(der));
+        assert.notEqual(handed, given);
+        assert.equal(NodeKey.certMatchesKey(issued.certPem, joiner.keyPem), true);
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('[CLND] cluster.ca.nodeCertDays', () => {

@@ -10,7 +10,8 @@ import type { PlatformSecretsAssembled } from './Bundle.ts';
 import type { IssuedNodeCert } from './ClusterCA.ts';
 import type { IssueKind, IssueResult } from './NodeCertLedger.ts';
 import type { JoinTokenEntry, JoinConsumeResult } from './TokenStore.ts';
-import { requestShapeProblem, requestDer, macInput, macMatches, requestHash, isFresh, sealGrant } from './JoinGrant.ts';
+import { requestShapeProblem, requestDer, macInput, macMatches, requestHash, isFresh, grantSealer } from './JoinGrant.ts';
+import type { SealedGrant } from './JoinGrant.ts';
 /**
  * POST /system/admin/cores/join handler, on the CA holder.
  *
@@ -33,13 +34,16 @@ import { requestShapeProblem, requestDer, macInput, macMatches, requestHash, isF
  *    (`grantContext`): else 503 `ca-unavailable`, the reason logged, the
  *    token unused. Only a holder of a valid MAC gets here: no oracle.
  * 6. The certificate request: self-signature, subject exactly `CN=<coreId>`,
- *    key EC P-256 (`NodeKey.checkRequest`).
+ *    key EC P-256 (`NodeKey.checkRequest`); the key agreement of the answer
+ *    (`JoinGrant.grantSealer`: an unusable ephemeral key is refused here).
  * 7. The token is used for this request (`TokenStore.consumeJoin`).
- * 8. Signed through the node certificate ledger (`kind: 'join'`), names from
- *    the token entry and lifetime from `cluster.ca.nodeCertDays`, never from
- *    the request. A signing failure gives the use back and is thrown.
+ * 8. Signed through the node certificate ledger (`kind: 'join'`, or
+ *    `'join-replay'` for the same request again: refused for a core denied
+ *    since, and never lifting a deny), names from the token entry and
+ *    lifetime from `cluster.ca.nodeCertDays`, never from the request. A
+ *    signing failure gives the use back and is thrown.
  * 9. The grant (certificate, CA certificate, platform secrets read now, the
- *    platform's cores, this core's URL), sealed.
+ *    platform's cores, this core's URL), sealed (a failure gives the use back).
  *
  * Decoupled from Express (like ackHandler.ts): the route in
  * `api-server/src/routes/system.ts` is a thin adapter.
@@ -83,7 +87,8 @@ export type JoinGrantContext = {
 };
 
 type JoinHttpRequest = { body?: unknown; ip?: string };
-type JoinResponse = { statusCode: number; body: Record<string, unknown> };
+/** `issued` (an accepted join only): public values of the certificate, for the record of the act. */
+type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean } };
 
 /**
  * @param deps.tokenStore - TokenStore (join entries)
@@ -92,11 +97,12 @@ type JoinResponse = { statusCode: number; body: Record<string, unknown> };
  * @param deps.ledger - NodeCertLedger
  * @param deps.caProblem - why this core cannot sign now, or null (`cliOps.issuingCaProblem`)
  * @param deps.grantContext - reads the grant's context from this core's configuration; throws when unusable
- * @param [deps.log] - receives the reason of each refusal
+ * @param [deps.log] - receives the reason of each refusal (an unknown token id excepted)
+ * @param [deps.logDebug] - receives the refusals of an unknown token id (anyone can cause them)
  * @param [deps.logIssued=deps.log] - receives a line per certificate issued (fingerprint, serial, core id, address)
  * @param [deps.now] - clock, injectable for tests
  */
-export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, grantContext, log = () => {}, logIssued = log, now = Date.now }: {
+export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, grantContext, log = () => {}, logDebug = () => {}, logIssued = log, now = Date.now }: {
   tokenStore: JoinTokenStoreLike;
   platformDB: JoinPlatformDBLike;
   ca: JoinCaLike;
@@ -104,6 +110,7 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
   caProblem: () => string | null;
   grantContext: () => JoinGrantContext;
   log?: (msg: string) => void;
+  logDebug?: (msg: string) => void;
   logIssued?: (msg: string) => void;
   now?: () => number;
 }) {
@@ -125,7 +132,13 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
 
     // 2. The token entry, the MAC, the core id, the time.
     const entry = tokenStore.getJoin(r.tokenId);
-    if (entry == null) return refuse('token unknown');
+    if (entry == null) {
+      // Anyone can send this one: at debug only (the route logs one line per refusal).
+      logDebug(`cores/join refused for coreId ${JSON.stringify(r.coreId)} from ${consumerIp ?? 'unknown ip'}: token unknown`);
+      return errResponse(401, 'join-refused', 'join request refused');
+    }
+    // Before the MAC, so a retry of a used token is refused once the token's
+    // own lifetime ended, even inside its 10 minutes of retries.
     if (entry.expiresAt <= at) return refuse('token expired');
     const csrDer = requestDer(r.csrPem) as Buffer; // shape checked
     const input = macInput({ tokenId: r.tokenId, coreId: r.coreId, csrDer, ephPub: r.ephPub, ts: r.ts, nonce: r.nonce });
@@ -156,6 +169,14 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     const check = checkRequest(r.csrPem, { coreId: r.coreId });
     if (!check.ok) return refuse(`certificate request refused (${check.reason}): ${check.message}`);
 
+    // The key agreement of the answer: an unusable ephemeral key (a low-order point) is refused now.
+    let seal: (grant: Record<string, unknown>) => SealedGrant;
+    try {
+      seal = grantSealer({ joinerEphPub: r.ephPub, sealKey: Buffer.from(entry.sealKey, 'base64'), requestHash: reqHash });
+    } catch (err) {
+      return refuse('unusable ephemeral key: ' + (err instanceof Error ? err.message : String(err)));
+    }
+
     // Reads the grant needs, before the token is used.
     const allCores = typeof platformDB.getAllCoreInfos === 'function' ? await platformDB.getAllCoreInfos() : [existing];
     const lscDns = typeof platformDB.getDnsRecord === 'function' ? await platformDB.getDnsRecord('lsc') : null;
@@ -164,18 +185,21 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     // 7. Use the token for this request.
     const used = tokenStore.consumeJoin(r.tokenId, { requestHash: reqHash, consumerIp, now: at });
     if (!used.ok) return refuse('token ' + used.reason);
+    const giveBack = () => tokenStore.releaseJoin(r.tokenId, { requestHash: reqHash, replay: used.replay });
 
-    // 8. Sign (names and lifetime from the token entry and this core's configuration).
+    // 8. Sign (names and lifetime from the token entry and this core's
+    //    configuration). A replay is refused for a core denied since its
+    //    join, and never lifts a deny.
     let issued: IssueResult;
     try {
-      issued = ledger.issue({ coreId: r.coreId, kind: 'join', parent: null, keyHash: check.keyHash, now: at },
+      issued = ledger.issue({ coreId: r.coreId, kind: used.replay ? 'join-replay' : 'join', parent: null, keyHash: check.keyHash, now: at },
         () => ca.signCsr({ csrPem: r.csrPem, coreId: r.coreId, ip: entry.san.ip, hostname: entry.san.hostname, days: context.nodeCertDays }));
     } catch (err) {
-      tokenStore.releaseJoin(r.tokenId, { requestHash: reqHash, replay: used.replay });
+      giveBack();
       throw err;
     }
     if (!issued.ok) {
-      tokenStore.releaseJoin(r.tokenId, { requestHash: reqHash, replay: used.replay });
+      giveBack();
       return refuse('node certificate ledger: ' + issued.reason);
     }
 
@@ -192,10 +216,20 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       },
       caUrl: context.caUrl
     };
-    const sealed = sealGrant(grant, { joinerEphPub: r.ephPub, sealKey: Buffer.from(entry.sealKey, 'base64'), requestHash: reqHash });
+    let sealed: SealedGrant;
+    try {
+      sealed = seal(grant);
+    } catch (err) {
+      giveBack();
+      throw err;
+    }
     logIssued(`cores/join: node certificate ${issued.cert.fingerprint} (serial ${issued.cert.serial}) issued to coreId ${JSON.stringify(r.coreId)} ` +
       `from ${consumerIp ?? 'unknown ip'}${used.replay ? ' (same request answered again)' : ''}`);
-    return { statusCode: 200, body: sealed as unknown as Record<string, unknown> };
+    return {
+      statusCode: 200,
+      body: sealed as unknown as Record<string, unknown>,
+      issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay }
+    };
   };
 
   function unavailable (coreId: string, reason: string): JoinResponse {
