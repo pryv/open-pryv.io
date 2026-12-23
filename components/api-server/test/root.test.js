@@ -349,10 +349,9 @@ describe('[ROOT] root', function () {
       // entry against the same `calls` column, raising
       // "multiple assignments to same column" — the storage error was caught +
       // logged, leaving both counters at baseline. Post-fix: counters do move.
-      // We assert that BOTH counters move and by the same amount (the api-server
-      // batch fixture may fire trackingFunctions more than once per request,
-      // so we don't pin to exactly +1; what matters is the SQL didn't crash
-      // and both keys were updated symmetrically).
+      // We assert that BOTH counters move, each by exactly one: a batch runs the
+      // tracking step as its own last step and the '*' tracking step runs it
+      // again on the same call, which counted every inner call twice.
       const deadline = Date.now() + 1000;
       let updated;
       while (Date.now() < deadline) {
@@ -361,14 +360,17 @@ describe('[ROOT] root', function () {
             (updated.calls?.['accesses:get'] ?? 0) > baselineAccessesGet) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      // let a late second write land before reading the final values
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      updated = await findOneAsync(user, { token: personalAccessToken }, null);
       const eventsDelta = (updated.calls?.['events:get'] ?? 0) - baselineEventsGet;
       const accessesDelta = (updated.calls?.['accesses:get'] ?? 0) - baselineAccessesGet;
       assert.ok(eventsDelta > 0,
         `calls.events:get did not move (delta=${eventsDelta}); pre-fix the multi-key SQL crashed and the counters stayed at baseline`);
       assert.ok(accessesDelta > 0,
         `calls.accesses:get did not move (delta=${accessesDelta}); pre-fix the multi-key SQL crashed and the counters stayed at baseline`);
-      assert.strictEqual(eventsDelta, accessesDelta,
-        `both counters must move by the same amount (events:get +${eventsDelta}, accesses:get +${accessesDelta}); divergence would indicate one key was lost in the nested jsonb_set`);
+      assert.strictEqual(eventsDelta, 1, `calls.events:get must move by one per batched call (moved +${eventsDelta})`);
+      assert.strictEqual(accessesDelta, 1, `calls.accesses:get must move by one per batched call (moved +${accessesDelta})`);
     });
   });
 

@@ -23,6 +23,8 @@ type MwContext = {
   accessUsageStats?: Record<string, number>;
   /** Set on a call a suspended account still answers: not use of the account. */
   allowedWhileSuspended?: string | null;
+  /** Set once this call's usage is recorded: a second tracking step on the same call records nothing. */
+  accessUsageRecorded?: boolean;
 };
 type MwNext = (err?: unknown) => void;
 type StatsUpdate = { lastUsed: number; $inc: Record<string, number> };
@@ -46,6 +48,9 @@ export default async function getUpdateAccessUsageStats (): Promise<Middleware> 
     // reactivating, a peer's notice) is not use of it: the sweep lifts a
     // suspension when the account was used since.
     if (context.allowedWhileSuspended != null) { return; }
+    // A batch runs this step as its own last step, and the '*' tracking step
+    // registered for every method runs it again: record a call once.
+    if (context.accessUsageRecorded === true) { return; }
     // handle own errors not to mess with "concurrent" code (because of next() above)
     try {
       const access = context?.access;
@@ -57,6 +62,7 @@ export default async function getUpdateAccessUsageStats (): Promise<Middleware> 
       // layer dereference an undefined user.
       const user = context?.user;
       if (access && user?.id != null) {
+        context.accessUsageRecorded = true;
         const update: StatsUpdate = { lastUsed: timestamp.now(), $inc: {} };
         if (context.accessUsageStats == null) {
           // standard call
