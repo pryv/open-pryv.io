@@ -6,8 +6,10 @@
  */
 
 /**
- * The walk of `bin/keys.js rekey-envelopes` over the TOTP secrets of this
- * core's accounts (`profile` item `private`, field `data.mfa.totp.secret`):
+ * The walks of `bin/keys.js rekey-envelopes` over the stored envelopes of
+ * this core's accounts: the account-transfer identities (account field
+ * `autoDeletionTransferIdentity`, `walkTransferIdentities`) and the TOTP
+ * secrets (`profile` item `private`, field `data.mfa.totp.secret`):
  * each envelope is tried under the key in effect, then the previous one; one
  * under the previous key is opened and sealed again under the key in effect
  * in this process (the clear secret never leaves it), the new envelope is
@@ -23,6 +25,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { decrypt, encrypt } from '../acme/AtRestEncryption.ts';
+import { IDENTITY_FIELD, identityContext } from '../autoDeletion/state.ts';
 
 type Cb<T> = (err: Error | null, result?: T) => void;
 type UserRef = { id: string; username?: string };
@@ -154,6 +157,73 @@ export async function walkTotpSecrets (opts: {
       const again = await read(user);
       if (again == null) continue;
       const clsAgain = classifyEnvelope(again, keys);
+      if (clsAgain === 'current') res.current++;
+      else if (clsAgain === 'previous') res.previous++;
+      else res.unopened.push(user.id);
+    } catch (err) {
+      res.failed.push({ userId: user.id, error: (err as Error)?.message ?? String(err) });
+    }
+  }
+  return res;
+}
+
+/** The account storage calls the identity walk uses (both engines have them). */
+export type IdentityAccountStorage = {
+  getAccountField (userId: string, field: string): Promise<unknown>;
+  rewriteAccountFieldValue (userId: string, field: string, expected: unknown, next: unknown): Promise<boolean>;
+};
+
+/**
+ * Walks the account-transfer identities of `users` (account field
+ * `autoDeletionTransferIdentity`, an envelope bound to the account id), as
+ * `walkTotpSecrets` walks the TOTP secrets: the same modes, counts and test
+ * hooks. A re-sealed envelope is written in place, conditional on the stored
+ * one (`rewriteAccountFieldValue`: same time and author, no new version), so
+ * an identity the holder changed meanwhile is kept.
+ */
+export async function walkTransferIdentities (opts: {
+  accountStorage: IdentityAccountStorage;
+  users: UserRef[];
+  keys: { current: Buffer; previous: Buffer | null };
+  mode: 'count' | 'dry-run' | 'run';
+  onProgress?: (accounts: number) => void;
+  beforeWrite?: (user: UserRef) => Promise<void>;
+  stopAfter?: number;
+  seal?: SealFn;
+}): Promise<TotpWalkResult> {
+  const { accountStorage, keys, mode } = opts;
+  const res: TotpWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
+  const read = async (user: UserRef): Promise<string | null> => {
+    const v = await accountStorage.getAccountField(user.id, IDENTITY_FIELD);
+    return typeof v === 'string' && v.length > 0 ? v : null;
+  };
+  for (const user of opts.users) {
+    if (opts.stopAfter != null && res.accounts >= opts.stopAfter) {
+      res.stopped = true;
+      break;
+    }
+    res.accounts++;
+    if (opts.onProgress != null && res.accounts % 1000 === 0) opts.onProgress(res.accounts);
+    try {
+      const envelope = await read(user);
+      if (envelope == null) continue;
+      const context = identityContext(user.id);
+      const cls = classifyEnvelope(envelope, keys, context);
+      if (cls === 'current') { res.current++; continue; }
+      if (cls === 'neither') { res.unopened.push(user.id); continue; }
+      if (mode === 'count') { res.previous++; continue; }
+      const next = resealEnvelope(envelope, keys.previous as Buffer, keys.current, context, opts.seal);
+      if (mode === 'dry-run') { res.previous++; continue; }
+      if (opts.beforeWrite != null) await opts.beforeWrite(user);
+      if (await accountStorage.rewriteAccountFieldValue(user.id, IDENTITY_FIELD, envelope, next)) {
+        res.resealed++;
+        continue;
+      }
+      // Changed meanwhile: written by the core (under the key in effect), or erased. Read it once more.
+      res.changedMeanwhile++;
+      const again = await read(user);
+      if (again == null) continue;
+      const clsAgain = classifyEnvelope(again, keys, context);
       if (clsAgain === 'current') res.current++;
       else if (clsAgain === 'previous') res.previous++;
       else res.unopened.push(user.id);

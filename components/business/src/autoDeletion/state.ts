@@ -31,6 +31,9 @@ const TRANSFER_KEY = 'transfer';
 const FAILED_CLAIMS_KEY = 'transferFailedClaims';
 export const IDENTITY_KEY_PURPOSE = 'account-auto-deletion-identity-v1';
 export const LINK_KEY_PURPOSE = 'account-transfer-link-v1';
+/** The setting of the identity key in effect, and of the former key during a re-key (`bin/keys.js rekey-envelopes`). */
+export const IDENTITY_KEY_SETTING = 'account.autoDeletion.transfer.identitySecretsKey';
+export const IDENTITY_KEY_PREVIOUS_SETTING = 'account.autoDeletion.transfer.identitySecretsKeyPrevious';
 const DAY_SECONDS = 24 * 60 * 60;
 
 export type Mode = 'never' | 'date' | 'inactivity';
@@ -186,6 +189,26 @@ export function resolveIdentityKey (secretsKey: string | null | undefined, rootI
 }
 
 /**
+ * `account.autoDeletion.transfer.identitySecretsKeyPrevious` (base64, 32
+ * bytes), the key the identities were sealed under before the key in effect,
+ * read while a re-key moves them (`bin/keys.js rekey-envelopes`); null when
+ * not set. Throws when it decodes to another length. Never used for a write.
+ */
+export function resolveIdentityKeyPrevious (previous: string | null | undefined): Buffer | null {
+  if (typeof previous !== 'string' || previous.length === 0) return null;
+  const buf = Buffer.from(previous, 'base64');
+  if (buf.length !== KEY_BYTES) {
+    throw new Error(`${IDENTITY_KEY_PREVIOUS_SETTING} must decode to ${KEY_BYTES} bytes (base64), got ${buf.length}`);
+  }
+  return buf;
+}
+
+/** The context an identity envelope of `userId` is sealed with (its account id, authenticated). */
+export function identityContext (userId: string): string {
+  return 'transfer-identity:' + userId;
+}
+
+/**
  * Key the transfer links are derived from: from the same source as the
  * identity key, for another purpose. Null when no source is available.
  */
@@ -242,11 +265,6 @@ export function withoutSuspension<T extends { storeId?: unknown; store_id?: unkn
   return { ...entry, value: rest };
 }
 
-/** The account an identity envelope is bound to (authenticated with it): it does not decrypt as another account's. */
-function identityContext (userId: string): string {
-  return 'transfer-identity:' + userId;
-}
-
 export function createAutoDeletionState (storage: AccountStorage) {
   const kv = storage.getKeyValueDataForStore(BOOKKEEPING_STORE_ID);
   return {
@@ -270,10 +288,25 @@ export function createAutoDeletionState (storage: AccountStorage) {
       return true;
     },
 
-    async getIdentity (userId: string, key: Buffer): Promise<Identity | null> {
+    /**
+     * The identity, opened with the first of `keys` that opens it (the key in
+     * effect, then the previous one while a re-key moves them); throws the
+     * error of the last key when none opens it.
+     */
+    async getIdentity (userId: string, keys: Buffer | ReadonlyArray<Buffer | null | undefined>): Promise<Identity | null> {
       const envelope = await storage.getAccountField(userId, IDENTITY_FIELD);
       if (typeof envelope !== 'string' || envelope.length === 0) return null;
-      return decryptJson(envelope, key, identityContext(userId)) as Identity;
+      const list = Buffer.isBuffer(keys) ? [keys] : keys;
+      let last: unknown = null;
+      for (const key of list) {
+        if (key == null) continue;
+        try {
+          return decryptJson(envelope, key, identityContext(userId)) as Identity;
+        } catch (err) {
+          last = err;
+        }
+      }
+      throw last ?? new Error('AtRestEncryption.decrypt: no key to open the identity with');
     },
 
     /** Replaces the identity; the previous one is erased, not kept as a version. */

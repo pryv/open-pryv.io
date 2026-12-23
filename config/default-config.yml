@@ -1106,6 +1106,11 @@ account:
       # core runs this release; set to a new key of its own, the links mailed
       # before stop working until the next re-send.
       identitySecretsKey: null
+      # SECRET: the former identity key while `bin/keys.js rekey-envelopes`
+      # moves the stored identities to identitySecretsKey (read only, never
+      # written under; the links made under it still verify and are mailed
+      # again); remove it once `rekey-envelopes status` shows every core done.
+      identitySecretsKeyPrevious: null
     suspension:
       # Days an account stays suspended between its deadline and its erasure
       # (0 to 365). A suspended account answers every API call with

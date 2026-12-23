@@ -1490,6 +1490,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     transfer:
 # #       claimWindowDays: 90
 # #       identitySecretsKey: null
+# #       identitySecretsKeyPrevious: null # the former key during bin/keys.js rekey-envelopes
 # #     # Days a due account stays suspended (locked, its holder can
 # #     # reactivate it) before its erasure; 0 = erased at the deadline. 30 is
 # #     # a sensible value: say it in the privacy notice.

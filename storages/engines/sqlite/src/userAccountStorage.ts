@@ -64,6 +64,7 @@ const userAccountStorage = _internals.createUserAccountStorage({
   setAccountField,
   getAccountFieldHistory,
   deleteAccountField,
+  rewriteAccountFieldValue,
   _getPasswordHistory,
   _getAllStoreData,
   _clearStoreData,
@@ -211,6 +212,19 @@ async function deleteAccountField (userId: string, field: string): Promise<void>
   await concurrentSafeWrite.execute(() => {
     db.prepare('DELETE FROM account_fields WHERE field = ?').run(field);
   });
+}
+
+async function rewriteAccountFieldValue (userId: string, field: string, expected: unknown, next: unknown): Promise<boolean> {
+  const db = await getUserDB(userId);
+  let changes = 0;
+  // One statement: the latest version, only while it holds `expected` (the stored JSON text).
+  await concurrentSafeWrite.execute(() => {
+    const res = db.prepare(
+      'UPDATE account_fields SET value = ? WHERE field = ? AND value = ? AND time = (SELECT MAX(time) FROM account_fields WHERE field = ?)'
+    ).run(JSON.stringify(next), field, JSON.stringify(expected), field) as { changes: number };
+    changes = res.changes;
+  });
+  return changes === 1;
 }
 
 /**

@@ -111,6 +111,8 @@ class RestoreOrchestrator {
   discardTimeoutMs: number | null = null;
   /** The account-transfer identity key (not set: resolved from the config; tests). */
   transferIdentityKey: Buffer | null | undefined = undefined;
+  /** The previous account-transfer identity key (not set: resolved from the config; tests). */
+  transferIdentityKeyPrevious: Buffer | null | undefined = undefined;
   /** The TOTP keys, in effect and previous (not set: resolved from the config; tests). */
   totpKeys: { current: Buffer | null; previous: Buffer | null } | undefined = undefined;
   /** The core's record of account erasures in progress (not set: not consulted). */
@@ -634,33 +636,80 @@ class RestoreOrchestrator {
   }
 
   /**
-   * Account fields restored under another user id: the account-transfer
-   * identity is bound to its account id (at-rest envelope version 2), so it
-   * is re-bound to the new id. One that cannot be read (no identity key, or
-   * another platform's key) is kept as it is, then reads as no identity,
-   * and is logged.
+   * The account-transfer identity of restored account fields, sealed under
+   * the identity key in effect and bound to the restored account id (at-rest
+   * envelope version 2 binds it to its account id): re-bound when restored
+   * under another user id, and sealed again when it opens only under the
+   * previous key (`account.autoDeletion.transfer.identitySecretsKeyPrevious`:
+   * a backup made before a re-key). One that opens under neither key (another
+   * platform's key, a former key no longer configured) is kept as it is, then
+   * reads as no identity, and is reported. The clear identity never leaves
+   * this process.
    */
   async _rebindIdentityFields (fields: unknown[], sourceUserId: string, targetUserId: string): Promise<unknown[]> {
-    const { IDENTITY_FIELD, rebindIdentityEnvelope } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
+    const { IDENTITY_FIELD, identityContext } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
+    const { classifyEnvelope, resealEnvelope } = require('../keys/envelopeRekey.ts') as typeof import('../keys/envelopeRekey.ts');
+    const { decrypt, encrypt } = require('../acme/AtRestEncryption.ts') as typeof import('../acme/AtRestEncryption.ts');
     type FieldRow = { field: string; value: string };
     const isIdentity = (f: unknown): f is FieldRow =>
       f != null && typeof f === 'object' && (f as FieldRow).field === IDENTITY_FIELD && typeof (f as FieldRow).value === 'string';
     if (!fields.some(isIdentity)) return fields;
-    const key = await this._transferIdentityKey();
+    const moved = sourceUserId !== targetUserId;
+    const as = moved ? ` restored as ${targetUserId}` : '';
+    let keys: { current: Buffer | null; previous: Buffer | null };
+    try {
+      keys = await this._transferIdentityKeys();
+    } catch (err: unknown) {
+      this.logger.warn(`the transfer identity of user ${sourceUserId}${as} is kept as it is: the identity keys cannot be read (${(err as Error).message}); ` +
+        'it may read as no identity');
+      return fields;
+    }
     return fields.map((f) => {
       if (!isIdentity(f)) return f;
-      if (key == null) {
-        this.logger.warn(`the transfer identity of user ${sourceUserId} restored as ${targetUserId} is kept as it is: no identity key is configured, it reads as no identity`);
+      if (keys.current == null) {
+        if (moved) this.logger.warn(`the transfer identity of user ${sourceUserId}${as} is kept as it is: no identity key is configured, it reads as no identity`);
         return f;
       }
+      const from = identityContext(sourceUserId);
+      const to = identityContext(targetUserId);
+      const cls = classifyEnvelope(f.value, { current: keys.current, previous: keys.previous }, from);
+      if (cls === 'neither') {
+        this.logger.warn(`the transfer identity of user ${sourceUserId}${as} opens under neither the identity key in effect nor ` +
+          `${keys.previous == null ? 'a previous one (account.autoDeletion.transfer.identitySecretsKeyPrevious is not set)' : 'account.autoDeletion.transfer.identitySecretsKeyPrevious'}: ` +
+          'kept as it is, it reads as no identity (a backup made under a former identity key: set that key in ' +
+          'account.autoDeletion.transfer.identitySecretsKeyPrevious and restore again)');
+        return f;
+      }
+      if (cls === 'current' && !moved) return f;
       try {
-        return { ...f, value: rebindIdentityEnvelope(f.value, key, sourceUserId, targetUserId) };
+        const fromKey = cls === 'current' ? keys.current : keys.previous as Buffer;
+        // The same account id: sealed again under the key in effect, opened again first. Another id: re-bound too.
+        const value = moved
+          ? reseal(f.value, fromKey, keys.current, from, to)
+          : resealEnvelope(f.value, fromKey, keys.current, from);
+        if (cls === 'previous') this.logger.info(`the transfer identity of user ${sourceUserId}${as} was sealed again under the identity key in effect (it was under the previous one)`);
+        return { ...f, value };
       } catch (err: unknown) {
-        this.logger.warn(`the transfer identity of user ${sourceUserId} restored as ${targetUserId} could not be re-bound to the new id ` +
+        this.logger.warn(`the transfer identity of user ${sourceUserId}${as} could not be sealed again ` +
           `(${(err as Error).message}); kept as it is, it reads as no identity`);
         return f;
       }
     });
+
+    /** Opened under `fromKey` with the context of the source, sealed under `toKey` with the target's, opened again before it is used. */
+    function reseal (envelope: string, fromKey: Buffer, toKey: Buffer, fromContext: string, toContext: string): string {
+      const clear = decrypt(envelope, fromKey, fromContext);
+      let back: Buffer | null = null;
+      try {
+        const next = encrypt(clear, toKey, toContext);
+        back = decrypt(next, toKey, toContext);
+        if (!back.equals(clear)) throw new Error('the re-sealed identity does not open to the same value');
+        return next;
+      } finally {
+        clear.fill(0);
+        back?.fill(0);
+      }
+    }
   }
 
   /**
@@ -718,6 +767,19 @@ class RestoreOrchestrator {
     const { resolveIdentityKey } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
     const { readKeyRoot } = require('../keys/keyRoot.ts') as typeof import('../keys/keyRoot.ts');
     return resolveIdentityKey(config.get('account:autoDeletion:transfer:identitySecretsKey'), readKeyRoot(config)?.ikm);
+  }
+
+  /**
+   * The identity keys of this platform, in effect and previous
+   * (`transferIdentityKey` / `transferIdentityKeyPrevious` set: tests).
+   */
+  async _transferIdentityKeys (): Promise<{ current: Buffer | null; previous: Buffer | null }> {
+    const current = await this._transferIdentityKey();
+    if (this.transferIdentityKeyPrevious !== undefined) return { current, previous: this.transferIdentityKeyPrevious };
+    const { getConfig } = require('@pryv/boiler');
+    const config = await getConfig();
+    const { resolveIdentityKeyPrevious } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
+    return { current, previous: resolveIdentityKeyPrevious(config.get('account:autoDeletion:transfer:identitySecretsKeyPrevious')) };
   }
 
   /** Write the data of one account, opened in the backup and indexed. */
@@ -818,7 +880,8 @@ class RestoreOrchestrator {
     const readAccount = await userReader.readAccountData();
     const accountData = readAccount == null ? null : storeKeyValuesAsValues(readAccount, sourceEngine);
     if (accountData) {
-      if (sourceUserId !== targetUserId && Array.isArray(accountData.accountFields)) {
+      // The identity under the key in effect (sealed again from the previous key), bound to the restored id.
+      if (Array.isArray(accountData.accountFields)) {
         accountData.accountFields = await this._rebindIdentityFields(accountData.accountFields, sourceUserId, targetUserId);
       }
       if (Array.isArray(accountData.storeKeyValues)) {

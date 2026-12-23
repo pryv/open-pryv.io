@@ -471,4 +471,74 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
       forgetRecordedKeyRootsForTests();
     }
   });
+
+  it('[KREL2] a re-key of the identities (identitySecretsKeyPrevious set, no change of root): the beneficiary mail is sent once more under the new link key, the link mailed before verifies meanwhile, the count is reported and `rekey-envelopes status` waits for it', async function () {
+    const crypto = require('node:crypto');
+    const { transferLinkKeys, transferLinkKey, transferIdentityKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
+    const { linkTokenMatches, deriveLinkToken } = require('business/src/autoDeletion/transfer.ts');
+    const { envelopesRowKey } = require('business/src/keys/envelopeKeys.ts');
+    const platformDB = require('storages').platformDB;
+    const coreId = String(config.get('core:id') || 'single');
+    const linksKey = transferLinksRowKey(coreId);
+    const envelopesKey = envelopesRowKey(coreId);
+    const linksBefore = await platformDB.getPlatformKv(linksKey);
+    const envelopesBefore = await platformDB.getPlatformKv(envelopesKey);
+    const former = transferIdentityKey(config);
+    const fresh = crypto.randomBytes(32);
+    const rekeyed = { account: { autoDeletion: { transfer: { identitySecretsKey: fresh.toString('base64'), identitySecretsKeyPrevious: former.toString('base64') } } } };
+    const u = await freshUser();
+    try {
+      const s = await sweepFor([u]);
+      await openWindow(u, s);
+      const opened = await state.getTransfer(u.id);
+      const claimLink = deriveLinkToken(transferLinkKey(config), 'claim', u.id, opened.claimSalt);
+      // no change of root, no re-key: nothing to mail again
+      assert.equal((await s.run(T0 + 22 * DAY)).linksWaiting, 0);
+      assert.equal(claims(s).length, 1);
+      await withInjectedConfig(rekeyed, async () => {
+        // the restart with the new identity key and the former one as previous: the start opens the re-key
+        await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
+        assert.ok(transferLinkKeys(config).some((k) => linkTokenMatches(k, 'claim', u.id, opened.claimSalt, claimLink)), 'the link mailed before verifies meanwhile');
+        assert.ok(!linkTokenMatches(transferLinkKey(config), 'claim', u.id, opened.claimSalt, claimLink), 'not under the new link key');
+        const r = await (await sweepFor([u])).run(T0 + 24 * DAY);
+        assert.deepEqual([r.linksRenewed, r.linksWaiting], [1, 0]);
+        const record = await state.getTransfer(u.id);
+        assert.equal(record.claimMailKeyId, transferLinkKeyId(config), 'mailed again under the new link key');
+        assert.deepEqual([record.claimMailsSent, record.endsAt, record.claimSalt], [opened.claimMailsSent, opened.endsAt, opened.claimSalt], 'not a claim mail; the window and the salts unchanged');
+        // once
+        assert.equal((await (await sweepFor([u])).run(T0 + 25 * DAY)).linksRenewed, 0);
+      });
+      assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: true, at: (T0 + 25 * DAY) * 1000 });
+
+      // the tool: this core counted, nothing waiting; the re-key itself is not done here (no run), so not removable yet
+      const env = {
+        account__autoDeletion__transfer__identitySecretsKey: fresh.toString('base64'),
+        account__autoDeletion__transfer__identitySecretsKeyPrevious: former.toString('base64')
+      };
+      const res = spawnSync('node', [path.join(REPO_ROOT, 'bin', 'keys.js'), 'rekey-envelopes', 'status', '--json', '--purposes', 'transfer-identity'], {
+        cwd: REPO_ROOT, env: { ...process.env, ...childStorageEngineEnv(), ...env }, encoding: 'utf8', timeout: 600000
+      });
+      assert.ok([0, 2].includes(res.status), res.stdout + res.stderr);
+      const p = JSON.parse(res.stdout).purposes['transfer-identity'];
+      const mine = p.transferLinks.cores.find((c) => c.id === coreId);
+      assert.deepEqual([mine.reported, mine.waiting, mine.renews], [true, 0, true], res.stdout);
+      assert.equal(p.cores.find((c) => c.id === coreId).state, 'open');
+      assert.equal(p.removable, false);
+      for (const k of [former, fresh]) assert.ok(!(res.stdout + res.stderr).includes(k.toString('base64')), 'no key printed');
+      const text = spawnSync('node', [path.join(REPO_ROOT, 'bin', 'keys.js'), 'rekey-envelopes', 'status', '--purposes', 'transfer-identity'], {
+        cwd: REPO_ROOT, env: { ...process.env, ...childStorageEngineEnv(), ...env }, encoding: 'utf8', timeout: 600000
+      });
+      assert.match(text.stdout, /open transfers waiting for their beneficiary mail sent once more with links under the new link key/);
+      assert.match(text.stdout, new RegExp(coreId + ': 0 waiting, last pass at'));
+      assert.match(text.stdout, /identitySecretsKeyPrevious can be removed from every core: not yet/);
+    } finally {
+      if (linksBefore == null) await platformDB.deletePlatformKv(linksKey);
+      else await platformDB.setPlatformKv(linksKey, linksBefore);
+      if (envelopesBefore == null) await platformDB.deletePlatformKv(envelopesKey);
+      else await platformDB.setPlatformKv(envelopesKey, envelopesBefore);
+      forgetRecordedKeyRootsForTests();
+      await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
+      forgetRecordedKeyRootsForTests();
+    }
+  });
 });

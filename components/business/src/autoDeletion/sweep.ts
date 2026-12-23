@@ -523,7 +523,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const renews = ctx.renewal?.renews === true;
     const dry = ctx.config.dryRun ? ' (dry run: nothing mailed)' : '';
     if (r.linksRenewed > 0 || r.linksWaiting > 0) {
-      logger.info(`auto-deletion sweep${dry}: after the change of the key root, ${r.linksRenewed} transfer beneficiary mail(s) sent once more with links under the link key in effect, ${r.linksWaiting} transfer(s) still waiting for theirs`);
+      logger.info(`auto-deletion sweep${dry}: after the change of the key root or of the transfer identity key, ${r.linksRenewed} transfer beneficiary mail(s) sent once more with links under the link key in effect, ${r.linksWaiting} transfer(s) still waiting for theirs`);
     }
     if (!renews && r.linksWaiting > 0) {
       logger.warn(`auto-deletion sweep: ${r.linksWaiting} open transfer(s) hold links made under the key root, and this core's transfer link key comes from the key root itself ` +
@@ -1188,7 +1188,8 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   /**
    * Sends once more the beneficiary's mail whose links were made under another
    * link key than the one in effect (`linkRenewalDue`), while a change of the
-   * key root asks for it. The record is read again first (changed meanwhile:
+   * key root, or a re-key of the transfer identities (the link key is derived
+   * from the identity key), asks for it. The record is read again first (changed meanwhile:
    * left to the next pass, as every act of the pass) and marked before the
    * send, so that no later pass mails it again. A mail refused for its
    * recipient stays marked and is tried again `LINK_RENEWAL_RETRY_SECONDS`

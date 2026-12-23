@@ -31,10 +31,10 @@ const USAGE = `Usage:
   node bin/keys.js change-root status [--json]
   node bin/keys.js change-root finish [--force --ignore-core <id>]...
   node bin/keys.js change-root abort [--force --ignore-core <id>]...
-  node bin/keys.js rekey-envelopes prepare --out <file> [--purposes totp]
-  node bin/keys.js rekey-envelopes status [--json]
-  node bin/keys.js rekey-envelopes run [--dry-run] [--accept-unopened]
-  node bin/keys.js rekey-envelopes forget --purpose totp [--yes [--lose-previous]]
+  node bin/keys.js rekey-envelopes prepare --out <file> [--purposes <list>]
+  node bin/keys.js rekey-envelopes status [--json] [--purposes <list>]
+  node bin/keys.js rekey-envelopes run [--dry-run] [--accept-unopened] [--purposes <list>]
+  node bin/keys.js rekey-envelopes forget --purpose <id> [--yes [--lose-previous]]
 
 Commands:
   status   Per purpose, where its key comes from: its dedicated setting, the key
@@ -132,43 +132,53 @@ Commands:
            the step is applied but its record could not be written, 4 when the
            step is applied and recorded but its row could not be read back.
   rekey-envelopes
-           Moves the stored TOTP secrets of this core's accounts to a new key of
-           their own, without losing an enrolment (no root involved: done
-           before a change of the key root, TOTP needs no pin). The procedure
-           is in INSTALL.md ("Moving the TOTP secrets to a key of their own").
+           Moves the stored envelopes of this core's accounts to a new key of
+           their own, per purpose, without loss: the TOTP secrets (totp,
+           services.mfa.methods.totp.secretsKey) and the account-transfer
+           identities (transfer-identity,
+           account.autoDeletion.transfer.identitySecretsKey). No root is
+           involved: done before a change of the key root, these purposes need
+           no pin. The procedure is in INSTALL.md ("Moving the TOTP secrets and
+           transfer identities to keys of their own").
     prepare
            Writes to <file> (created, mode 0600, never overwritten, never
-           printed) services.mfa.methods.totp.secretsKey with a new random key
-           and services.mfa.methods.totp.secretsKeyPrevious with the key in
-           effect today (its dedicated value, or the key the root derives), and
-           names their check values (not keys). Copy both into every core and
-           restart: from then on a core reads the secrets under both keys and
-           writes under the new one. Refused while secretsKeyPrevious is set
-           (one re-key at a time) and unless the platform row records the root
-           in effect.
-    status This core's accounts: secrets under the key in effect, under the
-           previous key, opening under neither (user ids on stderr, exit 2);
-           then each core's row key-root/envelopes/<core>, and whether
-           secretsKeyPrevious can be removed from every core (rows opening
-           under neither key, once accepted, do not hold it).
-    run    Seals again under the key in effect each secret of this core found
-           under the previous key, core running: the new envelope is opened
-           again before it is written, and the write is conditional on the
-           stored one (a re-enrolment meanwhile is kept); then counts what is
+           printed), per purpose (default: both), its setting with a new random
+           key and its ...Previous setting (secretsKeyPrevious,
+           identitySecretsKeyPrevious) with the key in effect today (its
+           dedicated value, or the key the root derives), and names their check
+           values (not keys). Copy them into every core and restart: from then
+           on a core reads the purpose under both keys and writes under the new
+           one. Refused while a ...Previous setting of a purpose asked for is
+           set (one re-key at a time) and unless the platform row records the
+           root in effect.
+    status This core's accounts, per purpose (default: both): envelopes under
+           the key in effect, under the previous key, opening under neither
+           (user ids on stderr, exit 2); then each core's row
+           key-root/envelopes/<core>, and whether the ...Previous setting can
+           be removed from every core (rows opening under neither key, once
+           accepted, do not hold it; for the transfer identities, also not
+           before every core reports no open transfer waiting for its
+           beneficiary mail sent once more with links under the new link key).
+    run    Seals again under the key in effect each envelope of this core found
+           under the previous key, core running (default: the purposes whose
+           ...Previous setting is set): the new envelope is opened again before
+           it is written, and the write is conditional on the stored one (a
+           re-enrolment, a new identity meanwhile is kept); then counts what is
            left and records the re-key done on this core when nothing is left
            (with --accept-unopened, also when rows open under neither key).
            Run again at any time: rows already moved are skipped. A sign-in in
-           progress when its row moves (password given, code not yet) is
+           progress when its TOTP row moves (password given, code not yet) is
            started again; a code checked at that instant is refused once.
            --dry-run writes nothing; every other run is recorded, also one
            that moved nothing. Refused unless this core's start recorded a
-           re-key from secretsKeyPrevious to the key in effect.
+           re-key from the ...Previous setting to the key in effect.
     forget For a key given without its former value: counts the rows of this
            core that do not open under the key in effect, and with --yes
            records the key in effect as the key of the purpose (those rows are
-           lost: their users sign in with a recovery code and enrol again).
-           Rows that secretsKeyPrevious opens are named apart (run moves them
-           without loss) and recorded as lost only with --lose-previous;
+           lost: TOTP users sign in with a recovery code and enrol again, an
+           identity reads as none and its holder gives it again).
+           Rows that the ...Previous setting opens are named apart (run moves
+           them without loss) and recorded as lost only with --lose-previous;
            accounts that cannot be read are listed and recorded as not read.
            The only way to start a core without the former key.
            run and forget are recorded in this core's platform trail
@@ -196,7 +206,7 @@ Flags:
   --out <file>         (pin, rekey-envelopes prepare) the file to create
   --purposes <list>    (pin) comma-separated, among totp, transfer-identity,
                        erasure-ledger (default: all three); (rekey-envelopes)
-                       totp (the default)
+                       among totp, transfer-identity
   --include-identity   (pin) accepted for compatibility: the transfer-identity
                        key is pinned by default (with --purposes, adds it)
   --unverified-root    (pin) also when the platform has not recorded its key
@@ -212,10 +222,10 @@ Flags:
   --dry-run            (rekey-envelopes run) count only, write nothing
   --accept-unopened    (rekey-envelopes run) record the re-key done with rows
                        opening under neither key (listed, counted)
-  --purpose <id>       (rekey-envelopes forget) totp
+  --purpose <id>       (rekey-envelopes forget) totp or transfer-identity
   --yes                (rekey-envelopes forget) record the loss
   --lose-previous      (rekey-envelopes forget, with --yes) also the rows that
-                       secretsKeyPrevious opens
+                       the ...Previous setting opens
   --json               (status, change-root status, rekey-envelopes status) as JSON
   --config <file>      the configuration file the core is started with
                        (as for bin/master.js)
@@ -996,26 +1006,21 @@ function envelopesStatus (config, row, error) {
   return out;
 }
 
-/** This core's accounts and its profile storage. */
+/** This core's accounts, its profile storage and its account storage. */
 async function localAccounts () {
-  const { getUsersLocalIndex, getStorageLayer } = require('storage');
+  const { getUsersLocalIndex, getStorageLayer, getUserAccountStorage } = require('storage');
   const byUsername = await (await getUsersLocalIndex()).getAllByUsername();
   const users = Object.entries(byUsername).map(([username, id]) => ({ id, username }));
-  return { users, profileStorage: (await getStorageLayer()).profile };
+  return { users, profileStorage: (await getStorageLayer()).profile, accountStorage: await getUserAccountStorage() };
 }
 
-/** Walks the stored envelopes of a purpose on this core (TOTP secrets only so far). */
+/** Walks the stored envelopes of a purpose on this core: TOTP secrets (profiles), transfer identities (account fields). */
 async function walkPurpose (id, accounts, keys, mode, opts = {}) {
-  if (id !== 'totp') throw new Error('not a purpose this release re-keys: ' + id);
-  const { walkTotpSecrets } = require('../components/business/src/keys/envelopeRekey.ts');
-  return await walkTotpSecrets({
-    profileStorage: accounts.profileStorage,
-    users: accounts.users,
-    keys,
-    mode,
-    onProgress: (n) => console.error(`  ${id}: ${n} accounts read`),
-    ...opts
-  });
+  const rekey = require('../components/business/src/keys/envelopeRekey.ts');
+  const common = { users: accounts.users, keys, mode, onProgress: (n) => console.error(`  ${id}: ${n} accounts read`), ...opts };
+  if (id === 'totp') return await rekey.walkTotpSecrets({ profileStorage: accounts.profileStorage, ...common });
+  if (id === 'transfer-identity') return await rekey.walkTransferIdentities({ accountStorage: accounts.accountStorage, ...common });
+  throw new Error('not a purpose this release re-keys: ' + id);
 }
 
 /** The row of this core, as read (`raw`) and parsed. */
@@ -1072,6 +1077,67 @@ function coresEnvelopeState (rows, coreIds, id, cur) {
   });
 }
 
+/**
+ * The open transfers waiting for their beneficiary mail sent once more with links under the link key in effect,
+ * during a re-key of the identities, from each core's sweep (`key-root/links/<core>`): a report counts when made
+ * after the core's last start; a `released` one (of a change of the key root) only when made after the latest start
+ * of the re-key on a core (`rows`: the envelopes rows). `done` as `change-root status` judges it.
+ */
+async function identityLinksBlock (kv, coreIds, rows) {
+  const starts = [...rows.values()].map((r) => r?.purposes?.['transfer-identity']?.rekey?.startedAt).filter((n) => typeof n === 'number');
+  try {
+    const links = await keyRootGuard.transferLinksState(kv, coreIds, 0, starts.length > 0 ? Math.max(...starts) : 0);
+    return {
+      waiting: links.waiting,
+      complete: links.complete,
+      done: links.done,
+      cores: links.cores.map((c) => {
+        const listed = c.listed ? {} : { listed: false };
+        if (c.report == null) return { id: c.id, reported: false, ...listed };
+        const r = c.report;
+        return {
+          id: c.id,
+          reported: true,
+          waiting: r.waiting,
+          renews: r.renews,
+          ...(r.off === true ? { off: true } : {}),
+          ...(r.dryRun === true ? { dryRun: true } : {}),
+          ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
+          ...(r.mailOff > 0 ? { mailOff: r.mailOff } : {}),
+          ...(r.released === true ? { released: true } : {}),
+          at: r.at,
+          ...listed
+        };
+      })
+    };
+  } catch (err) {
+    return { done: false, error: err?.message ?? String(err) };
+  }
+}
+
+function printIdentityLinks (t) {
+  if (t.error != null) {
+    console.log('  transfer links mailed again: not read (' + t.error + ')');
+    return;
+  }
+  console.log('  open transfers waiting for their beneficiary mail sent once more with links under the new link key (from each ' +
+    'core\'s auto-deletion sweep): ' + t.waiting + (t.complete ? '' : ', not every core counted'));
+  for (const core of t.cores) {
+    let line = '    ' + core.id + ': ';
+    if (core.reported === false) line += 'no sweep pass since its last start';
+    else if (core.off === true) line += 'auto-deletion off there (no transfer runs), last pass at ' + iso(core.at);
+    else if (core.released === true) line += 'no link to mail again there (released), since ' + iso(core.at);
+    else if (core.renews === false) line += 'CANNOT mail links again (its identity key is not dedicated), ' + core.waiting + ' waiting, last pass at ' + iso(core.at);
+    else line += core.waiting + ' waiting, last pass at ' + iso(core.at);
+    if (core.dryRun === true) line += ' (DRY RUN there: nothing is mailed)';
+    if (core.unprocessed > 0) line += '; ' + core.unprocessed + ' account(s) not processed in that pass';
+    if (core.mailOff > 0) line += '; ' + core.mailOff + ' transfer(s) cannot be mailed: the mail kind is off';
+    if (core.listed === false) line += ' (no core-info row: a former core, not counted)';
+    console.log(line);
+  }
+  console.log('  ' + TRANSFER_LINKS_CADENCE);
+}
+
 const CORE_ENVELOPE_STATE = {
   done: 'done (the key in effect here, no re-key open)',
   open: 're-key OPEN (run `node bin/keys.js rekey-envelopes run` on that core)',
@@ -1085,9 +1151,14 @@ async function rekeyEnvelopesCommand (config, args) {
   const coreId = String(config.get('core:id') || 'single');
   // The keys of the envelopes are this command's to check and record: not compared with the row here.
   const checked = await keyRootGuard.keyRootBeforeTool({ kv, config, tool: 'bin/keys.js rekey-envelopes', envelopes: false, pinsRequired: args.sub === 'status' ? false : undefined });
-  const ids = args.purposes ?? (args.purpose != null ? [args.purpose] : ek.ENVELOPE_PURPOSE_IDS);
+  let ids = args.purposes ?? (args.purpose != null ? [args.purpose] : ek.ENVELOPE_PURPOSE_IDS);
   const keysOf = {};
   for (const id of ids) keysOf[id] = ek.envelopeKeysOf(config, id);
+  // `run` without a list: the purposes whose former key this configuration holds (none: each one is refused below).
+  if (args.sub === 'run' && args.purposes == null) {
+    const held = ids.filter((id) => keysOf[id].previous != null);
+    if (held.length > 0) ids = held;
+  }
   const check = (key) => key == null ? null : ek.envelopeKeyCheck(key);
   const spec = (id) => ek.ENVELOPE_PURPOSES[id];
 
@@ -1120,7 +1191,7 @@ async function rekeyEnvelopesCommand (config, args) {
     console.log('Wrote ' + out + ' (mode 0600) with: ' + settings.map((s) => s.setting).join(', ') + '.');
     for (const l of lines) console.log(l.slice(2));
     console.log('Next: copy these settings into the configuration of every core, the same on every core, and restart them in any order ' +
-      '(from its restart a core reads the stored secrets under both keys and writes under the new one); then on every core ' +
+      '(from its restart a core reads the stored envelopes under both keys and writes under the new one); then on every core ' +
       '`node bin/keys.js rekey-envelopes run --dry-run` and `run`; once `rekey-envelopes status` shows every core done, remove the ' +
       'previous key from every core. Archive the previous key offline with the backups made under it.');
     return 0;
@@ -1161,6 +1232,12 @@ async function rekeyEnvelopesCommand (config, args) {
       // A row under neither key is not helped by the previous key: it does not hold its removal.
       p.removable = k.previous != null && counted.length > 0 && counted.every((c) => c.state === 'done') &&
         walk.previous === 0 && walk.failed.length === 0;
+      // The transfer links are derived from the identity key: the links mailed under the former one verify while it
+      // is set, and each core's sweep mails the beneficiary once more; the previous key waits for them.
+      if (id === 'transfer-identity' && k.previous != null) {
+        p.transferLinks = await identityLinksBlock(kv, coreIds, rows);
+        if (p.transferLinks.done !== true) p.removable = false;
+      }
       out.purposes[id] = p;
     }
     if (args.json) {
@@ -1185,9 +1262,13 @@ async function rekeyEnvelopesCommand (config, args) {
           (c.rekey?.doneAt != null ? ', done at ' + iso(c.rekey.doneAt) : '') +
           (c.listed === false ? ' (no core-info row: a former core, not counted)' : ''));
       }
+      if (p.transferLinks != null) printIdentityLinks(p.transferLinks);
       if (p.previousSet) {
         console.log('  ' + spec(id).previousSetting + ' can be removed from every core: ' +
-          (p.removable ? 'the case now.' : 'not yet (every core done, and nothing left under the previous key on this core).') +
+          (p.removable
+            ? 'the case now.'
+            : 'not yet (every core done, and nothing left under the previous key on this core' +
+              (p.transferLinks != null ? '; every core reports no transfer waiting for its links mailed again' : '') + ').') +
           (p.removable && t.unopened > 0 ? ` (${t.unopened} row(s) of this core opening under neither key are not helped by it.)` : ''));
       }
     }
@@ -1292,7 +1373,9 @@ async function rekeyEnvelopesCommand (config, args) {
     const lost = walk.unopened.length + underPrevious;
     const notRead = walk.failed.length;
     console.log(`${spec(id).title}: ${lost} row(s) of this core do not open under the key in effect (of ${walk.accounts} account(s)); ` +
-      'their users sign in with a recovery code and enrol again.');
+      (id === 'totp'
+        ? 'their users sign in with a recovery code and enrol again.'
+        : 'they read as no identity: the mails name the beneficiary by address only until the holder gives the name again.'));
     if (underPrevious > 0) {
       console.log(`  ${underPrevious} of them open under ${spec(id).previousSetting}: with this configuration, \`node bin/keys.js rekey-envelopes run\` ` +
         '(once this core has started with it) moves them to the key in effect without loss. To record them as lost all the same, add --lose-previous.');

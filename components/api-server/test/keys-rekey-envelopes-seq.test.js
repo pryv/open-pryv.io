@@ -14,8 +14,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * `bin/keys.js rekey-envelopes` on this engine's stores: the stored TOTP
- * secrets moved to a new key of their own with the core running, without
- * losing an enrolment; the start rule of the per-core row; the refusals; the
+ * secrets and account-transfer identities moved to new keys of their own with
+ * the core running, without losing an enrolment or an identity; the start rule
+ * of the per-core row; the refusals; the
  * restore of a backup made before the re-key; the API with two keys; the
  * platform store of a core refused at its start. Other accounts of the suite may
  * hold TOTP secrets under keys of their own (tests that set one): they open
@@ -244,7 +245,7 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     // the same authenticator, with the new key only
     await codeAccepted(totpUser, { secretsKey: b64(K_NEW) });
     // status: this core done, nothing left under the previous key
-    const status = runCli(['rekey-envelopes', 'status', '--json'], env);
+    const status = runCli(['rekey-envelopes', 'status', '--json', '--purposes', 'totp'], env);
     assert.equal(status.status, foreign.length > 0 ? 2 : 0, status.stdout + status.stderr);
     const parsed = JSON.parse(status.stdout).purposes.totp;
     assert.equal(parsed.thisCore.underPrevious, 0);
@@ -253,7 +254,7 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     // rows opening under neither key (accepted) do not hold the removal
     if (parsed.cores.filter((c) => c.listed !== false).length === 1) assert.equal(parsed.removable, true);
     assertNoSecret(status.stdout + status.stderr, 'status');
-    const text = runCli(['rekey-envelopes', 'status'], env);
+    const text = runCli(['rekey-envelopes', 'status', '--purposes', 'totp'], env);
     assert.match(text.stdout, new RegExp(coreId + ': done'));
     // `bin/keys.js status` shows the state
     const keysStatus = runCli(['status', '--json'], env);
@@ -317,13 +318,13 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     assert.ok(e.rekey.doneAt > 0);
     assert.ok(e.rekey.acceptedUnopened >= 1);
     // status: the accepted row still listed (exit 2), and the previous key can be removed
-    const st = runCli(['rekey-envelopes', 'status', '--json'], env);
+    const st = runCli(['rekey-envelopes', 'status', '--json', '--purposes', 'totp'], env);
     assert.equal(st.status, 2, st.stdout + st.stderr);
     const stTotp = JSON.parse(st.stdout).purposes.totp;
     assert.ok(stTotp.thisCore.unopened >= 1);
     assert.equal(stTotp.cores.find((c) => c.id === coreId).state, 'done');
     if (stTotp.cores.filter((c) => c.listed !== false).length === 1) assert.equal(stTotp.removable, true, JSON.stringify(stTotp));
-    assert.match(runCli(['rekey-envelopes', 'status'], env).stdout, /can be removed from every core: (the case now\. \(\d+ row\(s\) of this core opening under neither key are not helped by it\.\)|not yet)/);
+    assert.match(runCli(['rekey-envelopes', 'status', '--purposes', 'totp'], env).stdout, /can be removed from every core: (the case now\. \(\d+ row\(s\) of this core opening under neither key are not helped by it\.\)|not yet)/);
     assertNoSecret(left.stdout + left.stderr + accepted.stdout + accepted.stderr, 'run (damaged row)');
     // back to the stock configuration (its key derived from the root, the same key)
     await boot();
@@ -744,6 +745,286 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     } finally {
       if (rqliteProcess.isRunning()) await rqliteProcess.stop(quiet, quiet);
     }
+  });
+});
+
+describe('[KREI] bin/keys.js rekey-envelopes: the account-transfer identities moved to a new key', function () {
+  this.timeout(0);
+
+  const { walkTransferIdentities } = require('business/src/keys/envelopeRekey.ts');
+  const { createAutoDeletionState, IDENTITY_FIELD, identityContext } = require('business/src/autoDeletion/state.ts');
+  const { decryptJson } = require('business/src/acme/AtRestEncryption.ts');
+  const ENV_ID = 'account__autoDeletion__transfer__identitySecretsKey';
+  const ENV_ID_PREV = 'account__autoDeletion__transfer__identitySecretsKeyPrevious';
+  let platformDB, config, coreId, rowKey, savedRow, accountStorage, state, tmp, K_DEF, K_NEW, K_OTHER, users, all, foreign, secrets;
+  const b64 = (k) => k.toString('base64');
+  const identityOf = (k, p = null) => ({ 'account:autoDeletion:transfer:identitySecretsKey': k == null ? null : b64(k), 'account:autoDeletion:transfer:identitySecretsKeyPrevious': p == null ? null : b64(p) });
+  const envOf = (k, p = null) => ({ [ENV_ID]: k == null ? '' : b64(k), [ENV_ID_PREV]: p == null ? '' : b64(p) });
+  const entry = async () => parseEnvelopesRow(await platformDB.getPlatformKv(rowKey))?.purposes?.['transfer-identity'] ?? null;
+  const history = (u) => accountStorage.getAccountFieldHistory(u.id, IDENTITY_FIELD);
+  async function boot (overrides = {}) {
+    const reader = { get: (k) => (Object.prototype.hasOwnProperty.call(overrides, k) ? overrides[k] : config.get(k)) };
+    const out = { log: [], warn: [] };
+    await keyRootAtBoot({ kv: platformDB, config: reader, coreId, log: (m) => out.log.push(m), warn: (m) => out.warn.push(m) });
+    return out;
+  }
+  async function refused (promise) {
+    try { await promise; } catch (err) { return err; }
+    assert.fail('the start should have been refused');
+  }
+  function assertNoSecret (text, what) {
+    for (const s of secrets) assert.ok(!text.includes(s), what + ' prints a secret');
+  }
+  const ids = (k) => ({ current: k, previous: null });
+  /** Every account of this core's identities back under the stock key (`from`: where they are now). */
+  async function homeFrom (from) {
+    await walkTransferIdentities({ accountStorage, users: all, keys: { current: K_DEF, previous: from }, mode: 'run' });
+  }
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    platformDB = require('storages').platformDB;
+    accountStorage = require('storages').userAccountStorage;
+    state = createAutoDeletionState(accountStorage);
+    config = getConfigSync();
+    coreId = String(config.get('core:id') || 'single');
+    rowKey = envelopesRowKey(coreId);
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-rekey-id-'));
+    K_DEF = envelopeKeysOf(config, 'transfer-identity').current;
+    assert.ok(K_DEF != null, 'the test configuration has an identity key (derived from its root)');
+    K_NEW = crypto.randomBytes(32);
+    K_OTHER = crypto.randomBytes(32);
+    savedRow = await platformDB.getPlatformKv(rowKey);
+    await platformDB.deletePlatformKv(rowKey);
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
+    const fixtures = getNewFixture();
+    users = [];
+    for (const [kind, identity] of [['named', { name: 'Ada Example', dateOfBirth: '1970-01-01' }], ['dob', { dateOfBirth: '1980-05-17' }], ['none', null]]) {
+      const username = 'krei' + kind + cuid().slice(-8).toLowerCase();
+      const user = await fixtures.user(username);
+      const u = { id: user.attrs.id, username, kind, identity };
+      if (identity != null) await state.setIdentity(u.id, identity, K_DEF, 'krei-test');
+      users.push(u);
+    }
+    const { getUsersLocalIndex } = require('storage');
+    all = Object.entries(await (await getUsersLocalIndex()).getAllByUsername()).map(([username, id]) => ({ id, username }));
+    foreign = (await walkTransferIdentities({ accountStorage, users: all, keys: ids(K_DEF), mode: 'count' })).unopened;
+    secrets = [];
+    for (const k of [K_DEF, K_NEW, K_OTHER]) secrets.push(b64(k), k.toString('hex'), k.toString('base64url'));
+    for (const u of users) if (u.identity != null) secrets.push(await accountStorage.getAccountField(u.id, IDENTITY_FIELD), ...Object.values(u.identity));
+  });
+
+  after(async () => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    if (savedRow == null) await platformDB.deletePlatformKv(rowKey);
+    else await platformDB.setPlatformKv(rowKey, savedRow);
+  });
+
+  it('[KREI1] the whole procedure: `prepare` for the identities, dual read from the restart, a dry run that changes nothing, the run in place, the previous key removed: every identity reads the same', async () => {
+    const out = path.join(tmp, 'rekey-id.yml');
+    const prep = runCli(['rekey-envelopes', 'prepare', '--out', out, '--purposes', 'transfer-identity']);
+    assert.equal(prep.status, 0, prep.stdout + prep.stderr);
+    assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+    const parsed = yaml.load(fs.readFileSync(out, 'utf8'));
+    assert.equal(parsed.services, undefined, 'the TOTP purpose left out');
+    const fragment = parsed.account.autoDeletion.transfer;
+    assert.equal(fragment.identitySecretsKeyPrevious, b64(K_DEF), 'the previous key is the key the identities are under');
+    K_NEW = Buffer.from(fragment.identitySecretsKey, 'base64');
+    assert.equal(K_NEW.length, 32);
+    secrets.push(b64(K_NEW), K_NEW.toString('hex'));
+    assertNoSecret(prep.stdout + prep.stderr, 'prepare');
+    const env = envOf(K_NEW, K_DEF);
+    const accept = foreign.length > 0 ? ['--accept-unopened'] : [];
+
+    // the run before the restart: refused
+    const early = runCli(['rekey-envelopes', 'run', '--purposes', 'transfer-identity'], env);
+    assert.equal(early.status, 2, early.stdout + early.stderr);
+    assert.match(early.stderr, /no re-key of the account-transfer identities .* is recorded for this core/);
+    // the restart: the re-key opens; the identities read under both keys
+    const started = await boot(identityOf(K_NEW, K_DEF));
+    assert.match(started.log.join('\n'), /a re-key of the account-transfer identities is open on this core/);
+    const named = users.find((u) => u.kind === 'named');
+    assert.deepEqual(await state.getIdentity(named.id, [K_NEW, K_DEF]), named.identity);
+    // `run` without --purposes: only the purpose whose former key this configuration holds
+    const dryBefore = await Promise.all(users.map(history));
+    const rowBefore = await platformDB.getPlatformKv(rowKey);
+    const dry = runCli(['rekey-envelopes', 'run', '--dry-run'], env);
+    assert.equal(dry.status, foreign.length > 0 ? 2 : 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /account-transfer identities: dry run, nothing written: \d+ would be sealed again/);
+    assert.doesNotMatch(dry.stdout, /TOTP secrets/, 'the TOTP purpose is not walked');
+    assert.deepEqual(await Promise.all(users.map(history)), dryBefore, 'a dry run changes nothing');
+    assert.equal(await platformDB.getPlatformKv(rowKey), rowBefore);
+
+    const run = runCli(['rekey-envelopes', 'run', ...accept], env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.ok(Number(/sealed again (\d+)/.exec(run.stdout)[1]) >= 2, run.stdout);
+    assert.match(run.stdout, /left under the previous key 0/);
+    assert.match(run.stdout, /The re-key of the account-transfer identities is recorded done on this core/);
+    assertNoSecret(run.stdout + run.stderr, 'run');
+    for (const [i, u] of users.entries()) {
+      const after = await history(u);
+      if (u.identity == null) {
+        assert.deepEqual(after, dryBefore[i], 'no identity: nothing written');
+        continue;
+      }
+      assert.equal(after.length, 1, 'one version: no history kept');
+      assert.deepEqual([after[0].time, after[0].createdBy], [dryBefore[i][0].time, dryBefore[i][0].createdBy], 'same time and author');
+      assert.deepEqual(decryptJson(after[0].value, K_NEW, identityContext(u.id)), u.identity);
+      assert.throws(() => decryptJson(after[0].value, K_DEF, identityContext(u.id)), /authentication failed/);
+    }
+    const done = await entry();
+    assert.ok(done.rekey.doneAt > 0 && done.rekey.left === 0, JSON.stringify(done));
+    assert.equal(parseEnvelopesRow(await platformDB.getPlatformKv(rowKey)).purposes.totp.rekey, undefined, 'the TOTP purpose untouched');
+
+    // status: this core done; the transfer links of every core not reported since this start: not removable yet
+    const status = runCli(['rekey-envelopes', 'status', '--json', '--purposes', 'transfer-identity'], env);
+    assert.equal(status.status, foreign.length > 0 ? 2 : 0, status.stdout + status.stderr);
+    const p = JSON.parse(status.stdout).purposes['transfer-identity'];
+    assert.equal(p.thisCore.underPrevious, 0);
+    assert.equal(p.cores.find((c) => c.id === coreId).state, 'done');
+    assert.ok(p.transferLinks != null, status.stdout);
+    if (p.transferLinks.done !== true) assert.equal(p.removable, false, 'waits for the links mailed again');
+    assertNoSecret(status.stdout + status.stderr, 'status');
+    assert.equal(JSON.parse(runCli(['status', '--json'], env).stdout).envelopes['transfer-identity'].rekey, 'done');
+
+    // the previous key removed: the start passes, the identities read under the new key alone; a second run re-seals nothing
+    await boot(identityOf(K_NEW));
+    for (const u of users) if (u.identity != null) assert.deepEqual(await state.getIdentity(u.id, [K_NEW]), u.identity);
+    const again = runCli(['rekey-envelopes', 'run', '--purposes', 'transfer-identity', ...accept], env);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /sealed again 0,/);
+
+    // the trail record: check values and counts only, no account id
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keys.envelopesRekeyed'] }]] }] }))
+        .map((e) => e.content.record);
+      const rec = records.find((r) => r.purposes?.['transfer-identity']?.resealed >= 2);
+      assert.ok(rec != null, JSON.stringify(records));
+      assert.equal(rec.purposes['transfer-identity'].from, envelopeKeyCheck(K_DEF));
+      assert.equal(rec.purposes['transfer-identity'].to, envelopeKeyCheck(K_NEW));
+      const text = JSON.stringify(records);
+      assertNoSecret(text, 'the trail');
+      for (const u of users) assert.ok(!text.includes(u.id), 'no account id in the trail');
+    }
+
+    // the way back to the stock key, for what follows
+    await boot(identityOf(K_DEF, K_NEW));
+    const back = runCli(['rekey-envelopes', 'run', '--purposes', 'transfer-identity', ...accept], envOf(K_DEF, K_NEW));
+    assert.equal(back.status, 0, back.stdout + back.stderr);
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
+    for (const u of users) if (u.identity != null) assert.deepEqual(await state.getIdentity(u.id, K_DEF), u.identity);
+  });
+
+  it('[KREI2] the start guard of the identities: a key replaced without its former value is refused; `forget` records the loss and the core starts', async () => {
+    const err = await refused(boot(identityOf(K_OTHER)));
+    assert.match(err.message, /the key of the account-transfer identities changed and its former value is not in account\.autoDeletion\.transfer\.identitySecretsKeyPrevious/);
+    assert.match(err.message, /forget --purpose transfer-identity --yes/);
+    assertNoSecret(err.message, 'the refusal');
+    const dry = runCli(['rekey-envelopes', 'forget', '--purpose', 'transfer-identity'], envOf(K_OTHER));
+    assert.equal(dry.status, 2, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /[1-9]\d* row\(s\) of this core do not open under the key in effect .*they read as no identity/);
+    const yes = runCli(['rekey-envelopes', 'forget', '--purpose', 'transfer-identity', '--yes'], envOf(K_OTHER));
+    assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+    const e = await entry();
+    assert.equal(e.key, envelopeKeyCheck(K_OTHER));
+    assert.ok(e.rekey.lossAccepted >= 2, JSON.stringify(e));
+    await boot(identityOf(K_OTHER));
+    assertNoSecret(dry.stdout + dry.stderr + yes.stdout + yes.stderr, 'forget');
+    // `forget` moved nothing: the way back finds the identities under the stock key
+    await boot(identityOf(K_DEF, K_OTHER));
+    const home = runCli(['rekey-envelopes', 'run', '--purposes', 'transfer-identity', '--accept-unopened'], envOf(K_DEF, K_OTHER));
+    assert.equal(home.status, 0, home.stdout + home.stderr);
+    assert.match(home.stdout, /sealed again 0,/);
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
+  });
+
+  it('[KREI3] races on this engine: an identity given again by the holder between the read and the write is kept; one erased stays erased', async () => {
+    const u = users.find((x) => x.kind === 'named');
+    const keys = { current: K_NEW, previous: K_DEF };
+    try {
+      const raced = await walkTransferIdentities({
+        accountStorage,
+        users: [u],
+        keys,
+        mode: 'run',
+        beforeWrite: async () => { await state.setIdentity(u.id, { name: 'Ada Given Again' }, K_NEW, 'krei-holder'); }
+      });
+      assert.deepEqual([raced.resealed, raced.changedMeanwhile, raced.current], [0, 1, 1]);
+      assert.deepEqual(await state.getIdentity(u.id, K_NEW), { name: 'Ada Given Again' }, 'the identity given meanwhile kept');
+      await state.setIdentity(u.id, u.identity, K_DEF, 'krei-test');
+      const erased = await walkTransferIdentities({ accountStorage, users: [u], keys, mode: 'run', beforeWrite: async () => { await state.eraseIdentity(u.id); } });
+      assert.equal(erased.resealed, 0);
+      assert.equal(await accountStorage.getAccountField(u.id, IDENTITY_FIELD), null, 'an erased identity stays erased');
+    } finally {
+      await state.setIdentity(u.id, u.identity, K_DEF, 'krei-test');
+    }
+  });
+
+  it('[KRER3] a restore of a backup made before the re-key: the identity sealed again under the key in effect with the previous key set (same id and another id), kept and reported without it', async () => {
+    const BackupOrchestrator = require('business/src/backup/BackupOrchestrator.ts').default;
+    const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
+    const backupIO = require('storages/interfaces/backup/index.ts');
+    const u = users.find((x) => x.kind === 'named');
+    const backedUp = await accountStorage.getAccountField(u.id, IDENTITY_FIELD);
+    assert.equal(classifyEnvelope(backedUp, { current: K_DEF, previous: null }, identityContext(u.id)), 'current', 'backed up under the former key');
+    const dir = fs.mkdtempSync(path.join(tmp, 'krer3-'));
+    const backup = new BackupOrchestrator();
+    await backup.init();
+    await backup.backupUser(u.id, backupIO.createFilesystemBackupWriter(dir, { maxChunkSize: 50 * 1024 * 1024, compress: true }));
+    const restoreWith = async (current, previous) => {
+      const logs = { warn: [], info: [] };
+      const reader = backupIO.createFilesystemBackupReader(dir, {});
+      const restore = await new RestoreOrchestrator().init();
+      restore.transferIdentityKey = current;
+      restore.transferIdentityKeyPrevious = previous;
+      // the orchestrator's logger, its warnings and infos captured
+      restore.logger = Object.assign(Object.create(restore.logger), { warn: (m) => logs.warn.push(m), info: (m) => logs.info.push(m) });
+      try {
+        await restore.restoreUser(u.id, reader, { overwrite: true, skipPlatform: true });
+      } finally {
+        await reader.close();
+      }
+      return logs;
+    };
+    try {
+      // without the previous key: kept as it is, reported
+      const asIs = await restoreWith(K_NEW, null);
+      assert.equal(await accountStorage.getAccountField(u.id, IDENTITY_FIELD), backedUp);
+      assert.match(asIs.warn.join('\n'), new RegExp('the transfer identity of user ' + u.id + ' opens under neither the identity key in effect nor a previous one'));
+      // with it: sealed again under the key in effect, bound to the account
+      const resealed = await restoreWith(K_NEW, K_DEF);
+      const stored = await accountStorage.getAccountField(u.id, IDENTITY_FIELD);
+      assert.deepEqual(decryptJson(stored, K_NEW, identityContext(u.id)), u.identity);
+      assert.match(resealed.info.join('\n'), /was sealed again under the identity key in effect/);
+      assertNoSecret(asIs.warn.join('\n') + resealed.info.join('\n'), 'the restore report');
+      // under another id (method level): opened under the previous key with the source id, sealed under the key in effect with the target's
+      const orchestrator = new RestoreOrchestrator();
+      orchestrator.logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
+      orchestrator.transferIdentityKey = K_NEW;
+      orchestrator.transferIdentityKeyPrevious = K_DEF;
+      const [moved] = await orchestrator._rebindIdentityFields([{ field: IDENTITY_FIELD, value: backedUp, time: 1, createdBy: 'x' }], u.id, 'krer3-target');
+      assert.deepEqual(decryptJson(moved.value, K_NEW, identityContext('krer3-target')), u.identity);
+      assert.deepEqual([moved.time, moved.createdBy], [1, 'x']);
+    } finally {
+      await state.setIdentity(u.id, u.identity, K_DEF, 'krei-test');
+    }
+  });
+
+  it('[KREI4] nothing moved off the stock key is left behind by this suite', async () => {
+    // a failed test above may have left identities under K_NEW or K_OTHER: back under the stock key
+    await homeFrom(K_NEW);
+    await homeFrom(K_OTHER);
+    const count = await walkTransferIdentities({ accountStorage, users: all, keys: ids(K_DEF), mode: 'count' });
+    assert.deepEqual(count.unopened.sort(), [...foreign].sort(), 'only the identities of other tests under keys of their own');
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
   });
 });
 

@@ -76,6 +76,15 @@ export interface UserAccountStorage {
   setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<AccountFieldEntry>;
   getAccountFieldHistory (userId: string, field: string, limit?: number): Promise<AccountFieldHistoryEntry[]>;
   deleteAccountField (userId: string, field: string): Promise<void>;
+  /**
+   * Replaces in place the current value of `field` (its latest version) with
+   * `next`, only while it is `expected` (compared as stored, JSON); the
+   * version keeps its time and author, no version is added. True when that
+   * one version was written; false (nothing written) when the value changed
+   * or the field is gone. For a value sealed again under another key, which
+   * must not read as a change by the holder.
+   */
+  rewriteAccountFieldValue (userId: string, field: string, expected: unknown, next: unknown): Promise<boolean>;
 
   // Migration methods
   /** Store key-values as values, `storeKeyValuesFormat` set: the same form on every engine. */
@@ -130,6 +139,8 @@ const UserAccountStorage: UserAccountStorage = {
   async getAccountFieldHistory (userId: string, field: string, limit?: number): Promise<AccountFieldHistoryEntry[]> { throw new Error('Not implemented'); },
 
   async deleteAccountField (userId: string, field: string): Promise<void> { throw new Error('Not implemented'); },
+
+  async rewriteAccountFieldValue (userId: string, field: string, expected: unknown, next: unknown): Promise<boolean> { throw new Error('Not implemented'); },
 
   // --- Migration methods --- //
 

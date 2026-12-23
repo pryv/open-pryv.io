@@ -1994,7 +1994,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
     'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'services.mfa.methods.totp.secretsKeyPrevious',
-    'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
+    'account.autoDeletion.transfer.identitySecretsKey', 'account.autoDeletion.transfer.identitySecretsKeyPrevious',
+    'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'custom.dataStores.*.settings'
   ]],
   [SECRET, ['cluster.peerKey']],
@@ -2092,6 +2093,7 @@ export const NEVER_IN_STORE: Readonly<Record<string, string>> = Object.freeze({
   'services.mfa.methods.totp.secretsKey': 'an at-rest key',
   'services.mfa.methods.totp.secretsKeyPrevious': 'an at-rest key (the previous one)',
   'account.autoDeletion.transfer.identitySecretsKey': 'an at-rest key',
+  'account.autoDeletion.transfer.identitySecretsKeyPrevious': 'an at-rest key (the previous one)',
   'accountErasure.ledger.hmacKey': 'a ledger key',
   'cluster.peerKey': 'a core-to-core key',
   'auth.filesReadTokenSecret': 'a file token key',

@@ -208,6 +208,42 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
       });
     });
 
+    describe('rewriteAccountFieldValue()', () => {
+      it('[KRES1] replaces the current value in place only while it is the expected one: same time and author, no new version, false when changed or gone', async () => {
+        const uId = await newId();
+        await storage.setAccountField(uId, 'sealed', 'envelope-old-v1', 'holder-early', 1000);
+        await storage.setAccountField(uId, 'sealed', 'envelope-old-v2', 'holder', 2000);
+        await storage.setAccountField(uId, 'other', 'envelope-old-v2', 'holder', 2000);
+        // not the current value (an earlier version holds it): nothing written
+        assert.strictEqual(await storage.rewriteAccountFieldValue(uId, 'sealed', 'envelope-old-v1', 'envelope-new'), false);
+        assert.strictEqual(await storage.getAccountField(uId, 'sealed'), 'envelope-old-v2');
+        // the current value: written in place
+        assert.strictEqual(await storage.rewriteAccountFieldValue(uId, 'sealed', 'envelope-old-v2', 'envelope-new'), true);
+        assert.strictEqual(await storage.getAccountField(uId, 'sealed'), 'envelope-new');
+        const history = await storage.getAccountFieldHistory(uId, 'sealed');
+        assert.deepStrictEqual(history.map((h) => [h.value, h.time, h.createdBy]),
+          [['envelope-new', 2000, 'holder'], ['envelope-old-v1', 1000, 'holder-early']], 'same time and author, no version added');
+        assert.strictEqual(await storage.getAccountField(uId, 'other'), 'envelope-old-v2', 'another field with the same value untouched');
+        // changed meanwhile: false, nothing written
+        assert.strictEqual(await storage.rewriteAccountFieldValue(uId, 'sealed', 'envelope-old-v2', 'envelope-newer'), false);
+        assert.strictEqual(await storage.getAccountField(uId, 'sealed'), 'envelope-new');
+        // gone: false, nothing written
+        await storage.deleteAccountField(uId, 'sealed');
+        assert.strictEqual(await storage.rewriteAccountFieldValue(uId, 'sealed', 'envelope-new', 'envelope-newer'), false);
+        assert.strictEqual(await storage.getAccountField(uId, 'sealed'), null);
+        // another account with the same value: untouched
+        const other = await newId();
+        await storage.setAccountField(other, 'sealed', 'envelope-new', 'holder', 3000);
+        await storage.setAccountField(uId, 'sealed', 'envelope-new', 'holder', 3000);
+        assert.strictEqual(await storage.rewriteAccountFieldValue(uId, 'sealed', 'envelope-new', 'envelope-mine'), true);
+        assert.strictEqual(await storage.getAccountField(other, 'sealed'), 'envelope-new');
+        if (cleanupFn) {
+          await cleanupFn(uId);
+          await cleanupFn(other);
+        }
+      });
+    });
+
     describe('migration methods', () => {
       it('_exportAll() must return passwords and storeKeyValues', async () => {
         const uId = await newId();
