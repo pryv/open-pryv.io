@@ -1155,5 +1155,44 @@ describe('[OCLI] operator CLI: registry clients', () => {
         Object.assign(cli.cliEnv, saved);
       }
     });
+
+    it('[OCCF1] every command that checks its flags takes --config <file> (the core\'s configuration): bind, unbind, update and the others run with it; bare, it is refused', async () => {
+      const platform = fakePlatform();
+      const cfg = ['--config', '/etc/pryv/core.yml'];
+      assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.cfg', cfg))).error, null);
+      const saved = { ...cli.cliEnv };
+      cli.cliEnv.localUserId = async (u) => (u === 'alice' ? 'u-alice' : null);
+      cli.cliEnv.config = async () => ({ get: (k) => (k === 'core:id' ? 'core-a' : undefined) });
+      cli.cliEnv.auditBound = async () => {};
+      cli.cliEnv.auditUnbound = async () => {};
+      cli.cliEnv.liveRegistryGrant = async () => false;
+      cli.cliEnv.purgeClientGrants = async () => ({ grants: 0, sessions: 0, accesses: 0, accounts: 0, refreshTokens: 0 });
+      try {
+        let r = await capture(() => cli.runBind(platform, cli.parseArgs(['bind', 'Cli.cfg', '--username', 'alice', ...cfg]), getClient));
+        assert.equal(r.error, null, r.error?.message);
+        assert.match(r.out, /client bound: Cli.cfg serves alice/);
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.cfg', ...cfg])));
+        assert.equal(r.error, null, r.error?.message);
+        assert.match(r.out, /binding released: Cli.cfg/);
+        r = await run(cli.runUpdate, platform, ['update', 'Cli.cfg', '--name', 'Configured', ...cfg]);
+        assert.equal(r.error, null, r.error?.message);
+        assert.equal((await getClient(platform, 'Cli.cfg')).clientName, 'Configured');
+        r = await capture(() => cli.runPurgeGrants(platform, cli.parseArgs(['purge-grants', 'Cli.cfg', '--yes', ...cfg]), cli.cliEnv.purgeClientGrants));
+        assert.equal(r.error, null, r.error?.message);
+        // The others refuse for their own reasons, never the flag.
+        for (const [fn, argv] of [
+          [cli.runCreate, ['create', 'nobody', '--redirect-uri', REDIRECT, ...cfg]],
+          [cli.runRotateSecret, ['rotate-secret', 'Cli.cfg', ...cfg]],
+          [cli.runRejectSubmission, ['reject-submission', 'Cli.cfg', '--digest', 'd', '--reason', 'r', ...cfg]],
+        ]) {
+          const res = fn === cli.runRejectSubmission ? await capture(() => fn(platform, cli.parseArgs(argv))) : await run(fn, platform, argv);
+          assert.doesNotMatch(res.error?.message ?? '', /--config/, argv[0]);
+        }
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.cfg', '--config'])));
+        assert.match(r.error?.message ?? '', /unbind: --config requires a value/);
+      } finally {
+        Object.assign(cli.cliEnv, saved);
+      }
+    });
   });
 });
