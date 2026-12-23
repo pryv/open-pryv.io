@@ -32,7 +32,7 @@ const yaml = require('js-yaml');
 const cuid = require('cuid');
 const { getConfigSync } = require('@pryv/boiler');
 const { childStorageEngineEnv } = require('test-helpers');
-const { keyRootAtBoot, KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+const { keyRootAtBoot, KEY_ROOT_CHECK_ROW, writeTransferLinksRow, transferLinksRowKey } = require('business/src/keys/keyRootGuard.ts');
 const { envelopeKeysOf, envelopeKeyCheck, envelopesRowKey, parseEnvelopesRow } = require('business/src/keys/envelopeKeys.ts');
 const { walkTotpSecrets, classifyEnvelope } = require('business/src/keys/envelopeRekey.ts');
 const { encrypt, decrypt } = require('business/src/acme/AtRestEncryption.ts');
@@ -885,9 +885,40 @@ describe('[KREI] bin/keys.js rekey-envelopes: the account-transfer identities mo
     assert.equal(p.thisCore.underPrevious, 0);
     assert.equal(p.cores.find((c) => c.id === coreId).state, 'done');
     assert.ok(p.transferLinks != null, status.stdout);
-    if (p.transferLinks.done !== true) assert.equal(p.removable, false, 'waits for the links mailed again');
+    assert.equal(p.transferLinks.cores.find((c) => c.id === coreId).reported, false, 'no sweep pass since this start');
+    assert.deepEqual([p.transferLinks.done, p.removable], [false, false], 'waits for the links mailed again');
     assertNoSecret(status.stdout + status.stderr, 'status');
     assert.equal(JSON.parse(runCli(['status', '--json'], env).stdout).envelopes['transfer-identity'].rekey, 'done');
+
+    // the links row of this core decides: nothing waiting since this start, or released since the re-key started
+    const linksKey = transferLinksRowKey(coreId);
+    const linksBefore = await platformDB.getPlatformKv(linksKey);
+    const single = p.cores.filter((c) => c.listed !== false).length === 1 && p.transferLinks.cores.filter((c) => c.listed !== false).length === 1;
+    const startedAt = done.rekey.startedAt;
+    assert.equal(typeof startedAt, 'number', JSON.stringify(done));
+    const withLinks = async (report) => {
+      await writeTransferLinksRow(platformDB, coreId, report);
+      const st = runCli(['rekey-envelopes', 'status', '--json', '--purposes', 'transfer-identity'], env);
+      assert.equal(st.status, foreign.length > 0 ? 2 : 0, st.stdout + st.stderr);
+      return JSON.parse(st.stdout).purposes['transfer-identity'];
+    };
+    try {
+      const counted = await withLinks({ waiting: 0, renewed: 1, renews: true, at: Date.now() });
+      assert.equal(counted.transferLinks.cores.find((c) => c.id === coreId).reported, true, JSON.stringify(counted));
+      if (single) assert.deepEqual([counted.transferLinks.done, counted.removable], [true, true], JSON.stringify(counted));
+      const waiting = await withLinks({ waiting: 1, renewed: 0, renews: true, at: Date.now() });
+      assert.deepEqual([waiting.transferLinks.done, waiting.removable], [false, false], 'a transfer still waiting holds the removal');
+      const oldRelease = await withLinks({ waiting: 0, renewed: 0, renews: false, released: true, at: startedAt - 1 });
+      assert.equal(oldRelease.transferLinks.cores.find((c) => c.id === coreId).reported, false, JSON.stringify(oldRelease));
+      assert.deepEqual([oldRelease.transferLinks.done, oldRelease.removable], [false, false], 'a release made before the re-key started is not counted');
+      const released = await withLinks({ waiting: 0, renewed: 0, renews: false, released: true, at: Date.now() });
+      if (single) assert.deepEqual([released.transferLinks.done, released.removable], [true, true], JSON.stringify(released));
+      const text = runCli(['rekey-envelopes', 'status', '--purposes', 'transfer-identity'], env);
+      if (single) assert.match(text.stdout, /identitySecretsKeyPrevious can be removed from every core: the case now/);
+    } finally {
+      if (linksBefore == null) await platformDB.deletePlatformKv(linksKey);
+      else await platformDB.setPlatformKv(linksKey, linksBefore);
+    }
 
     // the previous key removed: the start passes, the identities read under the new key alone; a second run re-seals nothing
     await boot(identityOf(K_NEW));

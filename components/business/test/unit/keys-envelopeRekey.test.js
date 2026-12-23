@@ -446,6 +446,10 @@ describe('[KRE9] stored account-transfer identities moved to a new key', () => {
       .problems.map((p) => p.path.join('.')), ['account.autoDeletion.transfer.identitySecretsKeyPrevious']);
     assert.equal(normalizeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: b64(K_OLD) } }).transfer.identitySecretsKeyPrevious, b64(K_OLD));
     assert.equal(normalizeAutoDeletionConfig({}).transfer.identitySecretsKeyPrevious, null);
+    // empty reads as not set, as the TOTP sibling's
+    assert.deepEqual(describeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: '' } }, { accessTrackingActive: true, mailOk: true, accountAppSet: true }).problems, []);
+    assert.equal(normalizeAutoDeletionConfig({ transfer: { identitySecretsKeyPrevious: '' } }).transfer.identitySecretsKeyPrevious, null);
+    assert.equal(envelopeKeysOf(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: '' }), 'transfer-identity').previous, null);
     // the keys: dedicated, derived from the root, previous
     assert.deepEqual(envelopeKeysOf(configOf({ [IDENTITY]: b64(K_NEW), [IDENTITY_PREV]: b64(K_OLD) }), 'transfer-identity'), { current: K_NEW, source: 'dedicated', previous: K_OLD });
     const derived = envelopeKeysOf(configOf({ 'auth:keyRoot': ROOT }), 'transfer-identity');

@@ -161,7 +161,9 @@ export type AccountStorage = {
 /**
  * The identity envelope of `fromUserId` re-bound to `toUserId`, for a
  * restore under another user id: the envelope is bound to its account id.
- * Throws when it does not decrypt under `fromUserId`.
+ * Throws when it does not decrypt under `fromUserId`. The restore no longer
+ * calls it (it also moves an identity from the previous key, with a round
+ * trip check, see `RestoreOrchestrator`); kept for tests of the binding.
  */
 export function rebindIdentityEnvelope (envelope: string, key: Buffer, fromUserId: string, toUserId: string): string {
   return encryptJson(decryptJson(envelope, key, identityContext(fromUserId)), key, identityContext(toUserId));

@@ -1194,6 +1194,10 @@ async function rekeyEnvelopesCommand (config, args) {
       '(from its restart a core reads the stored envelopes under both keys and writes under the new one); then on every core ' +
       '`node bin/keys.js rekey-envelopes run --dry-run` and `run`; once `rekey-envelopes status` shows every core done, remove the ' +
       'previous key from every core. Archive the previous key offline with the backups made under it.');
+    if (ids.includes('transfer-identity')) {
+      console.log('Note: the new identity key is also a new transfer link key: from the restart, each core mails the beneficiary of every ' +
+        'open transfer once more with new links (`--purposes totp` moves the TOTP secrets only).');
+    }
     return 0;
   }
 

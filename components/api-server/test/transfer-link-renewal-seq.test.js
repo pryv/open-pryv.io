@@ -475,6 +475,7 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
   it('[KREL2] a re-key of the identities (identitySecretsKeyPrevious set, no change of root): the beneficiary mail is sent once more under the new link key, the link mailed before verifies meanwhile, the count is reported and `rekey-envelopes status` waits for it', async function () {
     const crypto = require('node:crypto');
     const { transferLinkKeys, transferLinkKey, transferIdentityKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
+    const { transferVars } = require('api-server/src/methods/helpers/autoDeletion.ts');
     const { linkTokenMatches, deriveLinkToken } = require('business/src/autoDeletion/transfer.ts');
     const { envelopesRowKey } = require('business/src/keys/envelopeKeys.ts');
     const platformDB = require('storages').platformDB;
@@ -507,6 +508,16 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
         assert.deepEqual([record.claimMailsSent, record.endsAt, record.claimSalt], [opened.claimMailsSent, opened.endsAt, opened.claimSalt], 'not a claim mail; the window and the salts unchanged');
         // once
         assert.equal((await (await sweepFor([u])).run(T0 + 25 * DAY)).linksRenewed, 0);
+        // the running core's mails read an identity still under the former key (the dual read of `transferVars`)
+        await state.setIdentity(u.id, { name: 'Krel Example', dateOfBirth: '1970-01-01' }, former, 'krel-test');
+        const named = { action: 'transfer', transfer: { email: 'b@krls.example.com', identityGiven: true } };
+        const vars = await transferVars(config, u, named);
+        assert.deepEqual([vars.BENEFICIARY_NAME, vars.BENEFICIARY], ['Krel Example', 'Krel Example'], 'read under the previous key');
+      });
+      // the previous key removed before the identity moved: it reads as none (the address names the beneficiary)
+      await withInjectedConfig({ account: { autoDeletion: { transfer: { identitySecretsKey: fresh.toString('base64'), identitySecretsKeyPrevious: null } } } }, async () => {
+        const vars = await transferVars(config, u, { action: 'transfer', transfer: { email: 'b@krls.example.com', identityGiven: true } });
+        assert.deepEqual([vars.BENEFICIARY_NAME, vars.BENEFICIARY], ['', 'b@krls.example.com']);
       });
       assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: true, at: (T0 + 25 * DAY) * 1000 });
 
@@ -536,6 +547,56 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
       else await platformDB.setPlatformKv(linksKey, linksBefore);
       if (envelopesBefore == null) await platformDB.deletePlatformKv(envelopesKey);
       else await platformDB.setPlatformKv(envelopesKey, envelopesBefore);
+      forgetRecordedKeyRootsForTests();
+      await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
+      forgetRecordedKeyRootsForTests();
+    }
+  });
+
+  it('[KREL3] identitySecretsKeyPrevious removed while transfers still waited for their links: the next pass releases the row once and names the removed setting, on a platform that never changed its root and on one that did', async function () {
+    const { writeTransferLinksRow } = require('business/src/keys/keyRootGuard.ts');
+    const platformDB = require('storages').platformDB;
+    const coreId = require('platform').platform.coreId;
+    await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
+    const mine = String(config.get('core:id') ?? 'single');
+    const linksKey = transferLinksRowKey(mine);
+    const row = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    const linksBefore = await platformDB.getPlatformKv(linksKey);
+    const c1 = keyRootCheck(readKeyRoot(config).ikm);
+    const c2 = keyRootCheck('krel3-a-former-root-' + 'f0r'.repeat(10));
+    const startedAt = Date.now();
+    const removed = (s) => s.lines.filter((l) => l.level === 'warn' && l.msg.startsWith('key root: ') && l.msg.includes(' still waited for their links mailed again'));
+    try {
+      // never changed: the last report of the re-key still had transfers waiting
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1], writtenAt: startedAt, coreId }));
+      await writeTransferLinksRow(platformDB, mine, { waiting: 2, renewed: 0, renews: true, unprocessed: 1, at: startedAt });
+      const s = await sweepFor([]);
+      await s.run(T0 + DAY);
+      assert.equal(removed(s).length, 1, JSON.stringify(s.lines));
+      assert.match(removed(s)[0].msg, /account\.autoDeletion\.transfer\.identitySecretsKeyPrevious was removed \(or a change of the key root aborted\) while 2 account transfer\(s\) still waited for their links mailed again \(and 1 account\(s\) were not processed/);
+      assert.match(removed(s)[0].msg, /a link made under the removed key no longer verifies/);
+      assert.doesNotMatch(removed(s)[0].msg, /^key root: auth\.keyRootPrevious was removed/);
+      assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: false, unprocessed: 1, released: true, left: 2, at: (T0 + DAY) * 1000 });
+      // once
+      await s.run(T0 + 2 * DAY);
+      assert.equal(removed(s).length, 1);
+      // a core that never reported: no row is added
+      await platformDB.deletePlatformKv(linksKey);
+      await (await sweepFor([])).run(T0 + 3 * DAY);
+      assert.equal(await platformDB.getPlatformKv(linksKey), null);
+
+      // changed before: the release names both settings (either may be the one removed)
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1], writtenAt: startedAt + 1, coreId, changed: { from: c2, at: startedAt + 1 } }));
+      await writeTransferLinksRow(platformDB, mine, { waiting: 1, renewed: 0, renews: true, at: startedAt + 2 });
+      const s2 = await sweepFor([]);
+      await s2.run(T0 + 4 * DAY);
+      assert.equal(removed(s2).length, 1, JSON.stringify(s2.lines));
+      assert.match(removed(s2)[0].msg, /the former key \(auth\.keyRootPrevious or account\.autoDeletion\.transfer\.identitySecretsKeyPrevious\) was removed while 1 account transfer\(s\) still waited/);
+      assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, left: 1, at: (T0 + 4 * DAY) * 1000 });
+    } finally {
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, row);
+      if (linksBefore == null) await platformDB.deletePlatformKv(linksKey);
+      else await platformDB.setPlatformKv(linksKey, linksBefore);
       forgetRecordedKeyRootsForTests();
       await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
       forgetRecordedKeyRootsForTests();

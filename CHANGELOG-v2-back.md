@@ -21,7 +21,12 @@
   the mails); `transferLinkKeys` candidate 4: the link key the previous identity key derives,
   and the one a root held derives while that previous key is a pin of it.
 - `keys/keyRootGuard.ts` `transferLinksRenewal`: `renew` also while `identitySecretsKeyPrevious` is set, whatever the
-  state of the root (the sweep's renewal and its `key-root/links/<coreId>` report are reused as they are).
+  state of the root (the sweep's renewal and its `key-root/links/<coreId>` report are reused as they are); `ended` on
+  a platform that never changed its root, where the sweep then releases a row left by a re-key of the identities
+  (`releaseTransferLinksRow` `onlyAfterReport`: no row added on a core that never reported). The sweep's warning for
+  transfers still waiting at the release names the setting removed (`auth.keyRootPrevious` or
+  `identitySecretsKeyPrevious`), on both kinds of platform.
+- `autoDeletion/config.ts`: an empty `identitySecretsKeyPrevious` reads as not set (as its TOTP sibling).
 - `backup/RestoreOrchestrator.ts` `_rebindIdentityFields`: called for every restore (also under the same id); an
   identity under the previous key is sealed under the key in effect (bound to the target id), one under neither is kept
   and logged; `transferIdentityKeyPrevious` override for tests.
@@ -31,7 +36,8 @@
   done. Classification and schema entries for the new setting (secret, platform-wide, YAML only); default config and
   the `bin/init.js` appendix.
 - Tests: `[KRE9a]`-`[KRE9c]` (business unit), `[KRES1]` (storage conformance, both engines), `[KREL1]` (link keys),
-  `[KREL2]` (the sweep's renewal during a re-key, `rekey-envelopes status`), `[KREI1]`-`[KREI4]`, `[KRER3]`
+  `[KREL2]` (the sweep's renewal during a re-key, the mails' dual read, `rekey-envelopes status`), `[KREL3]` (the
+  release after the previous key is removed), `[KREI1]`-`[KREI4]` (`[KREI1]`: "can be removed" per links row), `[KRER3]`
   (api-server, both engines); `[KRE3b]` pins the identity key too where it changes the root; the TOTP acceptance
   tests pass `--purposes totp` to `status`.
 

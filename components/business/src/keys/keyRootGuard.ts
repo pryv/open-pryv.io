@@ -690,15 +690,18 @@ export async function transferLinksToRenew (kv: Pick<KeyRootKv, 'getPlatformKv' 
  * (a re-key of the identities moves the link key derived from them, whatever
  * the state of the root); `released` once a change is finished and this
  * configuration no longer holds `auth.keyRootPrevious` (this core has nothing
- * to mail again any more); else null. `changedAt`: when the last change was
+ * to mail again any more); `ended` on a platform that never changed its root,
+ * with no re-key of the identities open (a row this core's sweep left during
+ * an earlier re-key of the identities is released, see
+ * `releaseTransferLinksRow`); else null. `changedAt`: when the last change was
  * finished (ms), or null.
  */
-export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<{ renewal: 'renew' | 'released' | null; changedAt: number | null }> {
+export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<{ renewal: 'renew' | 'released' | 'ended' | null; changedAt: number | null }> {
   const { status, row } = await verifyKeyRootRow(kv, config, {});
   const changedAt = changedOf(row)?.at ?? null;
   if (status.state !== 'match') return { renewal: null, changedAt };
   if (status.change != null || identityKeyPreviousSet(config)) return { renewal: 'renew', changedAt };
-  if (status.changedFrom == null) return { renewal: null, changedAt };
+  if (status.changedFrom == null) return { renewal: 'ended', changedAt };
   return { renewal: readKeyRootPrevious(config) != null ? 'renew' : 'released', changedAt };
 }
 
@@ -733,12 +736,17 @@ export async function writeTransferLinksRow (kv: Pick<KeyRootKv, 'setPlatformKv'
  * is since that change (a `released` row of an earlier change is written
  * again). What its last count still found waiting is carried (`left`,
  * `unprocessed`), never dropped. Returns the row written, or null (one write,
- * then a read per pass).
+ * then a read per pass). `onlyAfterReport`: written only over a report of a
+ * pass that mailed links again (the end of a re-key of the identities on a
+ * platform that never changed its root: no row is added on a core that never
+ * reported).
  */
-export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number, changedAt: number): Promise<TransferLinksRow | null> {
+export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number, changedAt: number,
+  opts: { onlyAfterReport?: boolean } = {}): Promise<TransferLinksRow | null> {
   if (typeof kv.setPlatformKv !== 'function') return null;
   const last = parseTransferLinksRow(await kv.getPlatformKv(transferLinksRowKey(coreId)));
   if (last?.released === true && last.at > changedAt) return null;
+  if (opts.onlyAfterReport === true && (last == null || last.released === true)) return null;
   const counted = last != null && last.released !== true ? last : null;
   const report: TransferLinksReport = {
     waiting: 0,

@@ -79,7 +79,7 @@ export function resealEnvelope (envelope: string, from: Buffer, to: Buffer, cont
 /** The sealing of `resealEnvelope` (`encrypt`; replaced in tests). */
 export type SealFn = (clear: Buffer, key: Buffer, context: string) => string;
 
-export type TotpWalkResult = {
+export type EnvelopeWalkResult = {
   /** Accounts read. */
   accounts: number;
   /** Envelopes found under the key in effect (not written). */
@@ -124,9 +124,9 @@ export async function walkTotpSecrets (opts: {
   beforeWrite?: (user: UserRef) => Promise<void>;
   stopAfter?: number;
   seal?: SealFn;
-}): Promise<TotpWalkResult> {
+}): Promise<EnvelopeWalkResult> {
   const { profileStorage, keys, mode } = opts;
-  const res: TotpWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
+  const res: EnvelopeWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
   const read = async (user: UserRef): Promise<string | null> =>
     secretOf(await call((cb: Cb<unknown>) => profileStorage.findOne(user, { id: TOTP_PROFILE_ID }, null, cb)));
   for (const user of opts.users) {
@@ -190,9 +190,9 @@ export async function walkTransferIdentities (opts: {
   beforeWrite?: (user: UserRef) => Promise<void>;
   stopAfter?: number;
   seal?: SealFn;
-}): Promise<TotpWalkResult> {
+}): Promise<EnvelopeWalkResult> {
   const { accountStorage, keys, mode } = opts;
-  const res: TotpWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
+  const res: EnvelopeWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
   const read = async (user: UserRef): Promise<string | null> => {
     const v = await accountStorage.getAccountField(user.id, IDENTITY_FIELD);
     return typeof v === 'string' && v.length > 0 ? v : null;

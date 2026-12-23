@@ -178,8 +178,9 @@ export function describeAutoDeletionConfig (rawBlock: unknown, env: AutoDeletion
   if (has(transfer, 'identitySecretsKey') && !isIdentityKey(transfer.identitySecretsKey)) {
     bad(['transfer', 'identitySecretsKey'], `must be null or ${IDENTITY_KEY_BYTES} bytes in base64.`);
   }
-  if (has(transfer, 'identitySecretsKeyPrevious') && !isIdentityKey(transfer.identitySecretsKeyPrevious)) {
-    bad(['transfer', 'identitySecretsKeyPrevious'], `must be null or ${IDENTITY_KEY_BYTES} bytes in base64.`);
+  // Empty reads as not set (normalized to null), as its TOTP sibling's.
+  if (has(transfer, 'identitySecretsKeyPrevious') && transfer.identitySecretsKeyPrevious !== '' && !isIdentityKey(transfer.identitySecretsKeyPrevious)) {
+    bad(['transfer', 'identitySecretsKeyPrevious'], `must be null, empty or ${IDENTITY_KEY_BYTES} bytes in base64.`);
   }
   if (raw.suspension != null && (typeof raw.suspension !== 'object' || Array.isArray(raw.suspension))) {
     bad(['suspension'], 'must be a map of settings.');

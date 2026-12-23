@@ -556,7 +556,9 @@ make a valid claim link. The procedure (`--purposes totp` or `--purposes transfe
 2. Copy the settings into every core's configuration, the same on every core, and restart the cores in any order.
    From its restart a core reads under both keys and writes new values under the new key; its start records the
    re-key as open in `key-root/envelopes/<core id>` (`bin/keys.js status` and the `key-root` setup check show it).
-   No core reads another core's TOTP secrets or identities, so the cores need no order.
+   No core reads another core's TOTP secrets or identities, so the cores need no order. A core added to the platform
+   while a re-key is open gets both settings by hand too (its bootstrap bundle carries the key in effect only):
+   without the `...Previous` identity setting its sweep never reports, and step 4 never reads the identities as done.
 3. On every core: `node bin/keys.js rekey-envelopes run --dry-run`, then `run` (any time, core running; run it again
    at will, the rows already moved are skipped; without `--purposes` it moves the purposes whose `...Previous`
    setting is set). Each value found under the previous key is sealed under the new one, opened again before it is
@@ -575,8 +577,12 @@ make a valid claim link. The procedure (`--purposes totp` or `--purposes transfe
    last start, no open transfer still waiting for its mail sent once more (the first pass comes about 10 minutes after
    a start, then one every `account.autoDeletion.sweepIntervalMs`; a core with the auto-deletion off counts as done).
 5. Remove the `...Previous` settings from every core, restart when convenient: from then on a link made under the
-   former link key no longer verifies. Back the new keys up with the other secrets; archive the former keys offline
-   with the backups made under them, then delete the prepare file.
+   former link key no longer verifies, and nothing mails a transfer still waiting for its links again (a claim mail's
+   re-sends of day 30 and 60 carry links under the key in effect): the `status` sentence of step 4 is the only check
+   before this step. A core whose last sweep count still found transfers waiting says so in its log at its first pass
+   after the removal. Back the new keys up with the other secrets; archive the former keys offline with the backups
+   made under them, then delete the prepare file. Remove the previous key before the next re-key of the same purpose
+   (`prepare` refuses while it is set): a hand edit that chains a third key drops the links made under the first one.
 
 A core start refuses a `...Previous` setting removed before its re-key is recorded done ("put the former key back
 ... and run `rekey-envelopes run`"), a TOTP or identity key changed without its former value in its `...Previous`
