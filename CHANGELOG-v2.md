@@ -235,6 +235,12 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
 
+### Portal: platform portal 0.17.0
+
+- The default platform portal is 0.17.0 (https://pryv.github.io/app-web-platform-portal/0.17.0/): a UX pass over
+  the pages, the history of each core's settings with a Revert, and links to the recovery guide. Contract 1,
+  unchanged.
+
 ## 2.0.0-rc.112 - 2026-12-23
 
 ### Operator notices for this release
