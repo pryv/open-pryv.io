@@ -2,10 +2,32 @@
 
 ## Unreleased
 
-### Cluster CA: node keys and certificate requests (groundwork for joining by certificate request)
+### Cluster CA: node keys, certificate requests and the join route (groundwork for joining by certificate request)
 
 No change for today's join bundles or the join flow; these are the parts the request-based join, the renewal of
 node certificates and the removal of a core will use.
+
+- `business/src/bootstrap/JoinGrant.ts` (new, pure): join token `<tokenId>.<secret>` (16 + 32 random bytes),
+  its MAC key and seal key (HKDF-SHA256 of the secret, salt the token id); the request MAC (HMAC-SHA256 over the
+  token id, core id, SHA-256 of the request DER, ephemeral X25519 key, time and nonce, compared in constant
+  time); the request hash (SHA-256 of the MAC input); the grant sealed with AES-256-GCM under HKDF(ECDH(issuer
+  ephemeral, joiner ephemeral) || seal key), salt and additional data the request hash (an all-zero shared secret
+  refused); `createJoinRequest` / `openGrant` for the joining side.
+- `TokenStore` join entries under `id:<tokenId>` in the same file and lock (`mintJoin`, `getJoin`, `consumeJoin`,
+  `releaseJoin`): the derived keys (never the secret), the certificate names fixed at issuance, the request that
+  used the token and the number of answers; a used token answers only that request, for 10 minutes, 4 answers at
+  most; `releaseJoin` gives a use back when signing failed. `revokeByCoreId`, `listActive` and `purge` cover them;
+  the hash entries of the ack are unchanged.
+- `business/src/bootstrap/joinHandler.ts` (new) and the route `POST /system/admin/cores/join`
+  (`system.cores.join`, table entry `auth: 'joinToken'`, declared audited without a user): checks in order (shape,
+  token entry, MAC, core id, time, used token, pre-registered row, CA usable and platform secrets valid, the
+  request's self-signature, subject and key) before the token is used, then signs through `NodeCertLedger`
+  (`kind: 'join'`) with `ClusterCA.signCsr`, the names from the token entry and `cluster.ca.nodeCertDays`; the
+  grant holds the certificate, the CA certificate, the platform secrets read at that moment (`secretsVersion` 7),
+  the rqlite ports and join addresses, the cores, the CA holder's URL.
+- `Bundle.validatePlatformSecrets` (extracted from `validate`, same messages for a bundle; the caller and field
+  path are parameters for a grant), `resolveContext.platformSecretsOf` (the platform secrets `new-core` put in a
+  bundle, now shared with the grant), `cliOps.issuingCaProblem` exported.
 
 - `business/src/bootstrap/NodeKey.ts` (new): `createKeyAndRequest` (a P-256 key and a PKCS#10 request, subject
   `CN=<core id>`, made with openssl where the key is used), `checkRequest` (one PEM block whose DER parses to the

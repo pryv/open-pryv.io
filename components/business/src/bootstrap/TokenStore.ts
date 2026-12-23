@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { withFileLock, writeFileAtomic } from './fileLock.ts';
+import { newJoinToken, deriveTokenKeys, isTokenId } from './JoinGrant.ts';
 const require = createRequire(import.meta.url);
 /**
  * One-time join-token lifecycle.
@@ -29,9 +30,21 @@ const require = createRequire(import.meta.url);
  *         "consumerIp": null | "1.2.3.4",
  *         "certFingerprint": "AA:BB:..."   (node cert shipped with the token)
  *       },
+ *       "id:<tokenId>": {                  (a join by certificate request, `mintJoin`)
+ *         "kind": "join", "coreId", "issuedAt", "expiresAt", "consumedAt", "consumerIp",
+ *         "macKey", "sealKey",             (base64, derived from the token's secret, see JoinGrant.ts)
+ *         "san": { "ip", "hostname" },     (names of the certificate, fixed at issuance)
+ *         "requestHash": null | "<hex>",   (the request that used the token)
+ *         "answers": 0                     (answers given to that request: first + retries)
+ *       },
  *       ...
  *     }
  *   }
+ *
+ * A join entry holds keys equivalent to its token: the file stays 0600 on
+ * the CA holder, which already holds the CA key and every platform secret.
+ * A release that predates join entries never matches their keys (it hashes
+ * the raw token), so it keeps reading the file.
  *
  * Writes are atomic (write to tmp + rename). Each operation that writes is a
  * synchronous read-modify-write, so it is not interleaved within one
@@ -56,6 +69,32 @@ interface TokenEntry {
   consumerIp: string | null;
   certFingerprint?: string;
 }
+
+/** An entry of a join by certificate request (key `id:<tokenId>`). */
+export interface JoinTokenEntry extends TokenEntry {
+  kind: 'join';
+  /** base64 of the token's MAC key (`JoinGrant.deriveTokenKeys`). */
+  macKey: string;
+  /** base64 of the token's seal key. */
+  sealKey: string;
+  /** The names the certificate will carry, fixed at issuance. */
+  san: { ip: string | null; hostname: string | null };
+  /** Hash of the request that used the token (`JoinGrant.requestHash`), set at consumption. */
+  requestHash: string | null;
+  /** How many answers were given for that request (the first, then the joining core's retries). */
+  answers: number;
+}
+
+export type JoinConsumeResult =
+  | { ok: true; replay: boolean }
+  | { ok: false; reason: 'unknown' | 'expired' | 'already-consumed' | 'answer-limit' };
+
+/** Key of a join entry in the store; a hash key (64 hex characters) never starts so. */
+const JOIN_KEY_PREFIX = 'id:';
+/** A used join token answers the same request again for this long (a lost answer retried). */
+const JOIN_REPLAY_WINDOW_MS = 10 * 60 * 1000;
+/** Answers to one request: the first and three retries. */
+const JOIN_MAX_ANSWERS = 4;
 
 interface StoreData {
   version: number;
@@ -161,6 +200,115 @@ class TokenStore {
       entry.consumerIp = consumerIp;
       this._save(store);
       return { ok: true, coreId: entry.coreId };
+    });
+  }
+
+  /**
+   * Mint a token for a join by certificate request. Stored under
+   * `id:<tokenId>` with the token's MAC and seal keys (never the secret) and
+   * the names its certificate will carry. Returns the token
+   * (`<tokenId>.<secret>`, for the bundle only) with its id and times.
+   *
+   * @param opts.coreId
+   * @param [opts.san] - `{ ip, hostname }` of the certificate
+   * @param [opts.ttlMs=24h]
+   * @param [opts.now=Date.now()]
+   */
+  mintJoin ({ coreId, san = { ip: null, hostname: null }, ttlMs = DEFAULT_TTL_MS, now = Date.now() }: { coreId: string; san?: { ip?: string | null; hostname?: string | null }; ttlMs?: number; now?: number }) {
+    if (!coreId) throw new Error('TokenStore.mintJoin: coreId is required');
+    if (!(Number.isInteger(ttlMs) && ttlMs > 0)) {
+      throw new Error('TokenStore.mintJoin: ttlMs must be a positive integer');
+    }
+    const { tokenId, secret, token } = newJoinToken();
+    const { macKey, sealKey } = deriveTokenKeys(tokenId, secret);
+    const entry: JoinTokenEntry = {
+      kind: 'join',
+      coreId,
+      issuedAt: now,
+      expiresAt: now + ttlMs,
+      consumedAt: null,
+      consumerIp: null,
+      macKey: macKey.toString('base64'),
+      sealKey: sealKey.toString('base64'),
+      san: { ip: san.ip ?? null, hostname: san.hostname ?? null },
+      requestHash: null,
+      answers: 0
+    };
+    this._locked(() => {
+      const store = this._load();
+      store.tokens[JOIN_KEY_PREFIX + tokenId] = entry;
+      this._save(store);
+    });
+    return { token, tokenId, coreId, issuedAt: entry.issuedAt, expiresAt: entry.expiresAt };
+  }
+
+  /** The join entry of `tokenId` (consumed or expired included), or null. Reads only. */
+  getJoin (tokenId: string): JoinTokenEntry | null {
+    if (!isTokenId(tokenId)) return null;
+    const entry = this._load().tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
+    return entry != null && entry.kind === 'join' ? entry : null;
+  }
+
+  /**
+   * Use a join token for the request `requestHash`, under the lock. A token
+   * not used yet is consumed (time, address and request recorded). A token
+   * already used answers again only the same request, within 10 minutes of
+   * its use and at most four answers in all (the joining core retrying a
+   * lost answer): `replay: true`. Anything else is refused.
+   *
+   * @param tokenId
+   * @param opts.requestHash
+   * @param [opts.consumerIp=null]
+   * @param [opts.now=Date.now()]
+   */
+  consumeJoin (tokenId: string, { requestHash, consumerIp = null, now = Date.now() }: { requestHash: string; consumerIp?: string | null; now?: number }): JoinConsumeResult {
+    if (!isTokenId(tokenId)) return { ok: false, reason: 'unknown' };
+    if (typeof requestHash !== 'string' || requestHash.length === 0) throw new Error('TokenStore.consumeJoin: requestHash is required');
+    return this._locked((): JoinConsumeResult => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
+      if (entry == null || entry.kind !== 'join') return { ok: false, reason: 'unknown' };
+      if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
+      if (entry.consumedAt != null) {
+        if (entry.requestHash !== requestHash || now - entry.consumedAt > JOIN_REPLAY_WINDOW_MS) {
+          return { ok: false, reason: 'already-consumed' };
+        }
+        if (entry.answers >= JOIN_MAX_ANSWERS) return { ok: false, reason: 'answer-limit' };
+        entry.answers += 1;
+        this._save(store);
+        return { ok: true, replay: true };
+      }
+      entry.consumedAt = now;
+      entry.consumerIp = consumerIp;
+      entry.requestHash = requestHash;
+      entry.answers = 1;
+      this._save(store);
+      return { ok: true, replay: false };
+    });
+  }
+
+  /**
+   * Give back a use of `consumeJoin` whose answer was never given (signing
+   * failed): the token is unused again, or its retry count back where it
+   * was. Only for the same request. Returns whether anything changed.
+   */
+  releaseJoin (tokenId: string, { requestHash, replay }: { requestHash: string; replay: boolean }): boolean {
+    if (!isTokenId(tokenId)) return false;
+    return this._locked(() => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
+      if (entry == null || entry.kind !== 'join' || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
+      if (replay) {
+        if (entry.answers <= 1) return false;
+        entry.answers -= 1;
+      } else {
+        entry.consumedAt = null;
+        entry.consumerIp = null;
+        entry.requestHash = null;
+        entry.answers = 0;
+      }
+      this._save(store);
+      return true;
     });
   }
 

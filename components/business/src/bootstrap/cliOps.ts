@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import type { SecretsInput } from './resolveContext.ts';
 const require = createRequire(import.meta.url);
 /**
  * Bootstrap CLI orchestration, decoupled from arg parsing and config
@@ -28,6 +29,7 @@ const BundleEncryption = require('./BundleEncryption.ts');
 const TokenStore = require('./TokenStore.ts').default;
 const DnsRegistration = require('./DnsRegistration.ts');
 const { sha256Fingerprint } = require('./applyBundle.ts');
+const { platformSecretsOf } = require('./resolveContext.ts');
 const { coreIdProblem, peerUrlProblem } = require('platform/src/coreIdentity.ts');
 
 // PlatformDB handle: passed through to DnsRegistration; read here only for
@@ -61,26 +63,7 @@ interface NewCoreOpts {
   tokensPath: string;
   dnsDomain?: string | null;
   ackUrlBase: string;
-  secrets: {
-    adminAccessKey: string;
-    filesReadTokenSecret: string;
-    /** `auth.keyRoot` of the issuing core. */
-    keyRoot?: string | null;
-    letsEncryptAtRestKey?: string | null;
-    piiHmacKey?: string | null;
-    /** `cluster.peerKey` and `cluster.peerAuth` of the issuing core. */
-    peer?: { peerKey: string; peerAuth: string } | null;
-    /** `storages.engines.rqlite.auth` of the issuing core. */
-    rqliteAuth?: { username: string; password: string; enforce: boolean } | null;
-    /** `accountErasure.ledger.hmacKey` of the issuing core. */
-    ledgerHmacKey?: string | null;
-    /** `auth.keyRootPrevious` of the issuing core (bundle v7). */
-    keyRootPrevious?: string | null;
-    /** `services.mfa.methods.totp.secretsKey` of the issuing core (bundle v7). */
-    totpSecretsKey?: string | null;
-    /** `account.autoDeletion.transfer.identitySecretsKey` of the issuing core (bundle v7). */
-    transferIdentitySecretsKey?: string | null;
-  };
+  secrets: SecretsInput;
   /** `joinAddresses`: the issuing core's Raft address(es), sent to a joiner without DNS discovery. */
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] | null };
   coreId: string;
@@ -245,43 +228,8 @@ async function newCore (opts: NewCoreOpts) {
     await DnsRegistration.registerNewCore({ platformDB, coreId, ip, url, hosting, replacedIp: typeof previousInfo?.ip === 'string' ? previousInfo.ip : null });
 
     const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
-    const platformSecrets: {
-      auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
-      letsEncrypt?: { atRestKey: string };
-      platform?: { piiHmacKey: string };
-      cluster?: { peerKey: string; peerAuth: string };
-      rqlite?: { auth: { username: string; password: string; enforce: boolean } };
-      accountErasure?: { ledger: { hmacKey: string } };
-      mfa?: { totpSecretsKey: string };
-      account?: { transferIdentitySecretsKey: string };
-    } = {
-      auth: {
-        adminAccessKey: secrets.adminAccessKey,
-        filesReadTokenSecret: secrets.filesReadTokenSecret
-      }
-    };
-    if (secrets.keyRoot != null) platformSecrets.auth.keyRoot = secrets.keyRoot;
-    if (secrets.letsEncryptAtRestKey != null) {
-      platformSecrets.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
-    }
-    if (secrets.piiHmacKey != null) {
-      platformSecrets.platform = { piiHmacKey: secrets.piiHmacKey };
-    }
-    if (secrets.peer != null) {
-      platformSecrets.cluster = { peerKey: secrets.peer.peerKey, peerAuth: secrets.peer.peerAuth };
-    }
-    if (secrets.rqliteAuth != null) {
-      platformSecrets.rqlite = { auth: { ...secrets.rqliteAuth } };
-    }
-    if (secrets.ledgerHmacKey != null) {
-      platformSecrets.accountErasure = { ledger: { hmacKey: secrets.ledgerHmacKey } };
-    }
-    // Bundle v7 (stamped only when one of these is present).
-    if (secrets.keyRootPrevious != null && secrets.keyRoot != null) platformSecrets.auth.keyRootPrevious = secrets.keyRootPrevious;
-    if (secrets.totpSecretsKey != null) platformSecrets.mfa = { totpSecretsKey: secrets.totpSecretsKey };
-    if (secrets.transferIdentitySecretsKey != null) {
-      platformSecrets.account = { transferIdentitySecretsKey: secrets.transferIdentitySecretsKey };
-    }
+    // Bundle v7 is stamped only when one of its fields is present.
+    const platformSecrets = platformSecretsOf(secrets);
     const bundle = Bundle.assemble({
       cluster: {
         domain: dnsDomain || '',
@@ -660,4 +608,4 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
   }
 }
 
-export { ACK_PATH, TLS_FILE_NAMES, REVOKE_WARNING, newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex };
+export { ACK_PATH, TLS_FILE_NAMES, REVOKE_WARNING, newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem };

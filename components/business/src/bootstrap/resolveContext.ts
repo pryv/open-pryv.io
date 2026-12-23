@@ -15,6 +15,7 @@ import { explicitKeyBytes } from '../erasureLedger/config.ts';
 import { readPeerAuth } from '../auth/peerSignature.ts';
 import { readAuthConfig } from 'storages/engines/rqlite/src/auth.ts';
 import { isBase64Key32 } from './Bundle.ts';
+import type { PlatformSecretsAssembled } from './Bundle.ts';
 import { nodeCertDaysFromConfig } from './ClusterCA.ts';
 
 export const DEFAULT_CA_DIR = '/etc/pryv/ca';
@@ -164,6 +165,49 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     rqlite: { raftPort, httpPort, joinAddresses },
     trustedCaFile: trustedCaFileOf(config.get('storages:engines:rqlite:tls'))
   };
+}
+
+/** The platform secrets of an issuing core (`BootstrapContext.secrets`, or new-core's options). */
+export interface SecretsInput {
+  adminAccessKey: string;
+  filesReadTokenSecret: string;
+  /** `auth.keyRoot` of the issuing core. */
+  keyRoot?: string | null;
+  letsEncryptAtRestKey?: string | null;
+  piiHmacKey?: string | null;
+  /** `cluster.peerKey` and `cluster.peerAuth` of the issuing core. */
+  peer?: { peerKey: string; peerAuth: string } | null;
+  /** `storages.engines.rqlite.auth` of the issuing core. */
+  rqliteAuth?: { username: string; password: string; enforce: boolean } | null;
+  /** `accountErasure.ledger.hmacKey` of the issuing core. */
+  ledgerHmacKey?: string | null;
+  /** `auth.keyRootPrevious` of the issuing core (v7). */
+  keyRootPrevious?: string | null;
+  /** `services.mfa.methods.totp.secretsKey` of the issuing core (v7). */
+  totpSecretsKey?: string | null;
+  /** `account.autoDeletion.transfer.identitySecretsKey` of the issuing core (v7). */
+  transferIdentitySecretsKey?: string | null;
+}
+
+/**
+ * The `platformSecrets` a joining core receives (in a bundle, or in a join
+ * grant) from the issuing core's secrets: the two required ones, then each
+ * optional one only when set (`keyRootPrevious` only with `keyRoot`).
+ */
+export function platformSecretsOf (secrets: SecretsInput): PlatformSecretsAssembled {
+  const out: PlatformSecretsAssembled = {
+    auth: { adminAccessKey: secrets.adminAccessKey, filesReadTokenSecret: secrets.filesReadTokenSecret }
+  };
+  if (secrets.keyRoot != null) out.auth.keyRoot = secrets.keyRoot;
+  if (secrets.letsEncryptAtRestKey != null) out.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
+  if (secrets.piiHmacKey != null) out.platform = { piiHmacKey: secrets.piiHmacKey };
+  if (secrets.peer != null) out.cluster = { peerKey: secrets.peer.peerKey, peerAuth: secrets.peer.peerAuth };
+  if (secrets.rqliteAuth != null) out.rqlite = { auth: { ...secrets.rqliteAuth } };
+  if (secrets.ledgerHmacKey != null) out.accountErasure = { ledger: { hmacKey: secrets.ledgerHmacKey } };
+  if (secrets.keyRootPrevious != null && secrets.keyRoot != null) out.auth.keyRootPrevious = secrets.keyRootPrevious;
+  if (secrets.totpSecretsKey != null) out.mfa = { totpSecretsKey: secrets.totpSecretsKey };
+  if (secrets.transferIdentitySecretsKey != null) out.account = { transferIdentitySecretsKey: secrets.transferIdentitySecretsKey };
+  return out;
 }
 
 /** `caFile` of the `storages.engines.rqlite.tls` block, or null. */

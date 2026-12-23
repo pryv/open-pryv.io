@@ -53,6 +53,8 @@ const MAIN_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   // --- cores --- //
   { method: 'GET', path: '/system/admin/cores', methodId: 'system.listCores', rule: { auth: 'admin', permission: 'cores:read', breakGlass: true } },
   { method: 'POST', path: '/system/admin/cores/ack', methodId: 'system.cores.ack', rule: { auth: 'joinToken' } },
+  // The join by certificate request: the MAC of a one-time join token, checked by the route.
+  { method: 'POST', path: '/system/admin/cores/join', methodId: 'system.cores.join', rule: { auth: 'joinToken' } },
   // --- external ids --- //
   { method: 'GET', path: '/system/admin/ext-id-ns', methodId: 'system.extIdNamespaces.list', rule: { auth: 'admin', permission: 'extId:read' } },
   { method: 'GET', path: '/system/admin/ext-id-ns/:namespace', methodId: 'system.extIdNamespaces.get', rule: { auth: 'admin', permission: 'extId:read' } },

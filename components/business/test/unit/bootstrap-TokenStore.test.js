@@ -364,4 +364,102 @@ process.stdout.write(JSON.stringify({ result, at: Date.now() }) + '\\n');`;
       assert.equal(fs.existsSync(storePath), false);
     });
   });
+
+  describe('[TKJN] join entries (join by certificate request)', () => {
+    const JoinGrant = require('../../src/bootstrap/JoinGrant.ts');
+    const HASH_A = 'a'.repeat(64);
+    const HASH_B = 'b'.repeat(64);
+    const NOW = 1_800_000_000_000;
+
+    it('[TKJN1] mintJoin stores the derived keys and the names under id:<tokenId>, never the token nor its secret; 0600', () => {
+      const s = new TokenStore({ path: storePath });
+      const minted = s.mintJoin({ coreId: 'core-b', san: { ip: '10.0.0.7', hostname: 'core-b.ex.com' }, now: NOW });
+      const { tokenId, secret } = JoinGrant.parseJoinToken(minted.token);
+      assert.equal(minted.tokenId, tokenId);
+      assert.equal(minted.expiresAt - NOW, 24 * 60 * 60 * 1000);
+      const raw = fs.readFileSync(storePath, 'utf8');
+      assert.ok(!raw.includes(secret) && !raw.includes(minted.token), 'no secret on disk');
+      assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
+      const entry = JSON.parse(raw).tokens['id:' + tokenId];
+      const keys = JoinGrant.deriveTokenKeys(tokenId, secret);
+      assert.equal(entry.macKey, keys.macKey.toString('base64'));
+      assert.equal(entry.sealKey, keys.sealKey.toString('base64'));
+      assert.deepEqual(entry.san, { ip: '10.0.0.7', hostname: 'core-b.ex.com' });
+      assert.deepEqual(s.getJoin(tokenId), entry);
+      assert.equal(s.getJoin('x'), null);
+      assert.equal(s.getJoin(JoinGrant.newJoinToken().tokenId), null);
+      // The hash path (ack) never matches a join token.
+      assert.deepEqual(s.verify(minted.token), { ok: false, reason: 'unknown' });
+    });
+
+    it('[TKJN2] consumeJoin: once per token; the same request again within 10 minutes, 4 answers at most; another request refused; expired refused', () => {
+      const s = new TokenStore({ path: storePath });
+      const { tokenId } = s.mintJoin({ coreId: 'core-b', now: NOW });
+      assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_A, consumerIp: '1.2.3.4', now: NOW + 1 }), { ok: true, replay: false });
+      const entry = s.getJoin(tokenId);
+      assert.equal(entry.consumedAt, NOW + 1);
+      assert.equal(entry.consumerIp, '1.2.3.4');
+      assert.equal(entry.requestHash, HASH_A);
+      assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_B, now: NOW + 2 }), { ok: false, reason: 'already-consumed' });
+      for (let i = 2; i <= 4; i++) assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_A, now: NOW + i }), { ok: true, replay: true });
+      assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_A, now: NOW + 5 }), { ok: false, reason: 'answer-limit' });
+
+      const late = s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.consumeJoin(late.tokenId, { requestHash: HASH_A, now: NOW });
+      assert.deepEqual(s.consumeJoin(late.tokenId, { requestHash: HASH_A, now: NOW + 10 * 60 * 1000 + 1 }), { ok: false, reason: 'already-consumed' });
+
+      const expired = s.mintJoin({ coreId: 'core-b', ttlMs: 10, now: NOW });
+      assert.deepEqual(s.consumeJoin(expired.tokenId, { requestHash: HASH_A, now: NOW + 10 }), { ok: false, reason: 'expired' });
+      assert.deepEqual(s.consumeJoin(JoinGrant.newJoinToken().tokenId, { requestHash: HASH_A }), { ok: false, reason: 'unknown' });
+    });
+
+    it('[TKJN3] releaseJoin gives a use back for the same request only', () => {
+      const s = new TokenStore({ path: storePath });
+      const { tokenId } = s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.consumeJoin(tokenId, { requestHash: HASH_A, consumerIp: '1.2.3.4', now: NOW });
+      assert.equal(s.releaseJoin(tokenId, { requestHash: HASH_B, replay: false }), false);
+      s.consumeJoin(tokenId, { requestHash: HASH_A, now: NOW });
+      assert.equal(s.releaseJoin(tokenId, { requestHash: HASH_A, replay: true }), true);
+      assert.equal(s.getJoin(tokenId).answers, 1);
+      assert.equal(s.releaseJoin(tokenId, { requestHash: HASH_A, replay: false }), true);
+      const entry = s.getJoin(tokenId);
+      assert.deepEqual([entry.consumedAt, entry.consumerIp, entry.requestHash, entry.answers], [null, null, null, 0]);
+      assert.deepEqual(s.consumeJoin(tokenId, { requestHash: HASH_B, now: NOW }), { ok: true, replay: false }, 'usable by any request again');
+    });
+
+    it('[TKJN4] revoke-token removes an unused join entry; listActive and purge see join entries', () => {
+      const s = new TokenStore({ path: storePath });
+      const used = s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.mintJoin({ coreId: 'core-b', now: NOW });
+      s.consumeJoin(used.tokenId, { requestHash: HASH_A, now: NOW });
+      assert.equal(s.listActive({ now: NOW }).length, 1);
+      assert.equal(s.revokeByCoreId('core-b'), 1);
+      assert.equal(s.listActive({ now: NOW }).length, 0);
+      assert.ok(s.getJoin(used.tokenId) != null, 'a used entry stays (its record)');
+      assert.equal(s.purge({ now: NOW + 8 * 24 * 60 * 60 * 1000 }), 1);
+    });
+
+    it('[TKJN5] one join token used by several processes at once, each for its own request: one wins', async () => {
+      const { spawn } = require('node:child_process');
+      const s = new TokenStore({ path: storePath });
+      const { tokenId } = s.mintJoin({ coreId: 'core-b' });
+      const modulePath = require.resolve('../../src/bootstrap/TokenStore.ts');
+      const startAt = Date.now() + 700;
+      const results = await Promise.all(Array.from({ length: 5 }, (_, i) => new Promise((resolve, reject) => {
+        const script = `const TokenStore = require(${JSON.stringify(modulePath)}).default;
+const s = new TokenStore({ path: ${JSON.stringify(storePath)} });
+while (Date.now() < ${startAt}) {}
+process.stdout.write(JSON.stringify(s.consumeJoin(${JSON.stringify(tokenId)}, { requestHash: '${String(i).repeat(64)}' })));`;
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('error', reject);
+        child.on('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
+      })));
+      assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+      assert.equal(results.filter((r) => r.reason === 'already-consumed').length, 4);
+    }).timeout(20000);
+  });
 });

@@ -53,6 +53,8 @@ export const all: readonly string[] = Object.freeze([
   'system.delegation.invite',
   'system.delegation.createAccount',
   'system.cores.ack',
+  // A join by certificate request accepted (the core id only; a refusal is a log line).
+  'system.cores.join',
   // Writes with the admin key outside /system (legacy register routes and
   // DNS records), recorded the same way.
   'system.reg.servers.rename',
@@ -99,6 +101,7 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.delegation.invite',
   'system.delegation.createAccount',
   'system.cores.ack',
+  'system.cores.join',
   'system.reg.servers.rename',
   'system.reg.invitations.create',
   'system.reg.records.set',

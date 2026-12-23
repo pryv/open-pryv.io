@@ -512,6 +512,55 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       next(err);
     }
   });
+  // --------------------- join by certificate request ----------------- //
+  // POST /system/admin/cores/join, on the CA holder: a joining core sends a
+  // certificate request for the key it generated, authenticated by the MAC of
+  // its one-time join token (never the admin key: the gate lets it through,
+  // see system-permissions.ts); it gets its node certificate and the platform
+  // secrets back, sealed to its ephemeral key and the token
+  // (business/src/bootstrap/joinHandler.ts). Refusals share one 401 body and
+  // are logged, not stored; an accepted join is recorded with its core id.
+  expressApp.post(Paths.System + '/admin/cores/join', contentType.json, setMethodId('system.cores.join'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
+    try {
+      // Recorded without a subject (the token is the credential, never recorded).
+      setAdminAct(res, { target: { coreId: shortText(req.body?.coreId) } });
+      const { TokenStore, NodeCertLedger, ClusterCA, joinHandler, resolveContext, cliOps } = require('business/src/bootstrap/index.ts');
+      const tokensPath = config.get('cluster:tokens:path');
+      if (!tokensPath) {
+        throw new Error('cluster.tokens.path is not configured');
+      }
+      const caDir = config.get('cluster:ca:path') || resolveContext.DEFAULT_CA_DIR;
+      const ca = new ClusterCA({ dir: caDir });
+      const handle = joinHandler.makeHandler({
+        tokenStore: new TokenStore({ path: tokensPath }),
+        platformDB: require('storages').platformDB,
+        ca,
+        ledger: new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }),
+        // The CA must be the one this core's rqlited trusts (when it has Raft TLS).
+        caProblem: () => {
+          const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
+          const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
+          return cliOps.issuingCaProblem(ca, caFile);
+        },
+        grantContext: () => {
+          const ctx = resolveContext.resolveContext(config, {});
+          return {
+            platformSecrets: resolveContext.platformSecretsOf(ctx.secrets),
+            nodeCertDays: ctx.nodeCertDays,
+            caUrl: ctx.ackUrlBase.replace(/\/+$/, ''),
+            rqlite: ctx.rqlite
+          };
+        },
+        log: (msg: string) => logger.warn(msg),
+        logIssued: (msg: string) => logger.info(msg)
+      });
+      const result = await handle({ body: req.body, ip: req.ip });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      logger.error('cores/join handler failed: ' + errMessage(err));
+      next(err);
+    }
+  });
   // --------------------- user validation (pre-registration) ----------------- //
   expressApp.post(Paths.System + '/users/validate', contentType.json, setMethodId('system.users.validate'), adminRoute(), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {

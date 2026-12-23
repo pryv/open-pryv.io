@@ -331,87 +331,116 @@ function validate (bundleIn: unknown): BundleShape {
   if (!bundle.node.keyPem.includes('PRIVATE KEY')) {
     throw new Error('Bundle.validate: node.keyPem must be a PEM private key');
   }
-  requireAll(bundle.platformSecrets, REQUIRED_PLATFORM_SECRETS, 'bundle.platformSecrets');
-  requireAll(bundle.platformSecrets.auth, REQUIRED_AUTH_SECRETS, 'bundle.platformSecrets.auth');
-  const keyRoot = (bundle.platformSecrets.auth as Record<string, unknown>).keyRoot;
-  if (keyRoot !== undefined && (typeof keyRoot !== 'string' || keyRoot.length === 0)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.auth.keyRoot must be a non-empty string');
-  }
-  if (bundle.platformSecrets.letsEncrypt != null) {
-    if (typeof bundle.platformSecrets.letsEncrypt !== 'object') {
-      throw new Error('Bundle.validate: bundle.platformSecrets.letsEncrypt must be an object');
-    }
-    if (typeof bundle.platformSecrets.letsEncrypt.atRestKey !== 'string' || bundle.platformSecrets.letsEncrypt.atRestKey.length === 0) {
-      throw new Error('Bundle.validate: bundle.platformSecrets.letsEncrypt.atRestKey must be a non-empty string');
-    }
-  }
-  if (bundle.platformSecrets.platform != null) {
-    if (typeof bundle.platformSecrets.platform !== 'object') {
-      throw new Error('Bundle.validate: bundle.platformSecrets.platform must be an object');
-    }
-    if (typeof bundle.platformSecrets.platform.piiHmacKey !== 'string' || bundle.platformSecrets.platform.piiHmacKey.length === 0) {
-      throw new Error('Bundle.validate: bundle.platformSecrets.platform.piiHmacKey must be a non-empty string');
-    }
-  }
-  validatePeerSecrets(bundle.platformSecrets.cluster);
-  validateRqliteAuthSecrets(bundle.platformSecrets.rqlite);
-  validateLedgerSecrets(bundle.platformSecrets.accountErasure);
-  if (hasV7Fields(bundle.platformSecrets as unknown as Record<string, unknown>) && bundle.version < 7) {
-    throw new Error(`Bundle.validate: a version ${bundle.version} bundle carries a field of version 7 (keyRootPrevious, mfa, account)`);
-  }
-  validateV7Secrets(bundle.platformSecrets, 'Bundle.validate');
+  validatePlatformSecrets(bundle.platformSecrets, { version: bundle.version });
   requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
   if (bundle.rqlite.joinAddresses !== undefined) validateJoinAddresses(bundle.rqlite.joinAddresses, 'Bundle.validate');
   return bundle;
 }
 
+/**
+ * Validate the platform secrets a joining core receives (a bundle's
+ * `platformSecrets`, or those of a join grant): `auth.adminAccessKey` and
+ * `auth.filesReadTokenSecret` required, every optional field of versions 2
+ * to 7 well formed when present, and no field of a version above `version`
+ * (the secrets' version: the bundle's, or the grant's `secretsVersion`).
+ * Throws descriptive Errors (`<context>: <where>.<field> ...`); returns the
+ * secrets as given.
+ *
+ * @param platformSecrets
+ * @param [opts.version=BUNDLE_VERSION]
+ * @param [opts.context='Bundle.validate'] - start of each error message
+ * @param [opts.where='bundle.platformSecrets'] - name of the secrets in the messages
+ */
+function validatePlatformSecrets (platformSecrets: unknown, { version = BUNDLE_VERSION, context = 'Bundle.validate', where = 'bundle.platformSecrets' }: { version?: number; context?: string; where?: string } = {}): PlatformSecretsAssembled {
+  const need = (obj: unknown, keys: readonly string[], at: string): void => {
+    if (!obj || typeof obj !== 'object') throw new Error(`${context}: ${at} is not an object`);
+    for (const k of keys) {
+      if ((obj as Record<string, unknown>)[k] == null) throw new Error(`${context}: ${at}.${k} is required`);
+    }
+  };
+  if (!Number.isInteger(version) || version < 1 || version > BUNDLE_VERSION) {
+    throw new Error(`${context}: unsupported secrets version ${version} (this binary understands versions 1..${BUNDLE_VERSION})`);
+  }
+  need(platformSecrets, REQUIRED_PLATFORM_SECRETS, where);
+  const secrets = platformSecrets as PlatformSecretsAssembled;
+  need(secrets.auth, REQUIRED_AUTH_SECRETS, where + '.auth');
+  const keyRoot = (secrets.auth as Record<string, unknown>).keyRoot;
+  if (keyRoot !== undefined && (typeof keyRoot !== 'string' || keyRoot.length === 0)) {
+    throw new Error(`${context}: ${where}.auth.keyRoot must be a non-empty string`);
+  }
+  if (secrets.letsEncrypt != null) {
+    if (typeof secrets.letsEncrypt !== 'object') {
+      throw new Error(`${context}: ${where}.letsEncrypt must be an object`);
+    }
+    if (typeof secrets.letsEncrypt.atRestKey !== 'string' || secrets.letsEncrypt.atRestKey.length === 0) {
+      throw new Error(`${context}: ${where}.letsEncrypt.atRestKey must be a non-empty string`);
+    }
+  }
+  if (secrets.platform != null) {
+    if (typeof secrets.platform !== 'object') {
+      throw new Error(`${context}: ${where}.platform must be an object`);
+    }
+    if (typeof secrets.platform.piiHmacKey !== 'string' || secrets.platform.piiHmacKey.length === 0) {
+      throw new Error(`${context}: ${where}.platform.piiHmacKey must be a non-empty string`);
+    }
+  }
+  validatePeerSecrets(secrets.cluster, context, where);
+  validateRqliteAuthSecrets(secrets.rqlite, context, where);
+  validateLedgerSecrets(secrets.accountErasure, context, where);
+  if (hasV7Fields(secrets as unknown as Record<string, unknown>) && version < 7) {
+    throw new Error(`${context}: a version ${version} bundle carries a field of version 7 (keyRootPrevious, mfa, account)`);
+  }
+  validateV7Secrets(secrets, context);
+  return secrets;
+}
+
 /** v5 `platformSecrets.accountErasure`, when present: `ledger.hmacKey`, a non-empty string. */
-function validateLedgerSecrets (accountErasure: unknown): void {
+function validateLedgerSecrets (accountErasure: unknown, context: string, where: string): void {
   if (accountErasure == null) return;
   const isMap = (v: unknown): v is Record<string, unknown> => v != null && typeof v === 'object' && !Array.isArray(v);
   if (!isMap(accountErasure) || !isMap(accountErasure.ledger)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.accountErasure must be { ledger: { hmacKey } }');
+    throw new Error(`${context}: ${where}.accountErasure must be { ledger: { hmacKey } }`);
   }
   const hmacKey = accountErasure.ledger.hmacKey;
   if (typeof hmacKey !== 'string' || hmacKey.length === 0) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.accountErasure.ledger.hmacKey must be a non-empty string');
+    throw new Error(`${context}: ${where}.accountErasure.ledger.hmacKey must be a non-empty string`);
   }
 }
 
 /** v4 `platformSecrets.cluster`, when present: a key and a known mode. */
-function validatePeerSecrets (peer: unknown): void {
+function validatePeerSecrets (peer: unknown, context: string, where: string): void {
   if (peer == null) return;
   if (typeof peer !== 'object' || Array.isArray(peer)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.cluster must be an object');
+    throw new Error(`${context}: ${where}.cluster must be an object`);
   }
   const { peerKey, peerAuth } = peer as Record<string, unknown>;
   if (typeof peerKey !== 'string' || peerKey.length === 0) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.cluster.peerKey must be a non-empty string');
+    throw new Error(`${context}: ${where}.cluster.peerKey must be a non-empty string`);
   }
   if (typeof peerAuth !== 'string' || !PEER_AUTH_MODES.includes(peerAuth)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.cluster.peerAuth must be one of ' + PEER_AUTH_MODES.join(', '));
+    throw new Error(`${context}: ${where}.cluster.peerAuth must be one of ` + PEER_AUTH_MODES.join(', '));
   }
 }
 
 /** v4 `platformSecrets.rqlite`, when present: `auth` with a username, a password and a boolean `enforce`. */
-function validateRqliteAuthSecrets (rqlite: unknown): void {
+function validateRqliteAuthSecrets (rqlite: unknown, context: string, where: string): void {
   if (rqlite == null) return;
   if (typeof rqlite !== 'object' || Array.isArray(rqlite)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite must be an object');
+    throw new Error(`${context}: ${where}.rqlite must be an object`);
   }
   const auth = (rqlite as Record<string, unknown>).auth;
   if (auth == null || typeof auth !== 'object' || Array.isArray(auth)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth must be an object');
+    throw new Error(`${context}: ${where}.rqlite.auth must be an object`);
   }
   const { username, password, enforce } = auth as Record<string, unknown>;
   if (typeof username !== 'string' || !RQLITE_USERNAME_RE.test(username)) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.username must match [A-Za-z0-9_-]{1,64}');
+    throw new Error(`${context}: ${where}.rqlite.auth.username must match [A-Za-z0-9_-]{1,64}`);
   }
   if (typeof password !== 'string' || password.length === 0) {
-    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.password must be a non-empty string');
+    throw new Error(`${context}: ${where}.rqlite.auth.password must be a non-empty string`);
   }
   if (typeof enforce !== 'boolean') {
-    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.enforce must be a boolean');
+    throw new Error(`${context}: ${where}.rqlite.auth.enforce must be a boolean`);
   }
 }
 
@@ -427,4 +456,5 @@ function requireAll (obj: unknown, keys: readonly string[], context: string): vo
   }
 }
 
-export { BUNDLE_VERSION, BASE_VERSION, assemble, validate, isBase64Key32 };
+export { BUNDLE_VERSION, BASE_VERSION, assemble, validate, validatePlatformSecrets, isBase64Key32 };
+export type { PlatformSecretsAssembled };

@@ -1,0 +1,209 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+import { checkRequest } from './NodeKey.ts';
+import { validatePlatformSecrets } from './Bundle.ts';
+import type { PlatformSecretsAssembled } from './Bundle.ts';
+import type { IssuedNodeCert } from './ClusterCA.ts';
+import type { IssueKind, IssueResult } from './NodeCertLedger.ts';
+import type { JoinTokenEntry, JoinConsumeResult } from './TokenStore.ts';
+import { requestShapeProblem, requestDer, macInput, macMatches, requestHash, isFresh, sealGrant } from './JoinGrant.ts';
+/**
+ * POST /system/admin/cores/join handler, on the CA holder.
+ *
+ * A joining core sends a certificate request for the key it generated,
+ * authenticated by the MAC of its join token (see JoinGrant.ts); it gets
+ * back its node certificate and the platform secrets, sealed to its
+ * ephemeral key and the token. The token is the only credential: no admin
+ * key, no session.
+ *
+ * Order (nothing is spent before every check passed):
+ * 1. Body shape: 400 `invalid-body` otherwise. Every refusal after this is
+ *    one uniform 401 `join-refused`, its reason logged only.
+ * 2. Join entry of `tokenId` exists, kind `join`, not expired; MAC verified
+ *    (constant time); `coreId` the token's; time within 5 minutes.
+ * 3. A used token: only the same request again, within 10 minutes of its
+ *    use, four answers at most (the joining core retrying a lost answer; the
+ *    answer is sealed to that core's keys, useless to anyone else).
+ * 4. The core is pre-registered (`core-info` row).
+ * 5. This core can sign now (`caProblem`) and holds usable platform secrets
+ *    (`grantContext`): else 503 `ca-unavailable`, the reason logged, the
+ *    token unused. Only a holder of a valid MAC gets here: no oracle.
+ * 6. The certificate request: self-signature, subject exactly `CN=<coreId>`,
+ *    key EC P-256 (`NodeKey.checkRequest`).
+ * 7. The token is used for this request (`TokenStore.consumeJoin`).
+ * 8. Signed through the node certificate ledger (`kind: 'join'`), names from
+ *    the token entry and lifetime from `cluster.ca.nodeCertDays`, never from
+ *    the request. A signing failure gives the use back and is thrown.
+ * 9. The grant (certificate, CA certificate, platform secrets read now, the
+ *    platform's cores, this core's URL), sealed.
+ *
+ * Decoupled from Express (like ackHandler.ts): the route in
+ * `api-server/src/routes/system.ts` is a thin adapter.
+ *
+ * Possible return.statusCode values: 200 (sealed grant), 400, 401, 503.
+ * A failure of the token store, the ledger, the signing or `platformDB` is
+ * thrown: the route passes it on as an internal error.
+ */
+
+/** Version of the secrets a grant carries (same fields as a version 7 bundle). */
+export const GRANT_SECRETS_VERSION = 7;
+
+type CoreInfo = { id: string; url?: string | null; hosting?: string | null; available?: boolean };
+type DnsRecord = { a?: string[] };
+
+export type JoinTokenStoreLike = {
+  getJoin: (tokenId: string) => JoinTokenEntry | null;
+  consumeJoin: (tokenId: string, opts: { requestHash: string; consumerIp?: string | null; now?: number }) => JoinConsumeResult;
+  releaseJoin: (tokenId: string, opts: { requestHash: string; replay: boolean }) => boolean;
+};
+export type JoinPlatformDBLike = {
+  getCoreInfo: (coreId: string) => Promise<CoreInfo | null>;
+  getAllCoreInfos?: () => Promise<CoreInfo[]>;
+  getDnsRecord?: (subdomain: string) => Promise<DnsRecord | null>;
+};
+export type JoinCaLike = {
+  signCsr: (opts: { csrPem: string; coreId: string; ip?: string | null; hostname?: string | null; days?: number }) => IssuedNodeCert;
+  getCACertPem: () => string;
+};
+export type JoinLedgerLike = {
+  issue: (opts: { coreId: string; kind: IssueKind; parent: string | null; keyHash: string; now?: number }, sign: () => IssuedNodeCert) => IssueResult;
+};
+/** What the grant needs from this core's configuration, read at each join. */
+export type JoinGrantContext = {
+  platformSecrets: PlatformSecretsAssembled;
+  /** `cluster.ca.nodeCertDays`. */
+  nodeCertDays: number;
+  /** This core's URL: where the joined core asks for its renewals. */
+  caUrl: string;
+  rqlite: { raftPort: number; httpPort: number; joinAddresses: string[] | null };
+};
+
+type JoinHttpRequest = { body?: unknown; ip?: string };
+type JoinResponse = { statusCode: number; body: Record<string, unknown> };
+
+/**
+ * @param deps.tokenStore - TokenStore (join entries)
+ * @param deps.platformDB - getCoreInfo / getAllCoreInfos / getDnsRecord (it never writes)
+ * @param deps.ca - the cluster CA (ClusterCA)
+ * @param deps.ledger - NodeCertLedger
+ * @param deps.caProblem - why this core cannot sign now, or null (`cliOps.issuingCaProblem`)
+ * @param deps.grantContext - reads the grant's context from this core's configuration; throws when unusable
+ * @param [deps.log] - receives the reason of each refusal
+ * @param [deps.logIssued=deps.log] - receives a line per certificate issued (fingerprint, serial, core id, address)
+ * @param [deps.now] - clock, injectable for tests
+ */
+export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, grantContext, log = () => {}, logIssued = log, now = Date.now }: {
+  tokenStore: JoinTokenStoreLike;
+  platformDB: JoinPlatformDBLike;
+  ca: JoinCaLike;
+  ledger: JoinLedgerLike;
+  caProblem: () => string | null;
+  grantContext: () => JoinGrantContext;
+  log?: (msg: string) => void;
+  logIssued?: (msg: string) => void;
+  now?: () => number;
+}) {
+  for (const [name, dep] of Object.entries({ tokenStore, platformDB, ca, ledger, caProblem, grantContext })) {
+    if (dep == null) throw new Error(`joinHandler: ${name} is required`);
+  }
+
+  return async function handle (req: JoinHttpRequest): Promise<JoinResponse> {
+    const body = req?.body;
+    const consumerIp = req?.ip ?? null;
+    const shapeProblem = requestShapeProblem(body);
+    if (shapeProblem != null) return errResponse(400, 'invalid-body', shapeProblem);
+    const r = body as { tokenId: string; coreId: string; csrPem: string; ephPub: string; ts: number; nonce: string; mac: string };
+    const refuse = (reason: string): JoinResponse => {
+      log(`cores/join refused for coreId ${JSON.stringify(r.coreId)} from ${consumerIp ?? 'unknown ip'}: ${reason}`);
+      return errResponse(401, 'join-refused', 'join request refused');
+    };
+    const at = now();
+
+    // 2. The token entry, the MAC, the core id, the time.
+    const entry = tokenStore.getJoin(r.tokenId);
+    if (entry == null) return refuse('token unknown');
+    if (entry.expiresAt <= at) return refuse('token expired');
+    const csrDer = requestDer(r.csrPem) as Buffer; // shape checked
+    const input = macInput({ tokenId: r.tokenId, coreId: r.coreId, csrDer, ephPub: r.ephPub, ts: r.ts, nonce: r.nonce });
+    if (!macMatches(Buffer.from(entry.macKey, 'base64'), input, r.mac)) return refuse('MAC does not verify');
+    if (r.coreId !== entry.coreId) return refuse(`token was issued for coreId ${JSON.stringify(entry.coreId)}`);
+    if (!isFresh(r.ts, at)) return refuse(`request time ${new Date(r.ts).toISOString()} is more than 5 minutes from this core's clock`);
+    const reqHash = requestHash(input);
+
+    // 3. A used token answers only the same request again (checked again under the lock at 7).
+    if (entry.consumedAt != null && entry.requestHash !== reqHash) return refuse('token already used by another request');
+
+    // 4. Pre-registered.
+    const existing = await platformDB.getCoreInfo(r.coreId);
+    if (existing == null) return refuse('no pre-registered core-info row (run new-core on the issuing core)');
+
+    // 5. This core can sign and grant now.
+    const problem = caProblem();
+    if (problem != null) return unavailable(r.coreId, 'cannot sign: ' + problem);
+    let context: JoinGrantContext;
+    try {
+      context = grantContext();
+      validatePlatformSecrets(context.platformSecrets, { version: GRANT_SECRETS_VERSION, context: 'join grant', where: 'platformSecrets' });
+    } catch (err) {
+      return unavailable(r.coreId, 'cannot read the platform secrets to grant: ' + (err instanceof Error ? err.message : String(err)));
+    }
+
+    // 6. The certificate request.
+    const check = checkRequest(r.csrPem, { coreId: r.coreId });
+    if (!check.ok) return refuse(`certificate request refused (${check.reason}): ${check.message}`);
+
+    // Reads the grant needs, before the token is used.
+    const allCores = typeof platformDB.getAllCoreInfos === 'function' ? await platformDB.getAllCoreInfos() : [existing];
+    const lscDns = typeof platformDB.getDnsRecord === 'function' ? await platformDB.getDnsRecord('lsc') : null;
+    const caCertPem = ca.getCACertPem();
+
+    // 7. Use the token for this request.
+    const used = tokenStore.consumeJoin(r.tokenId, { requestHash: reqHash, consumerIp, now: at });
+    if (!used.ok) return refuse('token ' + used.reason);
+
+    // 8. Sign (names and lifetime from the token entry and this core's configuration).
+    let issued: IssueResult;
+    try {
+      issued = ledger.issue({ coreId: r.coreId, kind: 'join', parent: null, keyHash: check.keyHash, now: at },
+        () => ca.signCsr({ csrPem: r.csrPem, coreId: r.coreId, ip: entry.san.ip, hostname: entry.san.hostname, days: context.nodeCertDays }));
+    } catch (err) {
+      tokenStore.releaseJoin(r.tokenId, { requestHash: reqHash, replay: used.replay });
+      throw err;
+    }
+    if (!issued.ok) {
+      tokenStore.releaseJoin(r.tokenId, { requestHash: reqHash, replay: used.replay });
+      return refuse('node certificate ledger: ' + issued.reason);
+    }
+
+    // 9. The grant, sealed to the request.
+    const grant = {
+      certPem: issued.cert.certPem,
+      caCertPem,
+      secretsVersion: GRANT_SECRETS_VERSION,
+      platformSecrets: context.platformSecrets,
+      rqlite: context.rqlite,
+      cluster: {
+        cores: allCores.map((c: CoreInfo) => ({ id: c.id, url: c.url ?? null, hosting: c.hosting ?? null, available: c.available !== false })),
+        lscIps: (lscDns && Array.isArray(lscDns.a)) ? lscDns.a : []
+      },
+      caUrl: context.caUrl
+    };
+    const sealed = sealGrant(grant, { joinerEphPub: r.ephPub, sealKey: Buffer.from(entry.sealKey, 'base64'), requestHash: reqHash });
+    logIssued(`cores/join: node certificate ${issued.cert.fingerprint} (serial ${issued.cert.serial}) issued to coreId ${JSON.stringify(r.coreId)} ` +
+      `from ${consumerIp ?? 'unknown ip'}${used.replay ? ' (same request answered again)' : ''}`);
+    return { statusCode: 200, body: sealed as unknown as Record<string, unknown> };
+  };
+
+  function unavailable (coreId: string, reason: string): JoinResponse {
+    log(`cores/join not served for coreId ${JSON.stringify(coreId)}: ${reason}`);
+    return errResponse(503, 'ca-unavailable', 'this core cannot sign node certificates now');
+  }
+}
+
+function errResponse (statusCode: number, id: string, message: string): JoinResponse {
+  return { statusCode, body: { error: { id, message } } };
+}

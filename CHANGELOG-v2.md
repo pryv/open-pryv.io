@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Cluster: the CA holder's join route (join by certificate request; not used by join bundles yet)
+
+- **NEW** `POST /system/admin/cores/join`, served by the core that holds the cluster CA. A joining core sends a
+  certificate request for a key it generated itself: `{ v: 1, tokenId, coreId, csrPem, ephPub, ts, nonce, mac }`,
+  authenticated by an HMAC-SHA256 under a key derived from its one-time join token (the token itself never
+  travels). No admin key, no session: an admin key sent with it changes nothing.
+- Answer `200 { v: 1, issEphPub, iv, ciphertext, tag }`: the joining core's node certificate (subject
+  `CN=<coreId>`, the names fixed when the token was issued, lifetime `cluster.ca.nodeCertDays`), the CA
+  certificate, the platform secrets the CA holder runs with at that moment and the platform's cores, encrypted
+  (AES-256-GCM) to the joining core's ephemeral X25519 key and the token, and bound to that request: whatever ends
+  TLS in front of the CA holder sees no token and no secret, and cannot swap the request.
+- One token serves one request. The same request is answered again for 10 minutes, 4 answers in all, so a joining
+  core can retry a lost answer. The request time must be within 5 minutes of the CA holder's clock.
+- Refusals: `400 invalid-body` for a body of another shape; one `401 join-refused` for every other refusal (the
+  reason is in the CA holder's log); `503 ca-unavailable` when the core cannot sign (no readable cluster CA, or not
+  the one its rqlited trusts) or holds no usable platform secrets, the token left unused. A refusal is a log line,
+  never a stored record; an accepted join is in the platform trail as `system.cores.join`, with the core id only.
+- `bin/bootstrap.js new-core` still issues the current bundle, and `POST /system/admin/cores/ack` is unchanged.
+  The tokens of this route live in the same file (`cluster.tokens.path`), under keys a core of an earlier release
+  never matches, so it keeps reading the file.
+
 ### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
 
 - **BREAKING** (clients registered with `--account-binding`): the first consent no longer binds the client. The

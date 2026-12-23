@@ -56,6 +56,39 @@ describe('[BRCX] bootstrap resolveContext', () => {
     });
   });
 
+  it('[BRCXP] platformSecretsOf: the two required secrets, then each optional one only when set (keyRootPrevious with keyRoot only); a bundle accepts the result', () => {
+    const { platformSecretsOf } = require('../../src/bootstrap/resolveContext.ts');
+    const { validatePlatformSecrets } = require('../../src/bootstrap/Bundle.ts');
+    const minimal = platformSecretsOf(resolveContext(configOf({}), {}).secrets);
+    assert.deepEqual(minimal, { auth: { adminAccessKey: BASE['auth:adminAccessKey'], filesReadTokenSecret: BASE['auth:filesReadTokenSecret'] } });
+    const key32 = Buffer.alloc(32, 7).toString('base64');
+    const full = platformSecretsOf({
+      adminAccessKey: 'a',
+      filesReadTokenSecret: 'f',
+      keyRoot: 'root',
+      keyRootPrevious: 'prev',
+      letsEncryptAtRestKey: 'le',
+      piiHmacKey: 'pii',
+      peer: { peerKey: 'pk', peerAuth: 'signed' },
+      rqliteAuth: { username: 'u', password: 'p', enforce: true },
+      ledgerHmacKey: 'lk',
+      totpSecretsKey: key32,
+      transferIdentitySecretsKey: key32
+    });
+    assert.deepEqual(full, {
+      auth: { adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRoot: 'root', keyRootPrevious: 'prev' },
+      letsEncrypt: { atRestKey: 'le' },
+      platform: { piiHmacKey: 'pii' },
+      cluster: { peerKey: 'pk', peerAuth: 'signed' },
+      rqlite: { auth: { username: 'u', password: 'p', enforce: true } },
+      accountErasure: { ledger: { hmacKey: 'lk' } },
+      mfa: { totpSecretsKey: key32 },
+      account: { transferIdentitySecretsKey: key32 }
+    });
+    assert.equal(validatePlatformSecrets(full, { version: 7 }), full);
+    assert.equal(platformSecretsOf({ adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRootPrevious: 'prev' }).auth.keyRootPrevious, undefined);
+  });
+
   it('[BRCXA] the CA this core\'s rqlited trusts: storages.engines.rqlite.tls.caFile, null without Raft TLS', () => {
     const tls = { caFile: '/etc/pryv/tls/ca.crt', certFile: '/etc/pryv/tls/node.crt', keyFile: '/etc/pryv/tls/node.key' };
     assert.equal(resolveContext(configOf({ 'storages:engines:rqlite:tls': tls }), {}).trustedCaFile, '/etc/pryv/tls/ca.crt');

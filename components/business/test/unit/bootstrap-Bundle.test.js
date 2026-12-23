@@ -469,4 +469,31 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       assert.equal(b.platformSecrets.mfa.totpSecretsKey, urlSafe);
     });
   });
+
+  describe('[BVPS] validatePlatformSecrets (a bundle\'s, or a join grant\'s)', () => {
+    const secrets = () => structuredClone(validInput().platformSecrets);
+
+    it('[BVPS1] accepts the secrets of a bundle and returns them; names its caller and the field in each refusal', () => {
+      const s = secrets();
+      s.cluster = { peerKey: 'peer-key-0123456789abcdef0123', peerAuth: 'signed' };
+      assert.equal(Bundle.validatePlatformSecrets(s), s);
+      const opts = { version: 7, context: 'join grant', where: 'platformSecrets' };
+      assert.throws(() => Bundle.validatePlatformSecrets({}, opts), /^Error: join grant: platformSecrets\.auth is required$/);
+      const noFiles = secrets();
+      delete noFiles.auth.filesReadTokenSecret;
+      assert.throws(() => Bundle.validatePlatformSecrets(noFiles, opts), /join grant: platformSecrets\.auth\.filesReadTokenSecret is required/);
+      const badPeer = secrets();
+      badPeer.cluster = { peerKey: 'k', peerAuth: 'other' };
+      assert.throws(() => Bundle.validatePlatformSecrets(badPeer, opts), /join grant: platformSecrets\.cluster\.peerAuth must be one of/);
+      assert.throws(() => Bundle.validatePlatformSecrets(null), /Bundle\.validate: bundle\.platformSecrets is not an object/);
+    });
+
+    it('[BVPS2] refuses a field of a version above the one given, and a version this binary does not know', () => {
+      const s = secrets();
+      s.mfa = { totpSecretsKey: Buffer.alloc(32, 1).toString('base64') };
+      assert.equal(Bundle.validatePlatformSecrets(s, { version: 7 }), s);
+      assert.throws(() => Bundle.validatePlatformSecrets(s, { version: 6 }), /a version 6 bundle carries a field of version 7/);
+      assert.throws(() => Bundle.validatePlatformSecrets(secrets(), { version: Bundle.BUNDLE_VERSION + 1 }), /unsupported secrets version/);
+    });
+  });
 });
