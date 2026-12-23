@@ -436,15 +436,22 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
       }
     });
     setImmediate(() => { queuedRan = true; });
+    // On an engine that answers synchronously (SQLite) the write is done as soon as its task has run; on PostgreSQL its
+    // round trips (lock, insert, commit) may still be under way when the record is due: the record waits for the write's
+    // own promise, which settles only if the removal does not hold the trail.
+    const sync = isSqlite(trail);
     const out = await prune(proxy, userId, 5.5, 20, {
       record: async (record) => {
-        seenAtRecord = { queuedRan, written: written != null };
+        seenAtRecord = { queuedRan, issued: writing instanceof Promise, ...(sync ? { written: written != null } : {}) };
+        await writing;
+        seenAtRecord.writtenBeforeRecord = written != null;
         await trail.createEvent(row(T0 + 20, ACCOUNT_PRUNED_METHOD_ID, record, ['action-' + ACCOUNT_PRUNED_METHOD_ID]));
         return true;
       }
     });
     if (writing instanceof Promise) await writing;
-    assert.deepStrictEqual(seenAtRecord, { queuedRan: true, written: true }, 'the loop was given back before the record was written');
+    assert.deepStrictEqual(seenAtRecord, { queuedRan: true, issued: true, ...(sync ? { written: true } : {}), writtenBeforeRecord: true },
+      'the loop was given back before the record was written');
     assert.deepStrictEqual([out.status, out.removed], ['pruned', 6]);
     const cut = (await lastRecord(trail)).anchor.seq;
     assert.ok(written.seq > cut, `the write is chained above the cut (seq ${written.seq}, cut ${cut})`);

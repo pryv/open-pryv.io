@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Tests: `[AAPR21]` no longer races the PostgreSQL audit engine
+
+- Tests only: `[AAPR21]` asserted that a write issued during the range check of a visit was already done when the
+  record of the cut was due; with the PostgreSQL audit engine that write's round trips (lock, insert, commit) can
+  still be under way then (seen once in CI). The record now waits for the write's own promise; on SQLite the write is
+  still asserted done at that point, and on both the write is asserted chained above the cut.
+
 ### Storage interface: `baseStorage` version 5
 
 - `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the
