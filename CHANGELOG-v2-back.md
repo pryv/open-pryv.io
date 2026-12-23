@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Storage interface: `baseStorage` version 5
+
+- `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the
+  account-transfer identities) is a new required method of `UserAccountStorage`, so `INTERFACE_VERSIONS.baseStorage`
+  goes from 4 to 5, with the PostgreSQL and SQLite manifests, the contract pins and the history in
+  `storages/interfaces/README.md`. A `baseStorage` engine maintained elsewhere must implement it and declare
+  version 5, or the server refuses to start with it.
+
 ### Key root: re-key of stored envelopes (account-transfer identities)
 
 - `keys/envelopeKeys.ts`: `ENVELOPE_PURPOSES` gains `transfer-identity`

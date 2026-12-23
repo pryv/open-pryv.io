@@ -1,6 +1,6 @@
 {
   "storageTypes": ["baseStorage", "dataStore", "seriesStorage", "auditStorage", "managedStorage"],
-  "interfaceVersions": { "baseStorage": 4, "dataStore": 1, "seriesStorage": 2, "auditStorage": 2, "managedStorage": 1 },
+  "interfaceVersions": { "baseStorage": 5, "dataStore": 1, "seriesStorage": 2, "auditStorage": 2, "managedStorage": 1 },
   "entrypoint": "src/index.ts",
   "requiredInternals": [
     "userLocalDirectory",
