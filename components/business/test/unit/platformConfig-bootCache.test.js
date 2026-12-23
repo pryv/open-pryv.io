@@ -160,11 +160,12 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).writtenAt, content.writtenAt);
   });
 
-  it('[PCBC2] nothing is written while the store never held a row, under ignore, or with the cache off', async () => {
+  it('[PCBC2] a store that never held a row gives a file with no value at revision 0; nothing is written under ignore or with the cache off', async () => {
     const config = boilerConfig();
     await pc.loadScope(config, await storeWith({ rev: 0 }), 'pcb-a');
-    assert.equal(bootCache.writeBootCache(config), 'nothing-to-cache');
-    assert.equal(fs.existsSync(cacheFile), false);
+    assert.equal(bootCache.writeBootCache(config), 'written');
+    assert.deepEqual(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).platform, {});
+    fs.rmSync(cacheFile);
     const ignoring = boilerConfig({ platform: { configStore: { ignore: true } } });
     await pc.loadScope(ignoring, await storeWith({ platform: { 'svc.name': 'S' } }), 'pcb-a');
     assert.equal(bootCache.writeBootCache(ignoring), 'ignored');

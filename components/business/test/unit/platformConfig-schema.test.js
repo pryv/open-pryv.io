@@ -354,7 +354,7 @@ describe('[PLCS] platform configuration schema', function () {
     const root = path.resolve(require.resolve('business/package.json'), '../../..');
     const masterFile = path.join(root, 'bin/master.js');
     const text = fs.readFileSync(masterFile, 'utf8');
-    const storagesAt = text.indexOf("require('../storages/index.ts').init(config)");
+    const storagesAt = text.indexOf("require('../storages/index.ts').init(config");
     const loadAt = text.indexOf('.startMasterPlatformConfig(');
     assert.ok(storagesAt > 0 && loadAt > storagesAt, 'the master loads the platform configuration after the storages');
     assert.ok(text.slice(storagesAt, loadAt).split('\n').length < 15, 'right after the storages');
