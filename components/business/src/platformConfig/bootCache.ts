@@ -860,6 +860,10 @@ export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
   const { mac, writtenAt, ...body } = read.content;
   const values = { ...body[family] };
   delete values[key];
+  // The mark of a checked start is kept only when it did not change since the read (a refusal of the master's
+  // key-root check removes it meanwhile: never put back).
+  const again = readCacheFile(config, file);
+  if (again == null || 'problem' in again || canonical(again.content.checked ?? null) !== canonical(body.checked ?? null)) delete body.checked;
   writeFile(file, macK, { ...body, [family]: values });
   return { removed: true, problem: null };
 }

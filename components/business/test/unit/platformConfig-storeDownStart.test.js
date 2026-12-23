@@ -55,7 +55,7 @@ describe('[KRSD] a master started without the platform store: the state and the 
     let matched = 0;
     const recheck = sds.startRecheck({
       config,
-      check: async () => { if (answers-- > 0) throw noAnswer(); },
+      check: async () => { if (answers-- > 0) throw noAnswer(); return 'match'; },
       onMatch: () => { matched++; },
       onRefused: () => assert.fail('refused'),
       logger,
@@ -91,7 +91,59 @@ describe('[KRSD] a master started without the platform store: the state and the 
     assert.match(lines.error[0], /^FATAL: key root: the key root of this core is not the one .* served \d+ minute\(s\) without the check\. Stopping\.$/);
   });
 
-  it('[KRSD4] an error that is no verdict (credentials refused): logged once per message, the check goes on; trigger attempts at once; the warning repeats', async () => {
+  it('[KRSD5] the store answers but the root could not be compared (a row this release does not read): the state ends without a verified check, no "checked" line', async () => {
+    sds.beginStoreDownStart(recorder().logger);
+    const { lines, logger } = recorder();
+    const calls = [];
+    const recheck = sds.startRecheck({
+      config,
+      check: async () => 'unreadable',
+      onMatch: (ran, verified) => { calls.push(verified); },
+      onRefused: () => assert.fail('refused'),
+      logger,
+      intervalMs: 10
+    });
+    await tick(60);
+    await recheck.idle();
+    assert.deepEqual(calls, [false]);
+    assert.equal(lines.info.filter((l) => /checked against the platform store/.test(l)).length, 0);
+    assert.match(lines.warn.join('\n'), /could not be compared with the platform's \(unreadable\)/);
+    // and a match is a verified check
+    sds.beginStoreDownStart(recorder().logger);
+    const verified = [];
+    const again = sds.startRecheck({ config, check: async () => 'match', onMatch: (ran, v) => { verified.push(v); }, onRefused: () => {}, logger: recorder().logger, intervalMs: 10 });
+    await tick(60);
+    await again.idle();
+    assert.deepEqual(verified, [true]);
+  });
+
+  it('[KRSD6] an error that is no verdict: the attempts back off, each runs prepare (the table) first, the error is logged again after warnEveryMs and named in the repeated warning', async () => {
+    sds.beginStoreDownStart(recorder().logger);
+    const { lines, logger } = recorder();
+    let calls = 0;
+    let prepared = 0;
+    const recheck = sds.startRecheck({
+      config,
+      prepare: async () => { prepared++; },
+      check: async () => { calls++; throw new Error('rqlite SQL error: no such table: keyValue'); },
+      onMatch: () => assert.fail('matched'),
+      onRefused: () => assert.fail('refused'),
+      logger,
+      intervalMs: 10,
+      maxBackoffMs: 80,
+      warnEveryMs: 120
+    });
+    await tick(400);
+    recheck.stop();
+    await recheck.idle();
+    assert.equal(prepared, calls, 'prepare before each attempt');
+    assert.ok(calls >= 3 && calls <= 12, 'backed off: ' + calls + ' attempts in 400 ms at a 10 ms interval');
+    assert.ok(lines.error.length >= 2, 'logged again after warnEveryMs: ' + lines.error.length);
+    assert.match(lines.error[0], /the platform store answers but the key-root check fails .*no such table/);
+    assert.match(lines.warn.join('\n'), /The platform store answers again, but the check fails: rqlite SQL error/);
+  });
+
+  it('[KRSD4] an error that is no verdict (credentials refused): logged, the check goes on, backed off; trigger attempts at once; the warning repeats', async () => {
     sds.beginStoreDownStart(recorder().logger);
     const { lines, logger } = recorder();
     let calls = 0;
@@ -106,10 +158,11 @@ describe('[KRSD] a master started without the platform store: the state and the 
     });
     recheck.trigger();
     await recheck.idle();
+    assert.equal(calls, 1, 'trigger attempts without waiting for the timer');
     recheck.trigger();
     await recheck.idle();
-    assert.equal(calls, 2, 'trigger attempts without waiting for the timer');
-    assert.equal(lines.error.length, 1, 'logged once');
+    assert.equal(calls, 1, 'backed off after an error that is no verdict');
+    assert.equal(lines.error.length, 1, 'logged once (until warnEveryMs)');
     assert.equal(sds.storeDownStartActive(), true, 'still unchecked: a serving core is not stopped on such an error');
     await tick(70);
     assert.ok(lines.warn.filter((l) => /KEY ROOT NOT CHECKED/.test(l)).length >= 2, 'the warning repeats');

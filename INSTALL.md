@@ -405,7 +405,10 @@ the platform. Three kinds of data, three ways:
   again at the next load). After `finish` no core reads these under R1 any more (from its next load of the platform
   configuration, at the latest its next start), whatever `auth.keyRootPrevious` holds: a start reads its boot cache
   before the platform store, and a file signed under R1 (one restored, or copied) is dropped at the key-root check of
-  the start, before the workers start, never signed again under R2.
+  the start, before the workers start, never signed again under R2. A core's start without the platform store
+  ("Starting while the platform store does not answer") needs its key settings unchanged since its last checked
+  start: during the change, each switch of a core (a restart after a change of `auth.keyRoot` or
+  `auth.keyRootPrevious`) needs the store, and so does its first start once the change is finished.
 - Nothing to move: the hashed budgets, challenges and SMS counters start again; during the rollout the cores under R1
   and those under R2 count apart, and a challenge or a code in flight across a core's switch is asked again.
 
@@ -909,10 +912,23 @@ node bin/platform-config.js seed
   no hosted site nor adapter route (their name checks need the store) and calls that need the store fail as during
   any outage. The key root is checked again every 5 seconds and at the first load of the store's configuration: on
   a match the core registers itself, runs the deferred site and route checks and the DNS bootstrap, then restarts
-  its workers once; on a mismatch it logs `FATAL: [key-root] ...`, removes the mark, stops in order and exits with
-  code 1 (the service manager's next start then meets the store and refuses as any core whose root is not the
-  platform's). There is no limit on the time spent so. `platform.configStore.startWithoutStore: false` keeps the
-  former behaviour on a core: the master waits for the store, then stops, until it answers. The boot cache's
+  its workers once; on a mismatch it logs `FATAL: key root: the key root of this core is not the one this platform's
+  data was written under. ... This core had started while the platform store did not answer and served <time>
+  without the check. Stopping.`, removes the mark, stops in order and exits with code 1 (the service manager's next
+  start then meets the store and refuses as any core whose root is not the platform's). When the store answers but
+  the root cannot be compared (a key-root row this release does not read), the core goes on as a start with the store
+  would, without the mark. A check that fails without a verdict (credentials refused by the store, for example) is
+  tried again with a growing pause and logged at error level at least every hour. There is no limit on the time spent
+  unchecked. While unchecked, every OAuth session and every DPoP-bound access is refused (503): the workers never
+  read the revoked clients and keys, so they refuse rather than accept a revoked one; personal, app and shared
+  accesses are served. On a platform of several cores, an account call that needs the user's placement (the
+  routing read of the platform store) answers 503 too until the store answers (see the multi-core note below).
+  An external rqlited whose URL is wrong also gives a core that starts and stays unchecked (the URL is not one of
+  the key settings): the hourly warning says so. `platform.configStore.startWithoutStore: false` keeps the former
+  behaviour of the master on a core: it waits for the store, then stops, until it answers. The switch governs the
+  master's start only: a worker process restarted while the store does not answer starts without it on every core.
+  During a declared change of the key root, a restart after a change of `auth.keyRoot` or `auth.keyRootPrevious` needs
+  the store (the key settings changed, and a file signed under `auth.keyRootPrevious` is not accepted). The boot cache's
   protection is the file-system permissions of the data directory together with the key root: whoever can write
   the file as the service's user can also read the core's configuration files. A worker process restarted while
   the store does not answer, under a master that had checked its start, serves on the same terms and the workers

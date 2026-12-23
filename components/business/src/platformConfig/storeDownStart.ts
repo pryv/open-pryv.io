@@ -101,30 +101,53 @@ export type Recheck = {
   idle: () => Promise<void>;
 };
 
+/** The longest pause between two attempts after errors that are no verdict (the attempts back off up to it). */
+export const MAX_BACKOFF_MS = 60 * 1000;
+
 /**
  * Starts the re-check (see the module comment). `check`: the key-root check of
- * a start (`defaultKeyRootGuard`). `config`: for the removal of the mark.
+ * a start (`defaultKeyRootGuard`), answering the state of its comparison; only
+ * `match` compared this core's root with the platform's: any other state
+ * (`unreadable`: a row this release does not read) ends the state as a normal
+ * start would go on, without the mark (`onMatch(ran, false)`). `prepare`: run
+ * before each attempt (the table the store needs, created when the store came
+ * back empty). `config`: for the removal of the mark.
+ *
+ * An error that is no verdict (credentials refused, an SQL error): the
+ * attempts back off (doubling up to `MAX_BACKOFF_MS`), the error is logged at
+ * its first occurrence and again every `warnEveryMs`, and the hourly warning
+ * names it (the store answers, the check fails).
  */
 export function startRecheck (opts: {
   config: Pick<LocalConfig, 'get' | 'getLocal'>;
-  check: () => Promise<void>;
-  onMatch: (ranForMs: number) => Promise<void> | void;
+  check: () => Promise<string | void>;
+  prepare?: () => Promise<unknown>;
+  onMatch: (ranForMs: number, verified: boolean) => Promise<void> | void;
   onRefused: (err: Error) => Promise<void> | void;
   logger: RecheckLogger;
   intervalMs?: number;
   warnEveryMs?: number;
+  maxBackoffMs?: number;
   now?: () => number;
 }): Recheck {
   const now = opts.now ?? Date.now;
   const { logger } = opts;
-  const logged = new Set<string>();
+  const intervalMs = opts.intervalMs ?? DEFAULT_RECHECK_MS;
+  const warnEveryMs = opts.warnEveryMs ?? WARNING_EVERY_MS;
+  const loggedAt = new Map<string, number>();
   let inFlight: Promise<void> | null = null;
   let done = false;
+  /** The last error that was no verdict (null after an attempt without one). */
+  let problem: string | null = null;
+  let backoffMs = 0;
+  let nextAttemptAt = 0;
 
   async function attempt (): Promise<void> {
     if (done) return;
+    let state: string | void;
     try {
-      await opts.check();
+      if (opts.prepare != null) await opts.prepare();
+      state = await opts.check();
     } catch (err) {
       if (done) return;
       const e = err as Error;
@@ -138,11 +161,20 @@ export function startRecheck (opts: {
         await opts.onRefused(e);
         return;
       }
-      if (isPlatformUnreachable(e)) return;
+      if (isPlatformUnreachable(e)) {
+        problem = null;
+        backoffMs = 0;
+        nextAttemptAt = 0;
+        return;
+      }
       const message = e?.message ?? String(err);
-      if (!logged.has(message)) {
-        logged.add(message);
-        logger.error(`[key-root] the check against the platform store failed (tried again): ${message}`);
+      problem = message;
+      backoffMs = Math.min(backoffMs === 0 ? intervalMs : backoffMs * 2, opts.maxBackoffMs ?? MAX_BACKOFF_MS);
+      nextAttemptAt = now() + backoffMs;
+      const last = loggedAt.get(message);
+      if (last == null || now() - last >= warnEveryMs) {
+        loggedAt.set(message, now());
+        logger.error(`[key-root] the platform store answers but the key-root check fails (tried again, the key root stays unchecked): ${message}`);
       }
       return;
     }
@@ -151,20 +183,30 @@ export function startRecheck (opts: {
     checked = true;
     stop();
     const ran = since != null ? now() - since : 0;
-    logger.info(`[key-root] checked against the platform store: this core ran ${duration(ran)} on its boot cache without the check`);
-    await opts.onMatch(ran);
+    const verified = state === 'match';
+    if (verified) {
+      logger.info(`[key-root] checked against the platform store: this core ran ${duration(ran)} on its boot cache without the check`);
+    } else {
+      logger.warn('[key-root] the platform store answers, but the key root of this core could not be compared with the platform\'s ' +
+        `(${String(state ?? 'no state')}): the core goes on as a start with the store would, without the mark of a checked start ` +
+        `(this core ran ${duration(ran)} on its boot cache)`);
+    }
+    await opts.onMatch(ran, verified);
   }
 
   function trigger (): void {
-    if (done || inFlight != null) return;
+    if (done || inFlight != null || now() < nextAttemptAt) return;
     inFlight = attempt().catch((err) => {
       logger.error(`[key-root] the re-check failed: ${(err as Error)?.message ?? String(err)}`);
     }).finally(() => { inFlight = null; });
   }
 
-  const timer = setInterval(trigger, opts.intervalMs ?? DEFAULT_RECHECK_MS);
+  const timer = setInterval(trigger, intervalMs);
   timer.unref?.();
-  const warnTimer = setInterval(() => { if (!done) logger.warn(keyRootNotCheckedWarning(now())); }, opts.warnEveryMs ?? WARNING_EVERY_MS);
+  const warnTimer = setInterval(() => {
+    if (done) return;
+    logger.warn(keyRootNotCheckedWarning(now()) + (problem != null ? ` The platform store answers again, but the check fails: ${problem}` : ''));
+  }, warnEveryMs);
   warnTimer.unref?.();
 
   function stop (): void {

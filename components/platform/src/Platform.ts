@@ -291,8 +291,23 @@ class Platform {
     return this;
   }
 
-  /** The retry of a deferred registration (`#deferRegistration`), null when none waits. */
+  /** The retry of a deferred registration (`#deferRegistration`), null when none runs. */
   #registrationTimer: NodeJS.Timeout | null = null;
+  /** A registration deferred at init waits (with or without its timer). */
+  #registrationPending = false;
+  /** The deferred registration is not tried by a timer: its owner runs it (`completeDeferredRegistration`). */
+  #registrationHeld = false;
+
+  /**
+   * A registration this process defers is not tried by a timer of its own: its
+   * owner runs `completeDeferredRegistration` when it decides (the master of a
+   * start without the store: only after its key-root check matched, so nothing
+   * is written to the store before that verdict). Call before the first
+   * `getPlatform()`.
+   */
+  holdDeferredRegistration (): void {
+    this.#registrationHeld = true;
+  }
 
   /** Whether this process may start while the platform store does not answer (`storages.init`). */
   #mayStartWithoutStore (): boolean {
@@ -305,15 +320,21 @@ class Platform {
 
   /** Whether the registration of this core waits for the platform store (deferred at init). */
   get registrationDeferred (): boolean {
-    return this.#registrationTimer != null;
+    return this.#registrationPending;
   }
 
   /**
    * The store did not answer the registration at init: tried again every
    * `REGISTRATION_RETRY_MS` (an unref'd timer) until it succeeds, with the
-   * invitation-token steps of the init. One warning now, one line when done.
+   * invitation-token steps of the init, unless held (`holdDeferredRegistration`).
+   * One warning now, one line when done.
    */
   #deferRegistration (): void {
+    this.#registrationPending = true;
+    if (this.#registrationHeld) {
+      logger.warn('[platform] this core is not registered yet: the platform store does not answer (registered once its key root is checked)');
+      return;
+    }
     logger.warn('[platform] this core is not registered yet: the platform store does not answer (tried again every ' +
       Math.round(REGISTRATION_RETRY_MS / 1000) + ' s)');
     let busy = false;
@@ -337,12 +358,13 @@ class Platform {
    * timer tries again). Answers whether one was waiting.
    */
   async completeDeferredRegistration (): Promise<boolean> {
-    if (this.#registrationTimer == null) return false;
+    if (!this.#registrationPending) return false;
     await this.registerSelf();
     await this.#migrateInvitationTokensToHashedKeys();
     await this.#seedInvitationTokens();
     if (this.#registrationTimer != null) clearInterval(this.#registrationTimer);
     this.#registrationTimer = null;
+    this.#registrationPending = false;
     logger.info('[platform] this core is registered: the platform store answers again');
     return true;
   }

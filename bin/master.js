@@ -197,7 +197,11 @@ if (cluster.isPrimary) {
           .catch((err) => { throw withRefusal(err); });
       }
       storeDownStart = ready.leader === false;
-      if (storeDownStart) storeDown.beginStoreDownStart({ warn });
+      if (storeDownStart) {
+        storeDown.beginStoreDownStart({ warn });
+        // Nothing of the master is written to the store before the key-root verdict (completeStoreDownStart registers it).
+        require('../components/platform/src/index.ts').platform.holdDeferredRegistration();
+      }
     } else {
       log(`Platform engine '${platformEngine}' — not starting rqlited`);
       removeLeftoverRqliteAuthFile();
@@ -283,7 +287,8 @@ if (cluster.isPrimary) {
     // from the root); the last checked start, of this same release, ran them.
     const autoRunMigrations = config.get('migrations:autoRunOnStart') ?? true;
     if (storeDownStart) {
-      warn('[migrations] not run: this core started without the platform store (the last checked start of this release ran them)');
+      warn('[migrations] neither run nor announced: this core started without the platform store' +
+        (autoRunMigrations ? ' (the last checked start of this release ran them)' : ' (migrations.autoRunOnStart is false: `node bin/migrate.js status` says what is pending)'));
     } else {
       const { createMigrationRunner, applyOrAnnounce } = require('../storages/interfaces/migrations/index.ts');
       const migrationRunner = await createMigrationRunner({ logger: getLogger('migrations') });
@@ -878,29 +883,34 @@ if (cluster.isPrimary) {
       if (process.env.DEBUG) console.error(err.stack);
     }
 
-    // `core.hosting` may come from a row of this core in the platform store:
-    // the master writes this core's core-info row again when a load changes it.
-    try {
-      const { getPlatform } = require('../components/platform/src/index.ts');
-      (await getPlatform()).followHostingRow();
-    } catch (err) {
-      warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+    // The followers below write this core's core-info row: after a start
+    // without the store, installed once its key root is checked (completeStoreDownStart).
+    async function followCoreInfoRows () {
+      // `core.hosting` may come from a row of this core in the platform store:
+      // the master writes this core's core-info row again when a load changes it.
+      try {
+        const { getPlatform } = require('../components/platform/src/index.ts');
+        (await getPlatform()).followHostingRow();
+      } catch (err) {
+        warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+      }
+      // The hosted site names may come from a row of the platform store: the
+      // master writes the core-info row again (`sites`) when a load changes them,
+      // a row site its boot checks would not serve here left out (withheld).
+      try {
+        const { getPlatform } = require('../components/platform/src/index.ts');
+        const { getUsersRepository } = require('../components/business/src/users/index.ts');
+        const { followHostedSiteNames } = require('../components/business/src/platformConfig/siteSources.ts');
+        const { hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const platform = await getPlatform();
+        followHostedSiteNames(platform, config, {
+          withheld: async () => (await hostedSitesToServe(config, await getUsersRepository(), platform)).dropped.keys()
+        });
+      } catch (err) {
+        warn('[hosted-sites] a change of the site names in the platform store is not followed (the core-info row keeps the names read at start): ' + err.message);
+      }
     }
-    // The hosted site names may come from a row of the platform store: the
-    // master writes the core-info row again (`sites`) when a load changes them,
-    // a row site its boot checks would not serve here left out (withheld).
-    try {
-      const { getPlatform } = require('../components/platform/src/index.ts');
-      const { getUsersRepository } = require('../components/business/src/users/index.ts');
-      const { followHostedSiteNames } = require('../components/business/src/platformConfig/siteSources.ts');
-      const { hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
-      const platform = await getPlatform();
-      followHostedSiteNames(platform, config, {
-        withheld: async () => (await hostedSitesToServe(config, await getUsersRepository(), platform)).dropped.keys()
-      });
-    } catch (err) {
-      warn('[hosted-sites] a change of the site names in the platform store is not followed (the core-info row keeps the names read at start): ' + err.message);
-    }
+    if (!storeDownStart) await followCoreInfoRows();
 
     // Read once, before the API workers are forked: each API worker is told
     // whether the previews worker runs (PRYV_PREVIEWS_WORKER), so a worker
@@ -1112,10 +1122,27 @@ if (cluster.isPrimary) {
         }
         clearInterval(storeDownWorkers);
         storeDownWorkers = null;
-        workersRestart.start();
+        restartWorkersOnce('[platform] the platform store answers: the workers are restarted once');
       }, storeDown.DEFAULT_RECHECK_MS);
       storeDownWorkers.unref();
     });
+
+    /**
+     * A rolling restart of the workers; when one is already running (or
+     * cannot start yet), started again once it is over, until one starts or
+     * the master stops.
+     */
+    function restartWorkersOnce (line) {
+      log(line);
+      const tryStart = () => {
+        if (masterShutdown.isShuttingDown()) return;
+        if (workersRestart.start().started) return;
+        log('[restart-workers] a restart of the workers is running: this one starts once it is over');
+        const retry = setTimeout(tryStart, storeDown.DEFAULT_RECHECK_MS);
+        retry.unref?.();
+      };
+      tryStart();
+    }
 
     // Lost audit records: workers report each one, any worker can ask for the
     // totals of the core (GET /system/audit-status).
@@ -1241,7 +1268,15 @@ if (cluster.isPrimary) {
     // key root is checked as soon as it answers (a match completes what was
     // deferred, then restarts the workers once; a refusal stops the core, exit 1).
     if (!storeDownStart) {
-      require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
+      // Only a start whose key-root check compared the root with the platform's
+      // (`match`): an unreadable row is no check.
+      const keyRootState = require('../storages/interfaces/_shared/tokenProtection.ts').lastKeyRootCheckState();
+      if (keyRootState === 'match') {
+        require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
+      } else if (platformEngine === 'rqlite') {
+        warn(`[platform-config-cache] no mark of a checked start written (the key-root check gave '${keyRootState}'): ` +
+          'a restart while the platform store does not answer needs the store');
+      }
     } else {
       startStoreDownRecheck();
     }
@@ -1250,15 +1285,22 @@ if (cluster.isPrimary) {
       let stopLoadTrigger = () => {};
       const recheck = storeDown.startRecheck({
         config,
+        // The table, when the store came back empty (an external rqlited restored blank): one attempt.
+        prepare: () => require('../storages/index.ts').platformDB.init({ mayNotAnswer: true, waitMs: 0 }),
         check: () => require('../storages/interfaces/_shared/tokenProtection.ts').defaultKeyRootGuard(log, warn),
         logger: { info: log, warn, error },
-        onRefused: () => {
+        onRefused: async () => {
           stopLoadTrigger();
-          return masterShutdown.shutdown('key-root refusal', 1);
+          try {
+            await masterShutdown.shutdown('key-root refusal', 1);
+          } catch (err) {
+            error(`the orderly stop failed (${err?.message}): exiting now`);
+            process.exit(1);
+          }
         },
-        onMatch: async () => {
+        onMatch: async (_ranMs, verified) => {
           stopLoadTrigger();
-          require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
+          if (verified) require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
           await completeStoreDownStart();
         }
       });
@@ -1312,8 +1354,8 @@ if (cluster.isPrimary) {
           warn(`[dns-bootstrap] deferred at start, failed: ${e.message}`);
         }
       }
-      log('[key-root] the workers started without the platform store are restarted once');
-      workersRestart.start();
+      await followCoreInfoRows();
+      restartWorkersOnce('[key-root] the workers started without the platform store are restarted once');
     }
 
     log('Master process ready');

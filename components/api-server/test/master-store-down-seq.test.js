@@ -271,7 +271,7 @@ describe('[SDMS] a core started by bin/master.js while the platform store does n
     assert.match(res.output, /KEY ROOT NOT CHECKED/);
     assert.doesNotMatch(res.output, /Running pending schema migrations/);
     assert.equal(await accessInfo(), 200, 'a token of this core is served');
-    assert.match(res.output, /\[migrations\] not run: this core started without the platform store/);
+    assert.match(res.output, /\[migrations\] neither run nor announced: this core started without the platform store/);
     proxy.set('up');
     await waitFor('the key-root check', () => /checked against the platform store/.test(core.output()));
     await waitFor('the deferred registration', () => /this core is registered: the platform store answers again/.test(core.output()));
@@ -314,6 +314,22 @@ describe('[SDMS] a core started by bin/master.js while the platform store does n
     const again = await startMaster();
     assert.equal(again.ready, false);
     assert.equal(again.status, 1);
+    assert.match(again.output, /no start of this core was checked against the platform store/);
+  });
+
+  it('[SDMS7] a start with the store up whose key-root row is not readable compared nothing: it starts (as before) but writes no mark, so a start without the store is refused', async () => {
+    await checkedStart();
+    await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, 'sdms7-not-a-key-root-row');
+    proxy.set('up');
+    const res = await startMaster();
+    assert.ok(res.ready, res.output);
+    assert.match(res.output, /no mark of a checked start written \(the key-root check gave 'unreadable'\)/);
+    await stopMaster();
+    assert.equal(cache().checked, undefined, 'no mark');
+    await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, checkRow);
+    proxy.set('dead');
+    const again = await startMaster();
+    assert.equal(again.ready, false);
     assert.match(again.output, /no start of this core was checked against the platform store/);
   });
 
