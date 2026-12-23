@@ -151,3 +151,38 @@ describe('[CUCB] wrong-core check: routing cache and per-client miss budget', fu
     }
   });
 });
+
+describe('[SDCU] wrong-core check while the platform store does not answer (a core started on its boot cache)', function () {
+  afterEach(() => checkUserCore._resetPlatformCache());
+
+  function downPlatform () {
+    const platform = makePlatform({});
+    platform.getUserCoreForRouting = async () => { throw Object.assign(new Error('rqlite query got no result'), { name: 'RqliteNoAnswerError' }); };
+    return platform;
+  }
+
+  it('[SDCU1] an account of this core\'s users index passes on; another name, or any name outside a start on the boot cache, gets the store error (503)', async () => {
+    checkUserCore._setPlatformForTests(downPlatform());
+    const asked = [];
+    const previous = checkUserCore._setStoreDownFallbackForTests(async (name) => { asked.push(name); return name === 'local'; });
+    try {
+      assert.equal((await run(request('local'))).nextArg, undefined, 'served here');
+      const other = await run(request('elsewhere'));
+      assert.equal(other.nextArg?.name, 'RqliteNoAnswerError');
+      assert.deepEqual(asked, ['local', 'elsewhere']);
+      // an error that is not a missing answer is never covered
+      const platform = makePlatform({});
+      platform.getUserCoreForRouting = async () => { throw new Error('rqlite SQL error'); };
+      checkUserCore._resetPlatformCache();
+      checkUserCore._setPlatformForTests(platform);
+      assert.match((await run(request('local'))).nextArg?.message ?? '', /SQL error/);
+    } finally {
+      checkUserCore._setStoreDownFallbackForTests(previous);
+    }
+    // the default: not a worker of a core started on its boot cache (no PRYV_STORE_DOWN_START)
+    checkUserCore._resetPlatformCache();
+    checkUserCore._setPlatformForTests(downPlatform());
+    delete process.env.PRYV_STORE_DOWN_START;
+    assert.equal((await run(request('local'))).nextArg?.name, 'RqliteNoAnswerError');
+  });
+});

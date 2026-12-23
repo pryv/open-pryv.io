@@ -952,8 +952,9 @@ node bin/platform-config.js seed
   tried again with a growing pause and logged at error level at least every hour. There is no limit on the time spent
   unchecked. While unchecked, every OAuth session and every DPoP-bound access is refused (503): the workers never
   read the revoked clients and keys, so they refuse rather than accept a revoked one; personal, app and shared
-  accesses are served. On a platform of several cores, an account call that needs the user's placement (the
-  routing read of the platform store) answers 503 too until the store answers (see the multi-core note below).
+  accesses are served. On a platform of several cores, where each account call first reads the account's placement
+  in the platform store, a worker of such a start serves the accounts of this core's own users index without that
+  read; any other name answers 503 until the store answers.
   An external rqlited whose URL is wrong also gives a core that starts and stays unchecked (the URL is not one of
   the key settings): the hourly warning says so. `platform.configStore.startWithoutStore: false` keeps the former
   behaviour of the master on a core: it waits for the store, then stops, until it answers. The switch governs the

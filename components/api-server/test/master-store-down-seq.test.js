@@ -317,6 +317,22 @@ describe('[SDMS] a core started by bin/master.js while the platform store does n
     assert.match(again.output, /no start of this core was checked against the platform store/);
   });
 
+  it('[SDMS8] a core of a multi-core platform (its routing read needs the store): an account of its own users index is served while unchecked, another name answers 503', async () => {
+    const multi = { core__url: 'http://127.0.0.1:' + core.port };
+    proxy.set('up');
+    const res0 = await startMaster(multi);
+    assert.ok(res0.ready, res0.output);
+    await stopMaster();
+    assert.ok(cache().checked != null);
+    proxy.set('dead');
+    const res = await startMaster(multi);
+    assert.ok(res.ready, res.output);
+    assert.equal(await accessInfo(), 200, 'an account of this core is served');
+    const other = await fetch('http://127.0.0.1:' + core.port + '/sdms8nobody' + cuid().slice(-6).toLowerCase() + '/access-info', { headers: { authorization: token } });
+    await other.text();
+    assert.equal(other.status, 503, 'a name this core does not hold: the routing read gets no answer');
+  });
+
   it('[SDMS7] a start with the store up whose key-root row is not readable compared nothing: it starts (as before) but writes no mark, so a start without the store is refused', async () => {
     await checkedStart();
     await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, 'sdms7-not-a-key-root-row');

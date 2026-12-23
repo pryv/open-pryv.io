@@ -28,8 +28,17 @@
   workers once. On a mismatch it logs `FATAL: key root: ... This core had started while the platform store did not
   answer and served <time> without the check. Stopping.`, removes the mark, stops in order and exits with code 1.
   No limit on the time spent unchecked.
+- When the store answers but the key root cannot be compared (a key-root row this release does not read), the core
+  goes on as a start with the store would, and no mark is written (nor by such a start with the store up). A check
+  that fails without a verdict is tried again with a growing pause and logged at least every hour. Until the check,
+  the master writes nothing to the store (its registration and core-info updates wait for the verdict).
+- While unchecked, every OAuth session and every DPoP-bound access is refused (503: the revoked clients and keys were
+  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check serves
+  the accounts of this core's own users index without the placement read (which needs the store); any other name
+  answers 503.
 - New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
-  (wait for the store, then stop). A value that is not a boolean stops the boot.
+  (wait for the store, then stop). A value that is not a boolean stops the boot. It governs the master's start
+  only: a worker restarted while the store does not answer starts without it on every core.
 - Out of scope: the PostgreSQL platform engine (its store is the base storage's database), a spawned rqlited that
   holds no Raft state, joins, or exits at start.
 - Fixed: a worker process restarted while the platform store does not answer started no more (it failed in the
