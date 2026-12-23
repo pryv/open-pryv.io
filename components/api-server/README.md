@@ -18,10 +18,10 @@ The _[bin](https://github.com/pryv/service-core/tree/release-1.3/components/api-
 This binary can be manually executed with the following command (or be setup as cronjob):
 > node components/api-server/bin/nightly --config config.json
 
-The same command for a dockerized api-server would look like this:
-> docker exec -ti pryv_core_1 app/bin/components/api-server/bin/nightly --config app/conf/core.yml
+The same command in the Docker image, run as the server's user so the files it writes stay readable by the server:
+> docker exec --user node <container> node components/api-server/bin/nightly
 
-Note that these tasks can induce a heavy load on MongoDB, especially if the computation has to iterate through a lot of users.
+Note that these tasks can induce a heavy load on the database, especially if the computation has to iterate through a lot of users.
 
 ### A note about tests
 

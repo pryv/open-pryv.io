@@ -41,7 +41,8 @@
 // consent grant the session holds.
 // Output: counts, then one line per access found (username, access id,
 // creator id, and the missing stream ids). Tokens are never printed. The
-// closing lines say whether `accesses.childClip` is `enforce` on this core and
+// closing lines say whether `accesses.childClip` is `enforce` on this core (a
+// row of the platform configuration over the files, as the server reads it) and
 // how many shared accesses it narrows (to their creator, at each call) or
 // refuses: run this before setting it.
 //
@@ -272,9 +273,14 @@ require('@pryv/boiler').init({
       console.log('  accesses.update with a personal token); enforce drops it at use time. This tool changes nothing.');
     }
     const { childClipEnforced } = require('business/src/accesses/childClipConfig.ts');
-    const enforced = childClipEnforced(config);
+    // As the server reads it: a row of the platform configuration (of the
+    // platform, or of this core) over this core's files.
+    const { readerWith } = require('business/src/platformConfig/index.ts');
+    const enforced = childClipEnforced(await readerWith(config, require('storages').platformDB));
+    const fromRow = enforced !== childClipEnforced(config);
     console.log('');
-    console.log('  accesses.childClip is ' + (enforced ? 'enforce' : 'off') + ' on this core.');
+    console.log('  accesses.childClip is ' + (enforced ? 'enforce' : 'off') + ' on this core' +
+      (fromRow ? ' (set by the platform configuration; this core\'s files say ' + (enforced ? 'off' : 'enforce') + ').' : '.'));
     console.log('  ' + (enforced ? 'With it, ' : 'Set to enforce, it would limit ') +
       'the shared accesses listed above to their creator at each call: ' +
       counts.clipNarrowed + ' narrowed, ' + counts.clipRefused + ' refused' + (enforced ? ' now.' : '.'));

@@ -129,5 +129,20 @@ describe('[CVCI] config-validation core identity', () => {
       assert.deepEqual(warns({ 'core:isSingleCore': false, 'cluster:peerAuth': 'signed', 'cluster:peerKey': PEER_KEY }), []);
       assert.deepEqual(warns({ 'core:isSingleCore': true }), []);
     });
+
+    it('[RQAW1] an rqlite platform database without credentials is told so at boot; a password or another platform engine is not', () => {
+      const warns = (values) => validation.rqliteAuthWarnings({ get: (key) => values[key] });
+      const unset = warns({ 'storages:platform:engine': 'rqlite' });
+      assert.equal(unset.length, 1);
+      assert.match(unset[0], /storages\.engines\.rqlite\.auth\.password is not set/);
+      assert.deepEqual(warns({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': { password: '' } }).length, 1);
+      assert.deepEqual(warns({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': { password: PEER_KEY } }), []);
+      assert.deepEqual(warns({ 'storages:platform:engine': 'postgresql' }), []);
+      // A shape the boot refuses (checkRqliteAuth) is a problem, not this warning.
+      assert.deepEqual(warns({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': 'a-string' }), []);
+      // Part of the boot's warnings.
+      assert.ok(validation.collectWarnings({ get: (key) => ({ 'storages:platform:engine': 'rqlite' })[key] })
+        .some((w) => /rqlite\.auth\.password is not set/.test(w)));
+    });
   });
 });

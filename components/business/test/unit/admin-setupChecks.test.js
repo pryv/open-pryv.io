@@ -84,4 +84,31 @@ describe('[ADSC] setup checks', function () {
     const all = JSON.stringify(setupChecks({ config: config({ 'auth:adminAccessKey': secret, 'letsEncrypt:enabled': true, 'letsEncrypt:atRestKey': secret, ...DNS }), certificates: null, pendingMigrations: 0, now: NOW }));
     assert.ok(!all.includes(secret));
   });
+
+  it('[ADCC1] cluster credentials: an rqlite platform database without a password is a warning; with one, ok; none with the PostgreSQL platform engine', () => {
+    const password = 'an-rqlite-password-value-0123456789';
+    const unset = run({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': null });
+    assert.equal(unset['cluster-credentials'].status, 'warn');
+    assert.match(unset['cluster-credentials'].detail, /storages\.engines\.rqlite\.auth\.password is not set/);
+    const set = run({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': { password } });
+    assert.equal(set['cluster-credentials'].status, 'ok');
+    assert.ok(!JSON.stringify(set).includes(password), 'no secret value');
+    assert.equal(run({ 'storages:platform:engine': 'postgresql', 'storages:engines:rqlite:auth': null })['cluster-credentials'], undefined);
+    // A shape the boot refuses is not reported here.
+    assert.equal(run({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': 'a-string' })['cluster-credentials'], undefined);
+  });
+
+  it('[ADCC2] cluster credentials: a multi-core node still sending the admin key to other cores is a warning; signed calls or a single core are not', () => {
+    const auth = { 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': { password: 'an-rqlite-password-value-0123456789' } };
+    const multi = run({ ...auth, 'core:isSingleCore': false, 'cluster:peerAuth': 'adminKey' });
+    assert.equal(multi['cluster-credentials'].status, 'warn');
+    assert.match(multi['cluster-credentials'].detail, /core-to-core calls authenticate with the admin key/);
+    const signed = run({ ...auth, 'core:isSingleCore': false, 'cluster:peerAuth': 'signed-only', 'cluster:peerKey': 'a-peer-key-value-0123456789abcdef' });
+    assert.equal(signed['cluster-credentials'].status, 'ok');
+    assert.match(signed['cluster-credentials'].detail, /signed/);
+    assert.equal(run({ ...auth, 'core:isSingleCore': true, 'cluster:peerAuth': 'adminKey' })['cluster-credentials'].status, 'ok');
+    // Both gaps in one warning.
+    const both = run({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': null, 'core:isSingleCore': false });
+    assert.match(both['cluster-credentials'].detail, /rqlite\.auth\.password is not set.*core-to-core calls/);
+  });
 });

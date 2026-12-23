@@ -388,10 +388,17 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
       const { userId, db, ids } = await chainedTrail();
       const role = 'accl_ro_' + cuid().slice(-10).toLowerCase();
       const password = 'p' + cuid();
-      // A role that may create roles: the test's own, else (a local server
-      // set up by `initdb`) the superuser named after the system user.
+      // A role that may create roles: the test's own, else the one named by
+      // PRYV_TEST_PG_ADMIN_USER (the CI, where the test's role holds no
+      // CREATEROLE), else (a local server set up by `initdb`) the superuser
+      // named after the system user.
+      const candidates = [async () => pg];
+      if (process.env.PRYV_TEST_PG_ADMIN_USER) {
+        candidates.push(async () => await client({ user: process.env.PRYV_TEST_PG_ADMIN_USER, password: process.env.PRYV_TEST_PG_ADMIN_PASSWORD || undefined }));
+      }
+      candidates.push(async () => await client({ user: os.userInfo().username, password: undefined }));
       let admin = null;
-      for (const connect of [async () => pg, async () => await client({ user: os.userInfo().username, password: undefined })]) {
+      for (const connect of candidates) {
         let c = null;
         try {
           c = await connect();

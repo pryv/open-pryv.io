@@ -9,6 +9,9 @@ import { describeAdminConfig, adminMfaRequired, portalUrl } from './config.ts';
 import { deriveHostnames } from '../acme/deriveHostnames.ts';
 import { describeKeyRoot } from '../keys/keyRoot.ts';
 import type { KeyRootStatus } from '../keys/keyRootGuard.ts';
+import { peerAuthAdminKeyWarning, sendsSignedCalls } from '../auth/peerSignature.ts';
+import { readAuthConfig, missingCredentialsWarning } from 'storages/engines/rqlite/src/auth.ts';
+import type { RqliteAuth } from 'storages/engines/rqlite/src/auth.ts';
 
 /**
  * The checks summary of the setup step "Checks": read-only, from the
@@ -208,6 +211,27 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   add('admin-key', 'info', 'Admin key scope', cfg.adminAccessKeyScope === 'break-glass'
     ? 'break-glass: the admin key reaches only the break-glass routes; administration goes through administrator sessions.'
     : 'full: the admin key still authenticates every /system route (auth.adminAccessKeyScope).');
+
+  // --- cluster credentials: the rqlite HTTP API, the core-to-core calls --- //
+  const credentialParts: string[] = [];
+  let rqliteAuth: RqliteAuth | null = null;
+  let rqliteAuthReadable = true;
+  try {
+    rqliteAuth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  } catch {
+    // A shape the boot refuses (checkRqliteAuth): not a running core's state.
+    rqliteAuthReadable = false;
+  }
+  const rqliteMissing = rqliteAuthReadable ? missingCredentialsWarning(config.get('storages:platform:engine'), rqliteAuth) : null;
+  if (rqliteMissing != null) credentialParts.push(rqliteMissing);
+  const peerAdminKey = peerAuthAdminKeyWarning(config);
+  if (peerAdminKey != null) credentialParts.push(peerAdminKey);
+  if (credentialParts.length > 0) {
+    add('cluster-credentials', 'warn', 'Cluster credentials', credentialParts.join(' '));
+  } else if (config.get('storages:platform:engine') === 'rqlite' && rqliteAuth != null) {
+    add('cluster-credentials', 'ok', 'Cluster credentials', 'Credentials are set on the rqlite HTTP API (storages.engines.rqlite.auth)' +
+      (sendsSignedCalls(config) ? '; the core-to-core calls are signed (cluster.peerAuth).' : '.'));
+  }
 
   // --- key root: the configuration, then the platform store row --- //
   const keyRoot = describeKeyRoot(config);

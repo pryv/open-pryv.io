@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
+
+- New: a core whose platform database is rqlite with no password on its HTTP API
+  (`storages.engines.rqlite.auth.password` unset) is warned at boot, by `node bin/check-config.js`, and by a new
+  setup check `cluster-credentials` (`GET /system/setup/checks`, status `warn`), which also warns when a node of a
+  multi-core platform still sends the admin key to the other cores (`cluster.peerAuth: adminKey`, the default;
+  `bin/check-config.js` now says it too, as the boot already did). Nothing is refused: turn the credentials on as in
+  INSTALL.md, "Turning on the cluster credentials".
+- **Changed (`bin/platform-config.js`):** a write whose record goes to the core's platform trail (a row of a core, a
+  secret, a re-key, a signing-key act) is refused, nothing written (exit 1), when the tool cannot write that record,
+  typically run as root in the container while the trail file belongs to the server's `node` user. Before, the row
+  was written and only a warning said its record was missing (exit 3). Run the tool as the server's user
+  (`docker exec --user node ...`); `--force`, where the command takes it, writes anyway and says the record is
+  missing (exit 3). `core prune`, `seed --with-secrets` and `core secrets rekey` take no `--force`.
+- Fixed: `node bin/access-scope-audit.js` said `accesses.childClip is off` on a core where a row of the platform
+  configuration (of the platform, or of that core) sets `enforce`: it reads the setting as the server does, and
+  says when the row and the core's files differ.
+- Docs: INSTALL.md, "The PostgreSQL role (least privilege)": run the core as a role without superuser that owns its
+  database (PostgreSQL 14: give it the `public` schema once); the example configuration uses such a role. The CI
+  now runs the PostgreSQL suites as such a role. `docs/setup-and-administrators.md` brought up to date (the roles and
+  scopes, what the admin key reaches under `break-glass`, the admin key no longer the root of derived keys, the
+  `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
+  `--user node`.
+
+### Operator tool: `bin/oauth-client.js --config`
+
+- Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
+  `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
+  --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
+  configuration. On 2.0.0-rc.112, give the file through the environment instead:
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
+  is now refused (exit 1) instead of being silently ignored.
+
 ### Access usage counters: a batched call counted once
 
 - Fixed: every call made inside a batch (`callBatch`) was added twice to the calling access's usage counters
