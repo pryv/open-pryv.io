@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 48 (2026-12-22), covering releases 2.0.0-rc.40 to 2.0.0-rc.111.
+**Report revision:** 49 (2026-12-23), covering releases 2.0.0-rc.40 to 2.0.0-rc.112.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -190,6 +190,7 @@ its applicability is stated with it.
 | 2.0.0-rc.109 | 2026-12-17 | no counted finding; new administration surface reviewed before release (credentials in the platform store, sealed and never answered: the mail transport of a core and the provider of the second factor by SMS, under `auth.keyRoot` or a new per-core `core.secretsKey`, with a leak check on a running core); the boot cache keyed from the key root (hardening); an opt-in retention of the accounts' audit trails; hardening of the audit restore and of the restart of a joining core; dependency update (`semver`); operator action: give each core its own `core.secretsKey` before writing its secrets; keep the file lines of a credential set in the store until no core can be rolled back; verify the audit chain with the public keys of the checkpoints; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` (no migration, one dependency changed) | yes (2026-12-17) |
 | 2.0.0-rc.110 | 2026-12-21 | 1 Medium (account delegation records readable through a granted permission); one rule keeps the plugins' internal streams out of every read and write (hardening); new administration surface reviewed before release (a core's third-party sign-in providers in the platform store, sealed with their issuer; the telemetry headers bound to their endpoint, with an owner-only write route; tools to seal the stored secrets again under a new key); `bin/keys.js` and a key root check in the command-line tools (hardening); the change of the key root prepared (`auth.keyRootPrevious`, read only; pinned keys carried by the bootstrap bundle, version 7) (hardening); `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; the OAuth `launch` parameter and the bound of group-account member mints reviewed with no defect found; operator action: set `auth.keyRoot` on every core before 2.0.0-rc.112; enter the telemetry headers again once every core runs this release; pull the new image, or check out the tag and run `npm install` (no migration, no dependency changed) | yes (2026-12-21) |
 | 2.0.0-rc.111 | 2026-12-22 | no counted finding; a declared change of the key root (`bin/keys.js change-root`; stored tokens, platform secrets and telemetry credentials re-sealed under the new root) (hardening); platform secret and telemetry header writes refused during a declared change unless forced; new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, no route taking a private key; the options of the OAuth extension in the platform store); the exchange of a shared access, client credentials bound to one account and relationship reach (off by default) reviewed with no defect found; dependency update (`parse5`); operator action: none unless changing the root (INSTALL.md "Changing the key root") or moving file signing keys into the store (`signing-keys adopt`); set `auth.keyRoot` on every core before 2.0.0-rc.112; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-22) |
+| 2.0.0-rc.112 | 2026-12-23 | no new counted finding; seven fixes of 2.0.0-rc.111 from an implementer's review, reported privately and not counted (three rated Medium, one Low to Medium, three Low: relationship reach, the exchange of a shared access, clients bound to one account); `auth.keyRoot` mandatory; the TOTP secrets moved to a key of their own without loss, and a start refused on a changed TOTP key without its former value (hardening); a shared access limited at use time to its managing access (opt-in); dependency update (`axios`), six `domutils` advisories accepted (mail templates only); operator action: set `auth.keyRoot` on every core before upgrading, bind every account-bound registry client (`bin/oauth-client.js bind`) before upgrading, change neither the TOTP key nor the root in the restart that brings this release; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-23) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4719,6 +4720,71 @@ credentials bound to one account, and relationship reach.
   8.0.2) through `overrides` (GHSA-wp8c-jm64-5g84, denial of service through incorrect low-surrogate pairing,
   transitive, reached by the mail templates' inliner).
 
+### Fixed in 2.0.0-rc.112 (deployed)
+
+2.0.0-rc.112 adds no counted finding. It fixes seven defects of 2.0.0-rc.111 found by an implementer's review of
+relationship reach, of the token exchange of a shared access and of clients bound to one account, reported privately
+and therefore described but not counted (as for 2.0.0-rc.92). It makes `auth.keyRoot` mandatory, moves the TOTP
+secrets to a key of their own without loss, and lets a core limit every shared access to its managing access when it
+is used (opt-in).
+
+#### Fixes from an implementer's review (not counted: reported privately by an implementer)
+
+Relationship reach is off by default; the exchange of a shared access and the binding of a client to one account
+apply only to registry clients that an operator configured for them. Affected: 2.0.0-rc.111.
+
+- **Medium:** a reach access left in place after its expiry made every later request for the same application fail
+  (`cmc-reach-peer-rejected`). Expired reach accesses are now deleted on the accepting account, by the requesting
+  core's periodic pass or by the next call that meets one.
+- **Medium:** the accepting core set no limit on the live reach accesses of one relationship. The limit is now
+  `cmc:reach:maxLivePerGrant` (32 by default), held under concurrent requests; past it the request is answered 429
+  `cmc-reach-rate-limited` (`data.reason: 'accepting-core-cap'`).
+- **Medium:** a client bound to one account was bound by the first account that consented. Binding is now an operator
+  act (`bin/oauth-client.js bind <clientId> --username <name>`); consent on a client not bound yet is refused
+  (`client-not-bound`), and after an `unbind` the former account's refresh tokens and pending codes stop working.
+  **Operator action:** before upgrading, bind every client registered with `--account-binding` that `show` lists as
+  not bound.
+- **Low to Medium:** a session obtained by exchanging a shared access kept reading a stream moved out of that access.
+  A stream move, or a final stream deletion, now ends these sessions, including an exchange under way.
+- **Low:** a client assertion, and a DPoP proof, could be presented again during the clock tolerance after their
+  expiry; their `jti` now stays burnt through it.
+- **Low:** reach turned off while a reach access was being created left that access in place until its expiry; the
+  new access is now deleted.
+- **Low:** a reach access was recreated at every request when the grant held narrower entries below a stream asked by
+  name; the same access is now answered again.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **`auth.keyRoot` mandatory** (announced since 2.0.0-rc.110): a core without it refuses to start, so a core can no
+  longer run with keys derived from the admin key, which is also sent as a credential. **Operator
+  action:** set it before upgrading (the current value of `auth.adminAccessKey` on every core, then a restart), then
+  rotate `auth.adminAccessKey`.
+- **The TOTP secrets moved to a key of their own without loss** (hardening): `node bin/keys.js rekey-envelopes`
+  re-seals the stored TOTP secrets under a new random key, core running, inside the tool's process (the clear secret is
+  never written nor printed), so they can leave a root or a key believed exposed without any enrolment lost. A core now
+  refuses to start when its TOTP key changed without the former value in `services.mfa.methods.totp.secretsKeyPrevious`
+  (before, it started and every enrolled user's codes failed silently). This closes the change-of-root residual for
+  TOTP secrets; still open: the erasure ledger pseudonyms stay under their pinned key by design (keyed hashes of
+  erased accounts, not movable). **Operator action:** do not change the TOTP
+  key, nor the root, in the restart that brings this release (its first start records the key in effect).
+- **A shared access limited at use time to its managing access** (opt-in, `accesses.childClip: enforce`, per core;
+  off by default in this release, planned to become the default later): every call of a shared access is held to the
+  narrower of its own permissions and those of the app access that manages it (for an access created through an OAuth
+  session, that session's consent grant), including its forced streams and its `webhooks`, `secretSharing` and
+  `accessCreation` restrictions. The same limit applies to its webhooks, its token exchanges and its relationship
+  reach, and it stops working once that app access has expired or was deleted. Whatever the setting, a shared access
+  can no longer be created or updated with relationship reach on a relationship scope its app access does not anchor;
+  existing ones are listed by the scope audit and keep that reach until `enforce` is set. **Operator action:** run
+  `node bin/access-scope-audit.js` on a core before setting `enforce` there.
+- **Forced streams kept through a token exchange** (Low, found internally, not counted): a shared access holding
+  forced streams (accesses migrated from v1 tag permissions) minted, through the exchange of a shared access, a session
+  and a resource-server copy that read events outside them; both now read only inside them. Affected: 2.0.0-rc.111.
+- **Dependency updates:** `axios` 1.23.0 through `overrides` (GHSA-6746-99mh-37fc, high, reached by the ACME client).
+  Six `domutils` advisories (GHSA-42h4-gpjh-8xhf, GHSA-qx47-vpjg-465w, GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj,
+  GHSA-pvqx-4ghw-x6gp, GHSA-67qx-9g9r-35qr) are accepted by the operator: they are reached only when the mail
+  templates render operator-written HTML, and their fix (domutils 4.1.0) breaks the CSS inliner (cheerio 1.2.0);
+  allowlisted in `scripts/audit-prod-deps` until cheerio accepts it.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4849,8 +4915,11 @@ reaches the template check of its running workers at their next template write o
   2.0.0-rc.93 (credentials on the rqlite HTTP API, signed core-to-core calls: `CHANGELOG-v2.md`,
   "Cluster credentials"), and nothing changes until an operator sets them.
 - Use-time clipping of a child access to its managing access, which also narrows children created
-  before rc.43 (today `bin/access-scope-audit.js` reports them; since 2.0.0-rc.102 it also lists the
-  children lacking their creator's forced streams).
+  before rc.43: opt-in since 2.0.0-rc.112 (`accesses.childClip: enforce`, per core), planned as the
+  default in a later release. Until a core sets it, `bin/access-scope-audit.js` reports the children
+  that reach further than their creator (since 2.0.0-rc.102 also those lacking its forced streams;
+  since 2.0.0-rc.112 also missing restrictions, a later expiry and reach on scopes the creator does
+  not anchor) and what `enforce` would narrow or refuse.
 - HF series keyed by account id instead of username. Until then, a username change moves the
   account's series under the new name (since 2.0.0-rc.66; `bin/gather-former-series.js` gathers
   those that changes made with earlier releases left under a former name).
@@ -4962,3 +5031,4 @@ This report is updated with every release that carries a security fix:
 | 46 | 2026-12-17 | 2.0.0-rc.40 to 2.0.0-rc.109 | Adds 2.0.0-rc.109: no counted finding, counts unchanged (105); new administration surface reviewed before release (credentials in the platform store, sealed), the boot cache keyed from the key root (hardening), an opt-in retention of the accounts' audit trails, audit restore and joining core restart hardening, a dependency update (`semver`); section 5 adds the accounts' trails retention and the secrets in the platform store, and updates the key root item. Deployed on the maintainers' platforms (2026-12-17). |
 | 47 | 2026-12-21 | 2.0.0-rc.40 to 2.0.0-rc.110 | Adds 2.0.0-rc.110: one counted finding (Medium: account delegation records readable through a granted permission), counts 106 (54 Medium); the plugins' internal streams kept out of every read and write, new administration surface reviewed before release (sign-in providers and telemetry headers in the platform store, the headers bound to their endpoint, re-key tools), `bin/keys.js` and the key root check of the command-line tools, the change of the key root prepared, `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; section 4.1 qualifies the store-prefixed reads item; section 5 extends the secrets in the platform store. Deployed on the maintainers' platforms (2026-12-21). |
 | 48 | 2026-12-22 | 2.0.0-rc.40 to 2.0.0-rc.111 | Adds 2.0.0-rc.111: no counted finding, counts unchanged (106); a declared change of the key root (hardening), platform secret and telemetry header writes refused during a change, new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, the options of the OAuth extension in the store), three OAuth and group-account features reviewed with no defect found, a dependency update (`parse5`); section 5 extends the secrets in the platform store (signing keys). Deployed on the maintainers' platforms (2026-12-22). |
+| 49 | 2026-12-23 | 2.0.0-rc.40 to 2.0.0-rc.112 | Adds 2.0.0-rc.112: fixes from an implementer's review of relationship reach, of the token exchange of a shared access and of clients bound to one account, all released in 2.0.0-rc.111 (reach is off by default). Three rated Medium: a reach access left in place after its expiry made every later request for the same application fail; the accepting core set no limit on the live reach accesses of one relationship (now 32 by default, held under concurrent requests); a client bound to one account was bound by the first account that consented (binding is now an operator act, and a former account's refresh tokens stop working after an unbind). One rated Low to Medium: a session obtained by exchanging a shared access kept reading a stream moved out of that access (a stream move or a final stream deletion now ends these sessions, including an exchange under way). Three rated Low: a client assertion, and a DPoP proof, could be presented again during the clock tolerance after their expiry; reach turned off while a reach access was being created left that access in place until its expiry; a reach access was recreated at every request when the grant held narrower entries below a stream asked by name. Counts: unchanged (106): reported privately by an implementer, described and not counted. Also `auth.keyRoot` mandatory, the TOTP secrets moved to a key of their own (hardening), use-time limit of shared accesses (opt-in), `axios` update, `domutils` advisories accepted. Deployed on the maintainers' platforms (2026-12-23). |

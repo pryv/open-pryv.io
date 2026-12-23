@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 
 /**
  * The password-reset link mailed by POST /:username/account/request-password-reset
- * (Pattern C): `auth.passwordResetPageURL` plus the token, whether or not the
+ * (Pattern C): `auth.passwordResetPageURL` plus the token and the username, whether or not the
  * operator's page URL already carries a query (the account app needs
  * `pryvServiceInfoUrl` on it when it serves several platforms).
  */
@@ -60,8 +60,10 @@ describe('[RSLK] password-reset link', function () {
   async function requestResetLink (pageURL) {
     const message = await requestResetMail(pageURL);
     const vars = message.global_merge_vars;
+    const raw = vars.find((v) => v.name === 'RESET_LINK').content;
     return {
-      link: new URL(vars.find((v) => v.name === 'RESET_LINK').content),
+      raw,
+      link: new URL(raw),
       token: vars.find((v) => v.name === 'RESET_TOKEN').content,
       username: vars.find((v) => v.name === 'USERNAME')?.content,
       recipient: message.to[0]
@@ -76,20 +78,33 @@ describe('[RSLK] password-reset link', function () {
     }
   });
 
-  it('[RSLK1] a page URL without a query gets ?resetToken=', async function () {
+  it('[RSLK1] a page URL without a query gets ?resetToken= and the username', async function () {
     const { link, token, username, recipient } = await requestResetLink('https://app.example.com/reset-password');
     assert.strictEqual(link.origin + link.pathname, 'https://app.example.com/reset-password');
     assert.strictEqual(link.searchParams.get('resetToken'), token);
     // A templated address may name the account's host.
     assert.strictEqual(username, recipient.email.split('@')[0]);
+    // The page shows the account being reset.
+    assert.strictEqual(link.searchParams.get('username'), username);
   });
 
   it('[RSLK2] a page URL that already carries a query keeps its own parameters intact', async function () {
-    const { link, token } = await requestResetLink(
+    const { link, token, username } = await requestResetLink(
       'https://app.example.com/reset-password?pryvServiceInfoUrl=https%3A%2F%2Fcore.example.com%2Freg%2Fservice%2Finfo');
     // A second '?' would fold the token into the operator's parameter value.
     assert.strictEqual(link.searchParams.get('pryvServiceInfoUrl'), 'https://core.example.com/reg/service/info');
     assert.strictEqual(link.searchParams.get('resetToken'), token);
+    assert.strictEqual(link.searchParams.get('username'), username);
+    assert.deepStrictEqual([...link.searchParams.keys()], ['pryvServiceInfoUrl', 'resetToken', 'username']);
+  });
+
+  it('[RSLK8] the link is the page URL, then resetToken, then the URL-encoded username', async function () {
+    for (const page of ['https://app.example.com/reset-password', 'https://app.example.com/reset-password?lang=fr']) {
+      const { raw, token, username } = await requestResetLink(page);
+      const separator = page.includes('?') ? '&' : '?';
+      assert.strictEqual(raw,
+        page + separator + 'resetToken=' + encodeURIComponent(token) + '&username=' + encodeURIComponent(username));
+    }
   });
 
   it('[RSLK3] no reset mail goes to an account\'s email that another account holds now; the answer is the same as when it is sent', async function () {

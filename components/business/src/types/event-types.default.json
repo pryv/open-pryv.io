@@ -1,5 +1,5 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "types": {
     "absorbed-dose/gy": {
       "description": "Gray",
@@ -1926,7 +1926,7 @@
       "type": "number"
     },
     "concentration/ug-l": {
-      "description": "Microrams per liter",
+      "description": "Micrograms per liter",
       "type": "number"
     },
     "concentration/mg-dl": {
@@ -5656,7 +5656,7 @@
     },
     "concentration/ug-l": {
       "name": {
-        "en": "Micorgrams/liter",
+        "en": "Micrograms/liter",
         "fr": "Microgrammes/litre"
       },
       "symbol": "µg/L"

@@ -396,17 +396,24 @@ root, for the pinned purposes). The root stays; the stored data no longer depend
 1. **Tokens and session ids**: set `auth.accessTokensKey` (may differ per core), then on each core, core stopped, run
    `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
 2. **TOTP secrets**: without losing an enrolment, with `node bin/keys.js rekey-envelopes` ("Moving the TOTP secrets
-   to a key of their own" in [INSTALL.md](INSTALL.md)): `prepare` writes a new `services.mfa.methods.totp.secretsKey`
-   and the former key in `secretsKeyPrevious`; copy both into every core, restart, `rekey-envelopes run` on every core,
-   then remove `secretsKeyPrevious` once `rekey-envelopes status` shows every core done. Only when the former key must
-   not be used at all any more: set the new `secretsKey` alone and record the loss on each core with `node bin/keys.js
-   rekey-envelopes forget --purpose totp --yes` (a core refuses to start on a changed TOTP key otherwise): the enrolled
-   secrets no longer open, those users sign in with their recovery codes and enrol again. Either way, a user whose
-   secret was already read with the former key keeps a usable authenticator until they enrol again.
-3. **Account-transfer identities and links**: set `account.autoDeletion.transfer.identitySecretsKey` to a new value
-   (also when it holds a pin: replace it). Stored names and dates of birth read as absent; claim and decline links
-   already mailed stop working until the next re-send (the links made under the root are accepted only while the
-   identity key is a pin of it).
+   and transfer identities to keys of their own" in [INSTALL.md](INSTALL.md)): `prepare` writes a new
+   `services.mfa.methods.totp.secretsKey` and the former key in `secretsKeyPrevious`; copy both into every core,
+   restart, `rekey-envelopes run` on every core, then remove `secretsKeyPrevious` once `rekey-envelopes status` shows
+   every core done. Only when the former key must not be used at all any more: set the new `secretsKey` alone and
+   record the loss on each core with `node bin/keys.js rekey-envelopes forget --purpose totp --yes` (a core refuses to
+   start on a changed TOTP key otherwise): the enrolled secrets no longer open, those users sign in with their recovery
+   codes and enrol again. Either way, a user whose secret was already read with the former key keeps a usable
+   authenticator until they enrol again.
+3. **Account-transfer identities and links**: the same way, without losing an identity nor a link: `prepare` (with
+   steps 2 and 3 together, or `--purposes transfer-identity`) writes a new
+   `account.autoDeletion.transfer.identitySecretsKey` (also when it holds a pin: it replaces it) and the former key in
+   `identitySecretsKeyPrevious`; copy both into every core, restart, `rekey-envelopes run` on every core. Meanwhile
+   the claim and decline links already mailed still verify, and each core's auto-deletion sweep mails every open
+   transfer's beneficiary once more with links under the new key; remove `identitySecretsKeyPrevious` once
+   `rekey-envelopes status` shows every core done and no transfer waiting for its links. Only when the former key must
+   not be used at all any more: set the new `identitySecretsKey` alone and record the loss on each core with `node
+   bin/keys.js rekey-envelopes forget --purpose transfer-identity --yes`: stored names and dates of birth read as
+   absent, and claim and decline links already mailed stop working until the next re-send.
 4. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
    by an id or a name (see "The erasure ledger key" in [INSTALL.md](INSTALL.md)).
 5. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
@@ -417,7 +424,8 @@ SMS destination counters. They are pseudonyms of addresses and phone numbers, sh
 
 `node bin/keys.js status` shows, per purpose, which key is in use once this is done. `bin/keys.js pin` is not a remedy
 here: it freezes TOTP, identity and ledger keys at the keys the root derives today, so a pinned key is as known as the
-root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets, `bin/keys.js rekey-envelopes` is.
+root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets and the transfer identities,
+`bin/keys.js rekey-envelopes` is.
 
 ## If a bundle may have been exposed
 

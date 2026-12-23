@@ -180,6 +180,16 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
     );
   },
 
+  async rewriteAccountFieldValue (userId: string, field: string, expected: unknown, next: unknown): Promise<boolean> {
+    // One statement: the latest version, only while it holds `expected`.
+    const res = await db.query(
+      'UPDATE account_fields SET value = $4::jsonb WHERE user_id = $1 AND field = $2 AND value = $3::jsonb AND time = ' +
+      '(SELECT MAX(time) FROM account_fields WHERE user_id = $1 AND field = $2) RETURNING time',
+      [userId, field, JSON.stringify(expected), JSON.stringify(next)]
+    );
+    return res.rows.length === 1;
+  },
+
   // -- Migration methods --
 
   /**
