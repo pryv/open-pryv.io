@@ -314,13 +314,14 @@ export function secretView (sealed: unknown): { set: true; fingerprint?: string 
 
 /**
  * Whether a clear value of a secret key holds no credential: undefined, null,
- * the empty text, an empty list or an empty object (the shapes of the shipped
- * defaults: `oauth.signingKeys: []`, `oauth.extensionOptions: {}`, ...).
+ * the empty text, or a list or an object whose every leaf is one of these
+ * (the shapes of the shipped defaults: `oauth.signingKeys: []`,
+ * `oauth.extensionOptions: {}`, `services.email.smtp.auth: { user: '', pass: '' }`, ...).
  */
 export function isEmptySecretValue (value: unknown): boolean {
   if (value === undefined || value === null || value === '') return true;
-  if (Array.isArray(value)) return value.length === 0;
-  return typeof value === 'object' && Object.keys(value as Record<string, unknown>).length === 0;
+  if (Array.isArray(value)) return value.every(isEmptySecretValue);
+  return typeof value === 'object' && Object.values(value as Record<string, unknown>).every(isEmptySecretValue);
 }
 
 /**

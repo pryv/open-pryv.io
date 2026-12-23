@@ -22,13 +22,15 @@ const { childTestEnv } = require('test-helpers');
 const CLI = path.resolve(__dirname, '../../../bin/oauth-client.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
-function runCli (args) {
+function runCli (args, extraEnv = {}) {
   // What the --config file leaves out comes from this process, not the defaults.
   const i = args.indexOf('--config');
+  const eq = args.find((a) => a.startsWith('--config='));
+  const configFile = i !== -1 ? args[i + 1] : eq?.slice('--config='.length);
   const res = spawnSync('node', [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
-    env: { ...process.env, ...childTestEnv({ configFile: i === -1 ? undefined : args[i + 1] }) },
+    env: { ...process.env, ...childTestEnv({ configFile }), ...extraEnv },
     timeout: 30000
   });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
@@ -75,12 +77,31 @@ storages:
     }
   });
 
-  it('[OCCF4] a --config file that does not exist, or --config without a file, is refused, exit 1', () => {
-    let res = runCli(['bind', 'Cli.cfg', '--username', 'alice', '--config', path.join(tmpDir, 'no-such-file.yml')]);
-    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
-    assert.match(res.stderr, /--config: file not found/);
-    res = runCli(['unbind', 'Cli.cfg', '--config', '--force']);
-    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
-    assert.match(res.stderr, /--config: file not found: --force/);
+  it('[OCCF4] a --config file that does not exist (also as --config=<file> or in the environment), --config without a file, or given twice: refused, exit 1, on every command', () => {
+    const missing = path.join(tmpDir, 'no-such-file.yml');
+    const refused = (args, pattern, extraEnv) => {
+      const res = runCli(args, extraEnv);
+      assert.strictEqual(res.status, 1, args.join(' ') + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, pattern, args.join(' ') + ': ' + res.stderr);
+      assert.doesNotMatch(res.stderr, /Unknown storage engine|unknown flag/, 'refused before boiler starts');
+    };
+    refused(['bind', 'Cli.cfg', '--username', 'alice', '--config', missing], /--config: file not found/);
+    refused(['unbind', 'Cli.cfg', '--config', '--force'], /--config requires a file/);
+    // The commands that check no flag, with the form boiler also reads.
+    refused(['list', '--config=' + missing], /--config: file not found: .*no-such-file\.yml/);
+    refused(['revoke', 'Cli.cfg', '--yes', '--config=' + missing], /--config: file not found/);
+    refused(['list', '--config='], /--config requires a file/);
+    // Boiler reads a repeated flag as a list and loads no file.
+    refused(['show', 'Cli.cfg', '--config', hostConfig, '--config=' + hostConfig], /--config: given 2 times/);
+    refused(['list'], /--config: file not found/, { config: missing });
+  });
+
+  it('[OCCF5] --config=<file> loads the file, as --config <file> does (also on a command that checks its flags)', () => {
+    for (const args of [['show', 'Cli.cfg'], ['bind', 'Cli.cfg', '--username', 'alice']]) {
+      const res = runCli([...args, '--config=' + hostConfig]);
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      assert.doesNotMatch(res.stderr, /unknown flag/);
+      assert.match(res.stderr, /Unknown storage engine "occfgnoengine"/, args[0] + ': ' + res.stderr);
+    }
   });
 });
