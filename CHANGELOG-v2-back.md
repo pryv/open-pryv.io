@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.112 - 2026-12-23
 
 ### Relationship reach review fixes
 

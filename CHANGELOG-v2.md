@@ -1,6 +1,36 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.112 - 2026-12-23
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **BREAKING: a core without `auth.keyRoot` refuses to start** (exit 1), as announced since 2.0.0-rc.110. Before
+  upgrading, on the release the platform runs: set `auth.keyRoot` to the current value of `auth.adminAccessKey` on
+  every core and restart (nothing stored changes), then rotate `auth.adminAccessKey`.
+- **BREAKING for registry clients registered with `--account-binding`:** the first consent no longer binds the
+  client; the operator binds it with `bin/oauth-client.js bind <clientId> --username <name>`. Before upgrading,
+  run `bin/oauth-client.js show <clientId>` for each such client and `bind` every one that prints `not bound yet`:
+  otherwise its consents are refused (`client-not-bound`) and its refresh tokens and codes answer `invalid_grant`,
+  which ends their chains.
+- **The TOTP key is recorded at the first start (operator action may be needed).** Do not change the TOTP key
+  (`services.mfa.methods.totp.secretsKey`, else the key the root derives), nor the root, in the restart that brings
+  this release. From then on a core refuses to start when its TOTP key changed without the former value in the new
+  setting `services.mfa.methods.totp.secretsKeyPrevious`. New: `node bin/keys.js rekey-envelopes` moves the stored
+  TOTP secrets to a key of their own without losing an enrolment (INSTALL.md, "Moving the TOTP secrets to a key of
+  their own").
+- **Shared accesses limited to their managing access when used:** new setting `accesses.childClip` (`off` by
+  default in this release, planned to become `enforce`); run `node bin/access-scope-audit.js` on a core before
+  setting `enforce` there. Whatever the setting, `accesses.create` and `accesses.update` refuse a shared access
+  holding `relationshipReach: allowed` on a relationship scope its app access does not anchor.
+- **Relationship reach:** at most `cmc:reach:maxLivePerGrant` (default 32) live reach accesses per relationship on
+  the accepting core (429 `cmc-reach-rate-limited`, `data.reason: 'accepting-core-cap'`), and the fixes of an
+  implementer's review (expired reach accesses deleted, exchanged sessions ended by a stream move or a final
+  deletion, client assertion and DPoP `jti` burnt through the clock tolerance).
+- **Platform portal 0.16.0** is the default of the `hostedSites` row a setup writes.
+- **Dependencies:** `axios` 1.21 or later through `overrides` (GHSA-6746-99mh-37fc). No migration. Pull the new
+  image, or check out the tag and run `npm install`.
 
 ### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
 
