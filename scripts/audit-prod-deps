@@ -20,8 +20,21 @@ const cp = require('child_process');
 
 // GHSA id → why it is accepted. Keep this list SHORT and justified.
 // Format: 'GHSA-xxxx-xxxx-xxxx': '<reason>', with a comment saying when to drop it.
-// (Empty: the last entries were dropped once patched releases covered them.)
-const ALLOWLIST = {};
+// domutils <= 4.0.2 (six advisories of 2026-12-22): deeply nested or wide documents cost quadratic time or overflow
+// the call stack; getFeed() multiplies media objects. Reached only through the mail templates (email-templates >
+// juice > cheerio, and html-to-text), on HTML the operator writes with escaped values; no client request reaches it,
+// the preview path (preview-email > mailparser) is off, getFeed() is never called. The patched 4.1.0 is not usable:
+// cheerio 1.2.0 and cheerio-select 2.1.0 require domutils ^3, and forcing 4.x breaks the CSS inliner. Drop these
+// entries once cheerio accepts domutils >= 4.1.0.
+const DOMUTILS_REASON = 'mail templates only (operator-written HTML); no patched domutils release compatible with cheerio yet';
+const ALLOWLIST = {
+  'GHSA-42h4-gpjh-8xhf': DOMUTILS_REASON,
+  'GHSA-qx47-vpjg-465w': DOMUTILS_REASON,
+  'GHSA-f3vc-4w2g-4762': DOMUTILS_REASON,
+  'GHSA-5pwf-qwq7-cwxj': DOMUTILS_REASON,
+  'GHSA-pvqx-4ghw-x6gp': DOMUTILS_REASON,
+  'GHSA-67qx-9g9r-35qr': DOMUTILS_REASON
+};
 
 let raw = '';
 try {
