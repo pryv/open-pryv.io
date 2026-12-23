@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### A core starts on its boot cache while the platform store does not answer
+
+- The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker
+  processes: a master restarted while the rqlite platform store gives no leader (the other cores out of reach) or
+  while an external rqlited does not answer starts on its boot cache once `storages.engines.rqlite.readyTimeoutMs`
+  is over (a start without the store therefore takes that long first), when the file is usable, signed under
+  `auth.keyRoot` (not `auth.keyRootPrevious`), and holds the mark of a start of this same release checked against
+  the store with the same key settings (`auth.keyRoot`, `auth.keyRootPrevious`, `auth.accessTokensKey`, the keys of
+  the TOTP secrets, transfer identities and erasure ledger, `core.id`). Otherwise the start needs the store, as
+  before, and the readiness error says why (`this core cannot start without the platform store: <reason>`).
+- The boot cache gains `checked` (the mark), written once a start whose key-root check matched has completed and
+  removed when the key-root check refuses a start. An earlier release ignores it. **After the upgrade, each core
+  needs one start with the store before it can start without it**, and so after a change of a key setting, an
+  upgrade or a rollback.
+- The boot cache is now written with no value at revision 0 when the platform store holds no configuration row
+  (it was removed): a core of a platform that holds none can start without the store too.
+- Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour with the time since the key root was
+  last checked), and the setup checks (`GET /system/setup/status`, check `key-root`) show `blocking`. It skips the
+  schema migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the
+  setup step, the mail template seed and the DNS bootstrap; its workers serve no hosted site nor adapter route until
+  restarted; calls that need the store fail as during any outage.
+- The key root is checked every 5 seconds and at the first load of the store's configuration. On a match the core
+  completes what it deferred (its registration, the site and route checks, the DNS bootstrap) and restarts its
+  workers once. On a mismatch it logs `FATAL: key root: ... This core had started while the platform store did not
+  answer and served <time> without the check. Stopping.`, removes the mark, stops in order and exits with code 1.
+  No limit on the time spent unchecked.
+- New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
+  (wait for the store, then stop). A value that is not a boolean stops the boot.
+- Out of scope: the PostgreSQL platform engine (its store is the base storage's database), a spawned rqlited that
+  holds no Raft state, joins, or exits at start.
+- Fixed: a worker process restarted while the platform store does not answer started no more (it failed in the
+  storages' start, then in the platform's registration): it now starts, its registration deferred and retried
+  every 5 seconds, without hosted sites nor adapter routes, and the master restarts the workers once the store
+  answers.
+- Fixed (fail open): a process that never read the revoked OAuth clients, the revoked DPoP keys or a client's status
+  (started while the platform store did not answer) accepted the tokens of a revoked or suspended client; it now
+  refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
+  set during a later outage, as before.
+
 ### Password-reset mail: the link names the account
 
 - The link of the password-reset mail (`RESET_LINK`, sent by `POST /<username>/account/request-password-reset`)

@@ -81,6 +81,16 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   not a regular file of this process's user, not writable by anyone else
  *   (checked on the open descriptor, symbolic links refused, at most
  *   `MAX_FILE_BYTES` read).
+ * - `checked`, the mark of a checked start (`CheckedMark`): the master's
+ *   writes carry it only once its start was checked against the store
+ *   (`noteCheckedStart`, after the key-root check matched and the boot
+ *   completed), or, started without the store, the mark it read
+ *   (`carryCheckedMark`); a refusal of the key-root check removes it
+ *   (`revokeCheckedStart`). A master starts while the store does not answer
+ *   only on a file with the mark of this release and of the key settings in
+ *   effect (`storeDownStartRefusal`, `storeDownStart.ts`). So the `mac` now
+ *   also conditions such a start: the file's protection is the data
+ *   directory's permissions together with the key root.
  * - `platform.configStore.ignore: true`: nothing read, nothing written, the
  *   file removed by the master at its start. `platform.configStore.cacheFile:
  *   false`: no cache at all (the early keys' rows are then not applied on
