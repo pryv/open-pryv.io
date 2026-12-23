@@ -1907,10 +1907,18 @@ platform:
   #   cache, and the keys read that early take no row on this core. `ignore: true` removes
   #   the file at the master's start; `node bin/platform-config.js cache show | clear` reads
   #   or removes it. Never copy it to another core (it is refused there).
+  # - `startWithoutStore`: true (default): a core restarted while the platform store does not
+  #   answer (rqlite platform engine, the other cores out of reach, or an external rqlited
+  #   down) starts on its boot cache once the readiness wait (storages.engines.rqlite.readyTimeoutMs)
+  #   is over, when the file holds the mark of a start of this release checked against the
+  #   store with the same key settings; the key root is checked the moment the store answers,
+  #   and the core stops (exit 1) if it is not the platform's. false: such a start waits for
+  #   the store and stops, as before (the service manager restarts it).
   configStore:
     ignore: false
     localOnly: []
     secrets: true
+    startWithoutStore: true
     # cacheFile: /app/data/platform-config-cache.json
 
 # === MIXED ===

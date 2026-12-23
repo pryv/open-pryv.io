@@ -214,7 +214,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       } catch (err) {
         logger.warn('setup checks: the key-root envelopes row is not readable: ' + (err as Error).message);
       }
-      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, keyRootDetail, envelopesRekeyOpen, now: Date.now() });
+      const { workerStoreDownSince } = await import('business/src/platformConfig/storeDownStart.ts');
+      result.checks = setupChecks({
+        config, certificates, pendingMigrations, keyRootRow, keyRootDetail, envelopesRekeyOpen, storeDownStartSince: workerStoreDownSince(), now: Date.now()
+      });
     }));
 
   systemAPI.register('system.setup.createSession',

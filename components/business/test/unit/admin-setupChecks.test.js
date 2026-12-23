@@ -76,6 +76,16 @@ describe('[ADSC] setup checks', function () {
     assert.equal(run({}).certificates.status, 'info', 'letsEncrypt off');
   });
 
+  it('[SCSD1] a core started on its boot cache while the platform store did not answer: the key-root check is blocking until its key root is checked', () => {
+    const since = Date.parse('2026-12-23T10:00:00Z');
+    const checks = setupChecks({ config: config({ 'auth:keyRoot': 'scsd1-a-key-root-of-thirty-two-chars-or-more' }), certificates: [], pendingMigrations: 0, storeDownStartSince: since, now: NOW });
+    const keyRoot = checks.find((c) => c.id === 'key-root');
+    assert.equal(keyRoot.status, 'blocking');
+    assert.match(keyRoot.detail, /started on its boot cache while the platform store did not answer \(2026-12-23T10:00:00\.000Z\)/);
+    const checked = setupChecks({ config: config({ 'auth:keyRoot': 'scsd1-a-key-root-of-thirty-two-chars-or-more' }), certificates: [], pendingMigrations: 0, storeDownStartSince: null, now: NOW });
+    assert.notEqual(checked.find((c) => c.id === 'key-root')?.status, 'blocking');
+  });
+
   it('[ADSC4] migrations pending or unreadable are warnings; no secret value appears', () => {
     assert.equal(run({}, { pendingMigrations: 2 }).migrations.status, 'warn');
     assert.equal(run({}, { pendingMigrations: null }).migrations.status, 'warn');

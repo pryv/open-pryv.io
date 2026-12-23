@@ -173,11 +173,18 @@ export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (ms
     const { getAPIVersion } = await import('middleware/src/project_version.ts');
     release = String(await getAPIVersion());
   } catch { /* the progress row then names no release */ }
-  await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release });
+  const { dropCacheOfFormerRoot, revokeCheckedStart } = await import('business/src/platformConfig/bootCache.ts');
+  const cacheConfig = config as unknown as Parameters<typeof dropCacheOfFormerRoot>[0];
+  try {
+    await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release });
+  } catch (err) {
+    // A refused root: the boot cache keeps no mark of a checked start, so the next start needs the store too.
+    if ((err as Error)?.name === 'KeyRootMismatchError') revokeCheckedStart(cacheConfig);
+    throw err;
+  }
   // The boot cache was read before the store, so before this row: one signed under a key root the row no longer
   // records (after a finished change) is dropped now, before any worker is forked.
-  const { dropCacheOfFormerRoot } = await import('business/src/platformConfig/bootCache.ts');
-  dropCacheOfFormerRoot(config as unknown as Parameters<typeof dropCacheOfFormerRoot>[0]);
+  dropCacheOfFormerRoot(cacheConfig);
 }
 
 /**

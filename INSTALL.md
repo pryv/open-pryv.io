@@ -851,17 +851,43 @@ node bin/platform-config.js seed
   relative one stops the boot, `false` turns it off). Every process of the core reads it when it starts, before the
   store answers: the keys read that early follow their row (`integrity.isActive.*` from the platform store, the
   per-core `logs.console.level` / `logs.file.level`, which a row holds at `warn`, `info` or `debug` only: a level
-  that hides warnings, `error`, stays a line of the files), and the worker processes a master restarts while the store
-  does not answer run on the configuration the core last applied (one warning) instead of its files alone, however old
-  the file is (there is no maximum age). A full start of a core (its master) still needs the platform store: started
-  while the store does not answer, the master waits for it, then stops (the store's start and the key-root check
-  need it), and the service manager restarts it until the store answers. A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
-  (listed as not applied there). Each value is checked again against the core's files at each start (a file line
+  that hides warnings, `error`, stays a line of the files), and a core restarted while the store does not answer runs
+  on the configuration it last applied (one warning) instead of its files alone, however old the file is (there is no
+  maximum age): its worker processes, and the core as a whole (see "Starting while the platform store does not
+  answer" just below). A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
+  (listed as not applied there), and never starts without the store.
+- Starting while the platform store does not answer (rqlite platform engine: the other cores out of reach, or the
+  external rqlited down): the master waits for the store for `storages.engines.rqlite.readyTimeoutMs` (30 s), then
+  starts on its boot cache when all of these hold: the file is usable (every check above), it is signed under
+  `auth.keyRoot` (not `auth.keyRootPrevious`: the first start under a new key root needs the store), and it holds the
+  mark of a start of this same release checked against the store with the same key settings (`auth.keyRoot`,
+  `auth.keyRootPrevious`, `auth.accessTokensKey`, the keys of the TOTP secrets, of the transfer identities and of the
+  erasure ledger, `core.id`). The master writes that mark once a start whose key-root check matched has completed,
+  and removes it when the key-root check refuses a start. So after an upgrade (and after a change of a key setting),
+  each core needs one start with the store before it can start without it. A spawned rqlited that holds no Raft state
+  (a core that never joined), that joins, or that exits at start is fatal as before; the PostgreSQL platform engine
+  always needs its store. Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour, with the time
+  since the key root was last checked), and the setup checks show the key root `blocking`; it skips the schema
+  migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the setup step,
+  the mail template seed and the DNS bootstrap (the last checked start of this release ran them); its workers serve
+  no hosted site nor adapter route (their name checks need the store) and calls that need the store fail as during
+  any outage. The key root is checked again every 5 seconds and at the first load of the store's configuration: on
+  a match the core registers itself, runs the deferred site and route checks and the DNS bootstrap, then restarts
+  its workers once; on a mismatch it logs `FATAL: [key-root] ...`, removes the mark, stops in order and exits with
+  code 1 (the service manager's next start then meets the store and refuses as any core whose root is not the
+  platform's). There is no limit on the time spent so. `platform.configStore.startWithoutStore: false` keeps the
+  former behaviour on a core: the master waits for the store, then stops, until it answers. The boot cache's
+  protection is the file-system permissions of the data directory together with the key root: whoever can write
+  the file as the service's user can also read the core's configuration files. A worker process restarted while
+  the store does not answer, under a master that had checked its start, serves on the same terms and the workers
+  are restarted once the store answers.
+- Boot cache checks: each value is checked again against the core's files at each start (a file line
   tightened since wins); a value a boot check refuses is dropped (`[platform-config-cache-dropped]`), never stops a
   boot, and the master then writes the file again without it before it starts its workers; a file edited,
   truncated, written for another core or platform, or writable by other users is ignored
   (`[platform-config-cache-invalid]`). The file is written by the core with mode 600; its `mac` (keyed from the key
-  root: `auth.keyRoot`, else `auth.adminAccessKey`) detects accidents, it is not a security boundary. With
+  root: `auth.keyRoot`, else `auth.adminAccessKey`) detects accidents and, with the mark it covers, conditions a start
+  without the store (above); it is not a boundary against whoever can write the data directory. With
   `auth.keyRoot` set, a rotation of `auth.adminAccessKey` keeps the file valid. Without it, after a change of
   `auth.adminAccessKey`, and once after an upgrade from 2.0.0-rc.108 or earlier (whose files were keyed from the
   admin key), the file is ignored until the next load rewrites it: worker processes restarted then while the store

@@ -440,13 +440,107 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     }
   });
 
-  it('[PCB14] a store restored or reset to no row nor revision: the file is removed (its values have no row behind them)', async () => {
+  it('[PCB14] a store restored or reset to no row nor revision: the file is written with no value at revision 0 (its values have no row behind them), signed', async () => {
     await writeCache({ platform: { 'svc.early': 'cached' } });
     const config = boilerConfig();
     await pc.loadScope(config, await storeWith({ rev: 0 }), 'pcb-a');
-    assert.equal(bootCache.writeBootCache(config), 'removed');
-    assert.equal(fs.existsSync(cacheFile), false);
-    assert.equal(bootCache.writeBootCache(config), 'nothing-to-cache');
+    assert.equal(bootCache.writeBootCache(config), 'written');
+    const content = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.deepEqual([content.rev, content.platform, content.core], [0, {}, {}]);
+    assert.ok(!('problem' in bootCache.readCacheFile(config, cacheFile)), 'signed');
+    assert.equal(bootCache.writeBootCache(config), 'unchanged');
+  });
+
+  it('[BCRC1] the mark of a checked start: written by noteCheckedStart with the key posture and the release, covered by the mac, kept by later writes, never written before it', async () => {
+    const { keyPostureOf } = require('business/src/keys/keyPosture.ts');
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    assert.equal(bootCache.writeBootCache(config), 'written');
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).checked, undefined, 'no mark before the check');
+    assert.equal(bootCache.noteCheckedStart(config, 1234), 'written');
+    const content = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(content.checked.posture, keyPostureOf({ get: (p) => config.getLocal(p) }));
+    assert.equal(content.checked.at, 1234);
+    assert.equal(typeof content.checked.release, 'string');
+    assert.equal(bootCache.writeBootCache(config), 'unchanged', 'a later write keeps it');
+    // edited: the file no longer verifies
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...content, checked: { ...content.checked, at: 99 } }), { mode: 0o600 });
+    assert.match(bootCache.readCacheFile(config, cacheFile).problem, /mac does not match/);
+  });
+
+  it('[BCRC3] the gate of a start while the store does not answer: open only on a usable file with the mark of this release and of the key settings in effect', async () => {
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    bootCache.noteCheckedStart(config);
+    const marked = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const gate = (local = {}) => {
+      const c = boilerConfig(local);
+      bootCache.loadBootCache(c);
+      return bootCache.storeDownStartRefusal(c);
+    };
+    assert.equal(gate(), null, 'open');
+    assert.match(gate({ platform: { configStore: { startWithoutStore: false } } }), /startWithoutStore is false/);
+    assert.match(gate({ platform: { configStore: { startWithoutStore: 'maybe' } } }), /startWithoutStore is false/, 'a value that is not a boolean keeps the start that needs the store');
+    assert.deepEqual(require('business/src/platformConfig/localSwitch.ts').describeConfigStore({ get: () => undefined, getLocal: (p) => p === 'platform:configStore:startWithoutStore' ? 'maybe' : undefined }).problems.map((p) => p.message),
+      ['platform.configStore.startWithoutStore must be true or false']);
+    assert.match(gate({ platform: { configStore: { ignore: true } } }), /ignores the platform store/);
+    assert.match(gate({ storages: { platform: { engine: 'postgresql' } } }), /platform engine is 'postgresql'/);
+    assert.match(gate({ auth: { adminAccessKey: ADMIN_KEY, keyRootPrevious: 'bcrc3-a-former-root-' + 'x'.repeat(20) } }), /key settings changed/);
+    fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...marked, checked: { ...marked.checked, release: '0.0.1' } })), { mode: 0o600 });
+    assert.match(gate(), /made by release 0\.0\.1/);
+    const { checked, ...unmarked } = marked;
+    fs.writeFileSync(cacheFile, JSON.stringify(signed(unmarked)), { mode: 0o600 });
+    assert.match(gate(), /no start of this core was checked/);
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...marked, rev: marked.rev + 1 }), { mode: 0o600 });
+    assert.match(gate(), /not usable \(its mac does not match/);
+    fs.rmSync(cacheFile);
+    assert.match(gate(), /there is no boot cache/);
+    // signed under auth.keyRootPrevious: a first start under a new root needs the store
+    const newRoot = 'bcrc3-the-new-root-' + 'n'.repeat(24);
+    require('business/src/keys/keyRoot.ts').forgetRecordedKeyRootsForTests();
+    fs.writeFileSync(cacheFile, JSON.stringify(signed(marked)), { mode: 0o600 });
+    assert.match(gate({ auth: { adminAccessKey: ADMIN_KEY, keyRoot: newRoot, keyRootPrevious: ADMIN_KEY } }), /signed under auth\.keyRootPrevious/);
+  });
+
+  it('[BCRC4] revokeCheckedStart: the mark leaves the file, the values stay, later writes carry none', async () => {
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    bootCache.noteCheckedStart(config);
+    assert.equal(bootCache.revokeCheckedStart(config), 'revoked');
+    const content = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(content.checked, undefined);
+    assert.equal(content.platform['svc.name'], 'Stored');
+    assert.ok(!('problem' in bootCache.readCacheFile(config, cacheFile)), 'signed again');
+    assert.equal(bootCache.writeBootCache(config), 'unchanged', 'no mark written again');
+    assert.equal(bootCache.revokeCheckedStart(config), 'none');
+  });
+
+  it('[BCRC5] a master under a root the store does not record: its first write drops the mark (before the key-root check), so the gate stays closed after its refusal', async () => {
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    bootCache.noteCheckedStart(config);
+    // the next process: another root, a load, its write before the check
+    bootCache.resetBootCacheStateForTests();
+    const wrong = boilerConfig({ auth: { adminAccessKey: ADMIN_KEY, keyRoot: 'bcrc5-a-root-the-platform-never-had-' + 'w'.repeat(10) } });
+    bootCache.loadBootCache(wrong);
+    await pc.loadScope(wrong, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    assert.equal(bootCache.writeBootCache(wrong), 'written');
+    bootCache.revokeCheckedStart(wrong);
+    bootCache.resetBootCacheStateForTests();
+    bootCache.loadBootCache(wrong);
+    assert.match(bootCache.storeDownStartRefusal(wrong), /no start of this core was checked/);
+  });
+
+  it('[BCRC2] a master started without the store keeps the mark it read in its writes (carryCheckedMark)', async () => {
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    bootCache.noteCheckedStart(config, 555);
+    bootCache.resetBootCacheStateForTests();
+    bootCache.loadBootCache(config);
+    bootCache.carryCheckedMark();
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Changed' }, rev: 4 }), 'pcb-a');
+    assert.equal(bootCache.writeBootCache(config), 'written');
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).checked.at, 555);
   });
 
   it('[PCB15] an entry whose check needs the storages waits (not dropped, the revision kept) and is judged once they started while the store does not answer', async function () {

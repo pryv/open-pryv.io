@@ -26,7 +26,9 @@ const { ErrorMessages } = require('errors/src/ErrorMessages.ts');
 const getPlatformDB = require('./getPlatformDB.ts').default;
 const { PiiHasher, DEFAULT_ALGORITHM: DEFAULT_PII_ALGORITHM, CASE_INSENSITIVE_FIELDS } = require('./PiiHasher.ts');
 const { anyCaseLikeMatches } = require('storages/interfaces/platformStorage/anyCase.ts') as typeof import('../../../storages/interfaces/platformStorage/anyCase.ts');
-const { isPlatformNoAnswer } = require('storages/interfaces/platformStorage/noAnswer.ts') as typeof import('../../../storages/interfaces/platformStorage/noAnswer.ts');
+const { isPlatformNoAnswer, isPlatformUnreachable } = require('storages/interfaces/platformStorage/noAnswer.ts') as typeof import('../../../storages/interfaces/platformStorage/noAnswer.ts');
+/** How often a registration deferred at init (the platform store did not answer) is tried again. */
+const REGISTRATION_RETRY_MS = 5000;
 
 const platformCheckIntegrity = require('./platformCheckIntegrity.ts').default;
 
@@ -249,23 +251,100 @@ class Platform {
 
     this.#initPiiHasher();
 
-    // Register this core in PlatformDB so other cores can discover it
-    await this.registerSelf();
+    // Register this core in PlatformDB so other cores can discover it. In a
+    // process that may start while the store does not answer (`storages.init`:
+    // a worker of a running master, a master started on its boot cache), a
+    // store that does not answer defers the registration (`#deferRegistration`):
+    // nothing is written before the core-info row was read, so a closed core
+    // is never reopened.
+    let deferred = false;
+    try {
+      await this.registerSelf();
+    } catch (err) {
+      if (!this.#mayStartWithoutStore() || !isPlatformUnreachable(err)) throw err;
+      deferred = true;
+    }
 
     // Load all known core URLs into the in-memory cache so
     // `coreIdToUrl()` can answer synchronously even when explicit
-    // `core.url` overrides are in play (DNSless multi-core).
-    await this._readCoreUrlsAtInit();
+    // `core.url` overrides are in play (DNSless multi-core). Deferred with the
+    // registration (which reads them again) in such a process.
+    try {
+      await this._readCoreUrlsAtInit();
+    } catch (err) {
+      if (!this.#mayStartWithoutStore() || !isPlatformUnreachable(err)) throw err;
+      deferred = true;
+    }
     // The names an account may not take, for the checks that do not re-read
     // them first (auth.usernameCheck); a failure leaves the next refresh to it.
     await this.refreshPlatformNames().catch((err: Error) => logger.warn('could not read the platform names: ' + err.message));
 
+    if (deferred) {
+      this.#deferRegistration();
+      return this;
+    }
     // Re-key any legacy raw-keyed invitation tokens to their hash (idempotent),
     // then seed from config (writes hashed keys).
     await this.#migrateInvitationTokensToHashedKeys();
     await this.#seedInvitationTokens();
 
     return this;
+  }
+
+  /** The retry of a deferred registration (`#deferRegistration`), null when none waits. */
+  #registrationTimer: NodeJS.Timeout | null = null;
+
+  /** Whether this process may start while the platform store does not answer (`storages.init`). */
+  #mayStartWithoutStore (): boolean {
+    try {
+      return require('storages').platformStoreAtInit().mayNotAnswer === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the registration of this core waits for the platform store (deferred at init). */
+  get registrationDeferred (): boolean {
+    return this.#registrationTimer != null;
+  }
+
+  /**
+   * The store did not answer the registration at init: tried again every
+   * `REGISTRATION_RETRY_MS` (an unref'd timer) until it succeeds, with the
+   * invitation-token steps of the init. One warning now, one line when done.
+   */
+  #deferRegistration (): void {
+    logger.warn('[platform] this core is not registered yet: the platform store does not answer (tried again every ' +
+      Math.round(REGISTRATION_RETRY_MS / 1000) + ' s)');
+    let busy = false;
+    this.#registrationTimer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await this.completeDeferredRegistration();
+      } catch (err) {
+        if (!isPlatformUnreachable(err)) logger.warn('[platform] the deferred registration of this core failed (tried again): ' + (err as Error).message);
+      } finally {
+        busy = false;
+      }
+    }, REGISTRATION_RETRY_MS);
+    this.#registrationTimer.unref?.();
+  }
+
+  /**
+   * Runs the registration deferred at init (`#deferRegistration`) now:
+   * `registerSelf`, then the invitation-token steps. Throws as they do (the
+   * timer tries again). Answers whether one was waiting.
+   */
+  async completeDeferredRegistration (): Promise<boolean> {
+    if (this.#registrationTimer == null) return false;
+    await this.registerSelf();
+    await this.#migrateInvitationTokensToHashedKeys();
+    await this.#seedInvitationTokens();
+    if (this.#registrationTimer != null) clearInterval(this.#registrationTimer);
+    this.#registrationTimer = null;
+    logger.info('[platform] this core is registered: the platform store answers again');
+    return true;
   }
 
   /**

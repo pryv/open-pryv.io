@@ -417,7 +417,7 @@ describe('[PLCS] platform configuration schema', function () {
     const { describeConfigStore, configStoreSettings, isPinnedLocal } = require('business/src/platformConfig/localSwitch.ts');
     const reader = (cs) => ({ get: () => { throw new Error('reads the local value only'); }, getLocal: (p) => p === 'platform:configStore:ignore' ? cs.ignore : p === 'platform:configStore:localOnly' ? cs.localOnly : undefined });
     assert.deepEqual(describeConfigStore(reader({})), { problems: [], warnings: [] });
-    assert.deepEqual(configStoreSettings(reader({})), { ignore: false, localOnly: [], secrets: true });
+    assert.deepEqual(configStoreSettings(reader({})), { ignore: false, localOnly: [], secrets: true, startWithoutStore: true });
     const ok = reader({ ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces', 'portal.spaces'] });
     assert.deepEqual(describeConfigStore(ok).problems, []);
     const settings = configStoreSettings(ok);

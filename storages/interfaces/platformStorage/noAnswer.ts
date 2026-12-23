@@ -22,3 +22,24 @@ export function isPlatformNoAnswer (err: unknown): boolean {
   }
   return false;
 }
+
+/** The network codes of a request that reached no server (refused, reset, unreachable, timed out). */
+const CONNECTION_FAILURE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN']);
+
+/**
+ * True when `err` is a `fetch` that reached no server at all (no HTTP
+ * answer): a refused, reset or unreachable connection. For a write its
+ * outcome is unknown; only a caller to which that makes no difference (an
+ * idempotent statement, a start that defers what failed) reads it as "the
+ * store did not answer".
+ */
+export function isConnectionFailure (err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false;
+  const code = String((err as { cause?: { code?: unknown } }).cause?.code ?? '');
+  return CONNECTION_FAILURE_CODES.has(code) || code.startsWith('UND_ERR_');
+}
+
+/** `isPlatformNoAnswer` or `isConnectionFailure`: the platform store gave no answer, for a caller that may treat both alike. */
+export function isPlatformUnreachable (err: unknown): boolean {
+  return isPlatformNoAnswer(err) || isConnectionFailure(err);
+}
