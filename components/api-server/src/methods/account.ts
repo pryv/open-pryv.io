@@ -521,9 +521,11 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     const passwordResetPageURL = getAuth().passwordResetPageURL;
     // Invariant: generatePasswordResetRequest ran earlier in this chain.
     // The page URL may already carry a query (e.g. `pryvServiceInfoUrl`): pick
-    // the separator, as for the verification link.
+    // the separator, as for the verification link. The username follows the
+    // token so the page can show which account is being reset.
     const separator = passwordResetPageURL.includes('?') ? '&' : '?';
-    const resetLink = passwordResetPageURL + separator + 'resetToken=' + encodeURIComponent(context.resetToken!);
+    const resetLink = passwordResetPageURL + separator + 'resetToken=' + encodeURIComponent(context.resetToken!) +
+      '&username=' + encodeURIComponent(account.username);
     const recipient = {
       email: account.email,
       name: account.username,
