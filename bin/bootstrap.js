@@ -97,6 +97,7 @@ require('@pryv/boiler').init({
 // ---------------------------------------------------------------------------
 
 const { DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH } = require('business/src/bootstrap/resolveContext.ts');
+const { nodeCertDaysFromConfig } = require('business/src/bootstrap/ClusterCA.ts');
 const DEFAULT_TLS_DIR = '/etc/pryv/tls';
 
 async function runNewCore (args) {
@@ -113,6 +114,7 @@ async function runNewCore (args) {
   const result = await cliOps.newCore({
     platformDB,
     caDir: ctx.caDir,
+    nodeCertDays: ctx.nodeCertDays,
     tokensPath: ctx.tokensPath,
     dnsDomain: ctx.dnsDomain,
     ackUrlBase: ctx.ackUrlBase,
@@ -171,6 +173,7 @@ async function runInitCaHolder (args) {
 
   const result = await cliOps.initCaHolder({
     caDir,
+    nodeCertDays: nodeCertDaysFromConfig(config.get('cluster:ca:nodeCertDays')),
     tlsDir,
     coreId,
     ip,

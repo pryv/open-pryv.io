@@ -1777,6 +1777,10 @@ cluster:
   previewsWorker: true
   ca:
     path: /etc/pryv/ca                            # cluster CA private key + cert (back this up!)
+    # Lifetime in days (1 to 3650) of the node certificates this core signs
+    # as the CA holder (a joining core's Raft identity). Read on the CA holder
+    # only.
+    nodeCertDays: 365
   tokens:
     path: /var/lib/pryv/bootstrap-tokens.json     # one-time join-token store
   # A TLS certificate whose validity window does not contain the local clock

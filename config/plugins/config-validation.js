@@ -750,6 +750,15 @@ function peerAuthWarnings (config) {
   return ['core-to-core calls authenticate with the admin key (cluster.peerAuth: adminKey); see cluster.peerKey to stop sending it.'];
 }
 
+// cluster.ca.nodeCertDays: a whole number of days from 1 to 3650. A typo must
+// not surface only when the CA holder signs a joining core's certificate.
+function checkNodeCertDays (config, problems) {
+  const { nodeCertDaysProblem } = require('../../components/business/src/bootstrap/ClusterCA.ts');
+  const value = config.get('cluster:ca:nodeCertDays');
+  const message = nodeCertDaysProblem(value);
+  if (message != null) problems.push({ message: message + '.', path: ['cluster', 'ca', 'nodeCertDays'], payload: { value } });
+}
+
 // A multi-core node (core.ip set) that spawns its own rqlited needs Raft TLS:
 // its Raft port listens on all interfaces. Same rule as rqliteProcess.start(),
 // checked here too so the boot fails at config time, naming the config path.
@@ -976,6 +985,7 @@ async function validate (config, opts = {}) {
   checkUserDataRootPersistence(config, problems);
   checkCoreIdentity(config, problems);
   checkPeerAuth(config, problems);
+  checkNodeCertDays(config, problems);
   checkRaftTls(config, problems);
   checkRqliteAuth(config, problems);
   checkAudienceBoundSessions(config, problems);
@@ -1474,6 +1484,7 @@ module.exports = {
   checkCoreIdentity,
   checkPeerAuth,
   peerAuthWarnings,
+  checkNodeCertDays,
   checkRaftTls,
   checkRqliteAuth,
   isMissingOrSentinel,

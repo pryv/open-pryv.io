@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Cluster CA: node keys and certificate requests (groundwork for joining by certificate request)
+
+No change for today's join bundles or the join flow; these are the parts the request-based join, the renewal of
+node certificates and the removal of a core will use.
+
+- `business/src/bootstrap/NodeKey.ts` (new): `createKeyAndRequest` (a P-256 key and a PKCS#10 request, subject
+  `CN=<core id>`, made with openssl where the key is used), `checkRequest` (one PEM block whose DER parses to the
+  end, an ECDSA SHA-2 self-signature that verifies with the request's own key, the subject exactly
+  `CN=<core id>`, the key EC P-256; parsed and verified with node `crypto`, so the result does not depend on the
+  openssl variant; returns the request DER and the SHA-256 of its public key), `certMatchesKey`,
+  `publicKeyHash`.
+- `ClusterCA.signCsr` (new): signs a checked request; the names (SAN) and extensions come from the caller, never
+  from the request; lifetime from `days` or the CA's node lifetime; a random 128-bit serial (no `ca.srl`: several
+  processes may sign at once). Returns the certificate with its serial, fingerprint, end of validity and key
+  hash. `issueNodeCert` is rebuilt on `createKeyAndRequest` + `signCsr` (same certificates, a random serial
+  instead of the serial file).
+- `business/src/bootstrap/fileLock.ts` (new): the cross-process lock and the atomic write of `TokenStore`,
+  extracted unchanged (`withFileLock`, `writeFileAtomic`); `TokenStore` uses them.
+- `business/src/bootstrap/NodeCertLedger.ts` (new, not used yet): `node-certs.json` beside the join-token store,
+  under the same lock. Per core id, the certificates signed (fingerprint, serial, end of validity, parent
+  certificate, key hash) and a deny mark. `issue` applies one child key per parent certificate (a second key on
+  the same parent is refused as `node-cert-fork`, the same key is signed again) and refuses renewals and reissues
+  for a denied core (a join lifts the deny), then signs and records under the lock. An entry is kept until both
+  it and its parent have expired.
+- Config `cluster.ca.nodeCertDays` (new, default 365, 1 to 3650): lifetime of the node certificates the CA holder
+  signs, read by `bin/bootstrap.js new-core` and `init-ca-holder`; checked at boot (`checkNodeCertDays`) and by
+  `bin/check-config.js`.
+
 ### Relationship reach review fixes
 
 - `cmc/src/reachChildren.ts` (new): `beforeReachCreate` (the grant's expired reach children deleted, at most 50

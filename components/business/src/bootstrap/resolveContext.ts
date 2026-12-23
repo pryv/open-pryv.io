@@ -15,6 +15,7 @@ import { explicitKeyBytes } from '../erasureLedger/config.ts';
 import { readPeerAuth } from '../auth/peerSignature.ts';
 import { readAuthConfig } from 'storages/engines/rqlite/src/auth.ts';
 import { isBase64Key32 } from './Bundle.ts';
+import { nodeCertDaysFromConfig } from './ClusterCA.ts';
 
 export const DEFAULT_CA_DIR = '/etc/pryv/ca';
 export const DEFAULT_TOKENS_PATH = '/var/lib/pryv/bootstrap-tokens.json';
@@ -24,6 +25,8 @@ type CliArgs = Record<string, unknown>;
 
 export interface BootstrapContext {
   caDir: string;
+  /** `cluster.ca.nodeCertDays`: lifetime of the node certificates this core signs. */
+  nodeCertDays: number;
   tokensPath: string;
   dnsDomain: string | null;
   ackUrlBase: string;
@@ -62,6 +65,7 @@ export interface BootstrapContext {
 export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapContext {
   const caDir = firstString(args['ca-dir'], config.get('cluster:ca:path')) ?? DEFAULT_CA_DIR;
   const tokensPath = firstString(args['tokens-path'], config.get('cluster:tokens:path')) ?? DEFAULT_TOKENS_PATH;
+  const nodeCertDays = nodeCertDaysFromConfig(config.get('cluster:ca:nodeCertDays'));
 
   const dnsDomain = firstString(config.get('dns:domain'));
   const ackUrlBase = firstString(config.get('core:url'), config.get('dnsLess:publicUrl'));
@@ -140,6 +144,7 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
 
   return {
     caDir,
+    nodeCertDays,
     tokensPath,
     dnsDomain,
     ackUrlBase,

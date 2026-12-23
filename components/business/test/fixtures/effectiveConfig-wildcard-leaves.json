@@ -54,6 +54,7 @@
   "caching.isActive",
   "cluster.allowInsecurePeerUrl",
   "cluster.apiWorkers",
+  "cluster.ca.nodeCertDays",
   "cluster.ca.path",
   "cluster.clockSkewSeconds",
   "cluster.hfsWorkers",

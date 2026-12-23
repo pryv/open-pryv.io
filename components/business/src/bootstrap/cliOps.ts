@@ -56,6 +56,8 @@ const REVOKE_WARNING =
 interface NewCoreOpts {
   platformDB: PlatformDBLike;
   caDir: string;
+  /** `cluster.ca.nodeCertDays`: lifetime of the node certificate (default 365). */
+  nodeCertDays?: number;
   tokensPath: string;
   dnsDomain?: string | null;
   ackUrlBase: string;
@@ -103,6 +105,8 @@ interface NewCoreOpts {
 
 interface InitCaHolderOpts {
   caDir: string;
+  /** `cluster.ca.nodeCertDays`: lifetime of this core's node certificate (default 365). */
+  nodeCertDays?: number;
   tlsDir: string;
   coreId: string;
   ip?: string | null;
@@ -143,6 +147,7 @@ const OVERRIDE_HEADER_SUFFIX =
  *
  * @param opts.platformDB
  * @param opts.caDir
+ * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 365)
  * @param opts.tokensPath
  * @param opts.dnsDomain
  * @param opts.ackUrlBase             - e.g. 'https://core-a.ex.com'
@@ -176,7 +181,7 @@ const OVERRIDE_HEADER_SUFFIX =
 async function newCore (opts: NewCoreOpts) {
   requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'secrets', 'rqlite', 'coreId', 'ip', 'outPath']);
   const {
-    platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase,
+    platformDB, caDir, nodeCertDays, tokensPath, dnsDomain = null, ackUrlBase,
     secrets, rqlite, coreId, ip, url = null, hosting = null, outPath, ttlMs,
     allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null
   } = opts;
@@ -201,7 +206,7 @@ async function newCore (opts: NewCoreOpts) {
   // The node certificate must be signed by the platform's cluster CA: the
   // other cores' Raft TLS refuses any other, after the ack spent the token.
   // new-core never creates a CA (`init-ca-holder` does, on the CA holder).
-  const ca = new ClusterCA({ dir: caDir });
+  const ca = new ClusterCA(nodeCertDays != null ? { dir: caDir, nodeValidityDays: nodeCertDays } : { dir: caDir });
   const caProblem = issuingCaProblem(ca, trustedCaFile);
   if (caProblem != null) throw new Error('new-core: ' + caProblem);
 
@@ -421,6 +426,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  * is what this helper enforces.
  *
  * @param opts.caDir - cluster CA dir (`ClusterCA` ensures this).
+ * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 365)
  * @param opts.tlsDir - where ca.crt / node.crt / node.key go.
  * @param opts.coreId - this core's identifier.
  * @param [opts.ip=null] - IP SAN for the node cert (for direct-IP peers).
@@ -432,7 +438,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
 async function initCaHolder (opts: InitCaHolderOpts) {
   requireOpts(opts, ['caDir', 'tlsDir', 'coreId']);
   const {
-    caDir, tlsDir, coreId,
+    caDir, nodeCertDays, tlsDir, coreId,
     ip = null, hostname = null,
     writeConfig = true, overridePath = null
   } = opts;
@@ -440,7 +446,7 @@ async function initCaHolder (opts: InitCaHolderOpts) {
     throw new Error('initCaHolder: overridePath is required when writeConfig is true');
   }
 
-  const ca = new ClusterCA({ dir: caDir });
+  const ca = new ClusterCA(nodeCertDays != null ? { dir: caDir, nodeValidityDays: nodeCertDays } : { dir: caDir });
   const ensured = ca.ensure();
 
   const caFile = path.join(tlsDir, TLS_FILE_NAMES.ca);

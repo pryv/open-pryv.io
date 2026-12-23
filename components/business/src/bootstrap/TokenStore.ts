@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import { withFileLock, writeFileAtomic } from './fileLock.ts';
 const require = createRequire(import.meta.url);
 /**
  * One-time join-token lifecycle.
@@ -41,14 +42,11 @@ const require = createRequire(import.meta.url);
  */
 
 const fs = require('node:fs');
-const path = require('node:path');
 const crypto = require('node:crypto');
 
 const STORE_VERSION = 1;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
 const RAW_TOKEN_BYTES = 32;
-// A synchronous pause while another process holds the lock.
-const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
 
 interface TokenEntry {
   coreId: string;
@@ -252,33 +250,7 @@ class TokenStore {
    * through. Throws when the lock stays held past `lockTimeoutMs`.
    */
   _locked<T> (work: () => T): T {
-    const lockPath = this.path + '.lock';
-    fs.mkdirSync(path.dirname(this.path), { recursive: true });
-    const deadline = Date.now() + this.lockTimeoutMs;
-    let fd: number | null = null;
-    while (fd == null) {
-      try {
-        fd = fs.openSync(lockPath, 'wx', 0o600);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        let mtimeMs: number | null = null;
-        try { mtimeMs = fs.lstatSync(lockPath).mtimeMs; } catch { /* released meanwhile */ }
-        if (mtimeMs != null && Date.now() - mtimeMs > this.staleLockMs) {
-          try { fs.unlinkSync(lockPath); } catch { /* broken by another waiter */ }
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`TokenStore: ${lockPath} is held by another process (waited ${this.lockTimeoutMs} ms)`);
-        }
-        Atomics.wait(LOCK_WAIT, 0, 0, 20);
-      }
-    }
-    try {
-      return work();
-    } finally {
-      fs.closeSync(fd);
-      try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
-    }
+    return withFileLock(this.path, { lockTimeoutMs: this.lockTimeoutMs, staleLockMs: this.staleLockMs, label: 'TokenStore' }, work);
   }
 
   _load (): StoreData {
@@ -301,24 +273,9 @@ class TokenStore {
   }
 
   _save (store: StoreData) {
-    fs.mkdirSync(path.dirname(this.path), { recursive: true });
-    const tmp = this.path + '.tmp-' + process.pid + '-' + Date.now();
-    // Exclusive create: never write through an entry already at the temp path
-    // (a link planted in a directory another user can write to).
-    const fd = fs.openSync(tmp, 'wx', 0o600);
-    try {
-      fs.writeSync(fd, JSON.stringify(store, null, 2));
-      // The issuing CLI may run as root (e.g. `docker exec` into a container
-      // whose server runs as an unprivileged user): hand the file to the owner
-      // of its directory, so the server can still consume the token.
-      if (process.getuid?.() === 0) {
-        const dirStat = fs.statSync(path.dirname(this.path));
-        if (dirStat.uid !== 0) fs.fchownSync(fd, dirStat.uid, dirStat.gid);
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, this.path);
+    // The issuing CLI may run as root: writeFileAtomic hands the file to the
+    // owner of its directory, so the server can still consume the token.
+    writeFileAtomic(this.path, JSON.stringify(store, null, 2));
   }
 }
 

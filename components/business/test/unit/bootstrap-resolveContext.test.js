@@ -34,6 +34,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
     const ctx = resolveContext(configOf({}), {});
     assert.deepEqual(ctx, {
       caDir: DEFAULT_CA_DIR,
+      nodeCertDays: 365,
       tokensPath: DEFAULT_TOKENS_PATH,
       dnsDomain: null,
       ackUrlBase: 'https://core-a.example.com',
@@ -198,5 +199,13 @@ describe('[BRCX] bootstrap resolveContext', () => {
 
     assert.equal(httpPortFromUrl('https://rqlite.internal'), 443);
     assert.equal(httpPortFromUrl('not a url'), null);
+  });
+
+  it('[BRCX8] the node certificate lifetime: cluster.ca.nodeCertDays, 365 when unset, refused when unusable', () => {
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': 30 }), {}).nodeCertDays, 30);
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': '90' }), {}).nodeCertDays, 90);
+    for (const bad of [0, -1, 3651, 1.5, 'thirty', true]) {
+      assert.throws(() => resolveContext(configOf({ 'cluster:ca:nodeCertDays': bad }), {}), /cluster\.ca\.nodeCertDays must be a whole number of days from 1 to 3650/, String(bad));
+    }
   });
 });

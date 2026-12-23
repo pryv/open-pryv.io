@@ -1,0 +1,170 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+/**
+ * Unit tests for NodeCertLedger: one child key per parent certificate,
+ * denied cores, pruning, the cross-process lock.
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+
+const NodeCertLedger = require('../../src/bootstrap/NodeCertLedger.ts').default;
+
+const DAY = 86_400_000;
+const NOW = Date.parse('2027-01-10T00:00:00Z');
+
+/** A stand-in for ClusterCA.signCsr: a certificate record for `keyHash`, valid `days`. */
+function signer (keyHash, { days = 30, now = NOW } = {}) {
+  let calls = 0;
+  const sign = () => {
+    calls++;
+    return { certPem: 'PEM', serial: 'S' + Math.random().toString(16).slice(2), fingerprint: 'FP-' + keyHash + '-' + calls, notAfter: now + days * DAY, keyHash };
+  };
+  sign.calls = () => calls;
+  return sign;
+}
+
+describe('[NCLG] NodeCertLedger', () => {
+  let tmpDir;
+  let ledgerPath;
+  let ledger;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-nodecertledger-'));
+    ledgerPath = path.join(tmpDir, 'node-certs.json');
+    ledger = new NodeCertLedger({ path: ledgerPath });
+  });
+
+  afterEach(() => {
+    if (tmpDir && fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('[NCLG1] lives beside the join-token store', () => {
+    assert.equal(NodeCertLedger.pathFor('/var/lib/pryv/bootstrap-tokens.json'), '/var/lib/pryv/node-certs.json');
+  });
+
+  it('[NCLG2] a join is recorded as a root (no parent), file 0600', () => {
+    const r = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, signer('k1'));
+    assert.equal(r.ok, true);
+    const core = ledger.get('core-b');
+    assert.equal(core.certs.length, 1);
+    assert.deepEqual({ ...core.certs[0], serial: undefined }, {
+      fingerprint: 'FP-k1-1', serial: undefined, notAfter: NOW + 30 * DAY, parent: null, parentNotAfter: null, keyHash: 'k1', issuedAt: NOW
+    });
+    assert.equal(core.denied, null);
+    assert.equal(fs.statSync(ledgerPath).mode & 0o777, 0o600);
+    assert.equal(ledger.get('core-x'), null);
+  });
+
+  // Mutation caught: no fork rule.
+  it('[NCLG3] one child key per parent: the same key is signed again, another key is a fork and is not signed', () => {
+    const parent = { parent: 'FP-P', parentNotAfter: NOW + 300 * DAY };
+    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1')).ok, true);
+    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1')).ok, true, 'same key again');
+    const other = signer('k2');
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k2', now: NOW }, other), { ok: false, reason: 'node-cert-fork' });
+    assert.equal(other.calls(), 0, 'nothing signed for the fork');
+    assert.equal(ledger.get('core-b').certs.length, 2);
+    // the child's own renewal is another parent: a new key is fine there
+    const child = ledger.get('core-b').certs[0];
+    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: child.fingerprint, parentNotAfter: child.notAfter, keyHash: 'k3', now: NOW }, signer('k3')).ok, true);
+  });
+
+  it('[NCLG4] a parent unknown to the ledger (signed before it existed) gets its first child', () => {
+    const r = ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: 'FP-LEGACY', parentNotAfter: NOW + 200 * DAY, keyHash: 'k1', now: NOW }, signer('k1'));
+    assert.equal(r.ok, true);
+    assert.equal(ledger.get('core-b').certs[0].parent, 'FP-LEGACY');
+  });
+
+  // Mutation caught: no deny check.
+  it('[NCLG5] a denied core gets no renewal nor reissue; a join lifts the deny', () => {
+    ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, signer('k1'));
+    ledger.deny('core-b', { now: NOW });
+    assert.deepEqual(ledger.get('core-b').denied, { at: NOW });
+    const s = signer('k2');
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: 'FP-k1-1', parentNotAfter: NOW + DAY, keyHash: 'k2', now: NOW }, s), { ok: false, reason: 'denied' });
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'reissue', parent: null, keyHash: 'k2', now: NOW }, s), { ok: false, reason: 'denied' });
+    assert.equal(s.calls(), 0);
+    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k4', now: NOW }, signer('k4')).ok, true);
+    assert.equal(ledger.get('core-b').denied, null);
+    // a deny of a core with no certificate is kept
+    ledger.deny('core-z', { now: NOW });
+    assert.deepEqual(ledger.get('core-z'), { certs: [], denied: { at: NOW } });
+  });
+
+  it('[NCLG6] a signing failure records nothing; a certificate for another key is refused', () => {
+    assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, () => { throw new Error('openssl down'); }), /openssl down/);
+    assert.equal(ledger.get('core-b'), null);
+    assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, signer('k9')), /not for the requested key/);
+    assert.equal(ledger.get('core-b'), null);
+    assert.equal(fs.existsSync(ledgerPath + '.lock'), false, 'lock released');
+  });
+
+  it('[NCLG7] refuses incomplete calls', () => {
+    assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: null, keyHash: 'k1' }, signer('k1')), /names its parent/);
+    assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: 'FP', keyHash: 'k1' }, signer('k1')), /parentNotAfter is required/);
+    assert.throws(() => ledger.issue({ coreId: '', kind: 'join', parent: null, keyHash: 'k1' }, signer('k1')), /coreId/);
+    assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: '' }, signer('k1')), /keyHash/);
+  });
+
+  // Mutation caught: pruning on the entry's own expiry only (the fork rule then forgets a child
+  // whose parent can still be presented).
+  it('[NCLG8] an expired entry is kept while its parent is valid, pruned once both expired', () => {
+    const parent = { parent: 'FP-P', parentNotAfter: NOW + 365 * DAY };
+    ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1', { days: 30 }));
+    ledger.issue({ coreId: 'core-c', kind: 'join', parent: null, keyHash: 'kc', now: NOW }, signer('kc', { days: 30 }));
+    const later = NOW + 60 * DAY; // the children have expired, the parent of core-b's has not
+    ledger.deny('core-x', { now: later }); // a write: prunes
+    assert.equal(ledger.get('core-c'), null, 'an expired root is pruned');
+    assert.equal(ledger.get('core-b').certs.length, 1, 'kept: its parent can still be presented');
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k2', now: later }, signer('k2', { now: later })), { ok: false, reason: 'node-cert-fork' });
+    const muchLater = NOW + 400 * DAY;
+    ledger.deny('core-d', { now: muchLater });
+    assert.equal(ledger.get('core-b'), null, 'pruned once the parent expired too');
+  });
+
+  it('[NCLG9] refuses a file of another version or shape', () => {
+    fs.writeFileSync(ledgerPath, JSON.stringify({ version: 2, cores: {} }));
+    assert.throws(() => ledger.get('core-b'), /unsupported version 2/);
+    fs.writeFileSync(ledgerPath, JSON.stringify({ version: 1, cores: 'x' }));
+    assert.throws(() => ledger.get('core-b'), /malformed cores/);
+    fs.writeFileSync(ledgerPath, '{');
+    assert.throws(() => ledger.get('core-b'), /cannot parse/);
+  });
+
+  // Mutation caught: issue() without the lock (both processes read the empty ledger).
+  it('[NCLGA] renewals of one parent with different keys in several processes at once: one is signed', async () => {
+    const { spawn } = require('node:child_process');
+    const modulePath = require.resolve('../../src/bootstrap/NodeCertLedger.ts');
+    const startAt = Date.now() + 700;
+    const script = (keyHash) => `const NodeCertLedger = require(${JSON.stringify(modulePath)}).default;
+const l = new NodeCertLedger({ path: ${JSON.stringify(ledgerPath)} });
+while (Date.now() < ${startAt}) {}
+const r = l.issue({ coreId: 'core-b', kind: 'renewal', parent: 'FP-P', parentNotAfter: Date.now() + 864e5, keyHash: '${keyHash}' }, () => {
+  const t = Date.now(); while (Date.now() - t < 30) {}
+  return { certPem: 'PEM', serial: '1', fingerprint: 'FP-${keyHash}', notAfter: Date.now() + 864e5, keyHash: '${keyHash}' };
+});
+process.stdout.write(JSON.stringify(r));`;
+    const results = await Promise.all(['k1', 'k2', 'k3', 'k4', 'k5'].map((k) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', script(k)], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', reject);
+      child.on('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
+    })));
+    assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+    assert.equal(results.filter((r) => r.reason === 'node-cert-fork').length, 4);
+    assert.equal(ledger.get('core-b').certs.length, 1);
+  }).timeout(20000);
+});

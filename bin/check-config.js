@@ -1101,7 +1101,7 @@ if (isMissingOrSentinel(get('serviceInfoUrl'))) {
 // The boot's own checks, called as the boot calls them, through a reader of
 // the merged configuration: audit.onUserDelete (pseudonymise refused), audit.chain.active,
 // webhooks (allowedPrivateHosts, requestTimeoutMs), managedStorage.onUserDelete
-// and retentionDays.
+// and retentionDays, cluster.ca.nodeCertDays.
 const bootReader = {
   get: (key) => key == null ? config : configReader.get(key),
   getScopeAndValue: (key) => {
@@ -1119,6 +1119,7 @@ const bootReader = {
   bootValidation.checkAuditChain(bootReader, found);
   bootValidation.checkWebhooks(bootReader, found);
   bootValidation.checkManagedStorageRetention(bootReader, found);
+  bootValidation.checkNodeCertDays(bootReader, found);
   for (const p of found) problems.push(p.message);
   // audit.chain.checkpoint: a key file other users can read, an anchor file whose directory is missing.
   try {
