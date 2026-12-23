@@ -557,8 +557,10 @@ make a valid claim link. The procedure (`--purposes totp` or `--purposes transfe
    From its restart a core reads under both keys and writes new values under the new key; its start records the
    re-key as open in `key-root/envelopes/<core id>` (`bin/keys.js status` and the `key-root` setup check show it).
    No core reads another core's TOTP secrets or identities, so the cores need no order. A core added to the platform
-   while a re-key is open gets both settings by hand too (its bootstrap bundle carries the key in effect only):
-   without the `...Previous` identity setting its sweep never reports, and step 4 never reads the identities as done.
+   while a re-key is open gets both settings by hand too, before its first start (its bootstrap bundle carries the key
+   in effect only; set later, its start warns that no re-key is recorded under the previous key there, which can be
+   ignored until step 5): without the `...Previous` identity setting its sweep never reports, and step 4 never reads
+   the identities as done.
 3. On every core: `node bin/keys.js rekey-envelopes run --dry-run`, then `run` (any time, core running; run it again
    at will, the rows already moved are skipped; without `--purposes` it moves the purposes whose `...Previous`
    setting is set). Each value found under the previous key is sealed under the new one, opened again before it is

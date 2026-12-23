@@ -894,6 +894,8 @@ describe('[KREI] bin/keys.js rekey-envelopes: the account-transfer identities mo
     const linksKey = transferLinksRowKey(coreId);
     const linksBefore = await platformDB.getPlatformKv(linksKey);
     const single = p.cores.filter((c) => c.listed !== false).length === 1 && p.transferLinks.cores.filter((c) => c.listed !== false).length === 1;
+    // the positive cases below need this core alone listed (as the test platform is): say so rather than skip them
+    assert.ok(single, 'one core listed: ' + JSON.stringify({ cores: p.cores, links: p.transferLinks.cores }));
     const startedAt = done.rekey.startedAt;
     assert.equal(typeof startedAt, 'number', JSON.stringify(done));
     const withLinks = async (report) => {
@@ -905,16 +907,23 @@ describe('[KREI] bin/keys.js rekey-envelopes: the account-transfer identities mo
     try {
       const counted = await withLinks({ waiting: 0, renewed: 1, renews: true, at: Date.now() });
       assert.equal(counted.transferLinks.cores.find((c) => c.id === coreId).reported, true, JSON.stringify(counted));
-      if (single) assert.deepEqual([counted.transferLinks.done, counted.removable], [true, true], JSON.stringify(counted));
+      assert.deepEqual([counted.transferLinks.done, counted.removable], [true, true], JSON.stringify(counted));
       const waiting = await withLinks({ waiting: 1, renewed: 0, renews: true, at: Date.now() });
       assert.deepEqual([waiting.transferLinks.done, waiting.removable], [false, false], 'a transfer still waiting holds the removal');
       const oldRelease = await withLinks({ waiting: 0, renewed: 0, renews: false, released: true, at: startedAt - 1 });
       assert.equal(oldRelease.transferLinks.cores.find((c) => c.id === coreId).reported, false, JSON.stringify(oldRelease));
       assert.deepEqual([oldRelease.transferLinks.done, oldRelease.removable], [false, false], 'a release made before the re-key started is not counted');
+      // released there with transfers still waiting: shown with the way back, holds the removal
+      const left = await withLinks({ waiting: 0, renewed: 0, renews: false, released: true, left: 2, at: Date.now() });
+      const leftMine = left.transferLinks.cores.find((c) => c.id === coreId);
+      assert.deepEqual([leftMine.released, leftMine.left, left.transferLinks.done, left.removable], [true, 2, false, false], JSON.stringify(left));
+      const leftText = runCli(['rekey-envelopes', 'status', '--purposes', 'transfer-identity'], env);
+      assert.match(leftText.stdout, new RegExp(coreId + ': 2 transfer\\(s\\) were still waiting when account\\.autoDeletion\\.transfer\\.identitySecretsKeyPrevious was removed there .*put it back on that core and restart'));
+      assert.match(leftText.stdout, /identitySecretsKeyPrevious can be removed from every core: not yet/);
       const released = await withLinks({ waiting: 0, renewed: 0, renews: false, released: true, at: Date.now() });
-      if (single) assert.deepEqual([released.transferLinks.done, released.removable], [true, true], JSON.stringify(released));
+      assert.deepEqual([released.transferLinks.done, released.removable], [true, true], JSON.stringify(released));
       const text = runCli(['rekey-envelopes', 'status', '--purposes', 'transfer-identity'], env);
-      if (single) assert.match(text.stdout, /identitySecretsKeyPrevious can be removed from every core: the case now/);
+      assert.match(text.stdout, /identitySecretsKeyPrevious can be removed from every core: the case now/);
     } finally {
       if (linksBefore == null) await platformDB.deletePlatformKv(linksKey);
       else await platformDB.setPlatformKv(linksKey, linksBefore);

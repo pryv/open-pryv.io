@@ -800,7 +800,8 @@ function printTransferLinks (c) {
       if (core.reason === 'before-start') {
         line += 'no sweep pass since its last start at ' + iso(core.startedAt) + ' (its last report, at ' + iso(core.lastAt) + ', is not counted)';
       } else if (core.reason === 'before-change') {
-        line += 'no report since the change (its last, at ' + iso(core.lastAt) + ', is the release of an earlier change: not counted)';
+        line += 'no report since the change (its last, at ' + iso(core.lastAt) + ', is a release from before it, of an earlier change of the root ' +
+          'or re-key of the identities: not counted)';
       } else {
         line += c.declared ? 'no sweep pass since the change was declared' : 'no report since the change (no sweep pass yet)';
       }
@@ -1105,6 +1106,7 @@ async function identityLinksBlock (kv, coreIds, rows) {
           ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
           ...(r.mailOff > 0 ? { mailOff: r.mailOff } : {}),
           ...(r.released === true ? { released: true } : {}),
+          ...(r.left > 0 ? { left: r.left } : {}),
           at: r.at,
           ...listed
         };
@@ -1126,7 +1128,11 @@ function printIdentityLinks (t) {
     let line = '    ' + core.id + ': ';
     if (core.reported === false) line += 'no sweep pass since its last start';
     else if (core.off === true) line += 'auto-deletion off there (no transfer runs), last pass at ' + iso(core.at);
-    else if (core.released === true) line += 'no link to mail again there (released), since ' + iso(core.at);
+    else if (core.released === true && core.left > 0) {
+      line += core.left + ' transfer(s) were still waiting when account.autoDeletion.transfer.identitySecretsKeyPrevious was removed there ' +
+        '(released, since ' + iso(core.at) + '): put it back on that core and restart (its sweep then mails them again), or their links ' +
+        'made under the former key no longer verify';
+    } else if (core.released === true) line += 'no link to mail again there (released), since ' + iso(core.at);
     else if (core.renews === false) line += 'CANNOT mail links again (its identity key is not dedicated), ' + core.waiting + ' waiting, last pass at ' + iso(core.at);
     else line += core.waiting + ' waiting, last pass at ' + iso(core.at);
     if (core.dryRun === true) line += ' (DRY RUN there: nothing is mailed)';

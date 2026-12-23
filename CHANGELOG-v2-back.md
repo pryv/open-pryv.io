@@ -32,8 +32,9 @@
   and logged; `transferIdentityKeyPrevious` override for tests.
 - `bin/keys.js rekey-envelopes`: the identity walk, `run` without `--purposes` takes the purposes whose previous key is
   set, `status` adds for the identities the transfer-links block of every core (a report counted when made after the
-  core's last start; a `released` one only after the latest start of the re-key) and holds `removable` until it is
-  done. Classification and schema entries for the new setting (secret, platform-wide, YAML only); default config and
+  core's last start; a `released` one only after the latest start of the re-key; one released with transfers still
+  waiting shows them and the way back) and holds `removable` until it is done. Classification and schema entries for
+  the new setting (secret, platform-wide, YAML only); default config and
   the `bin/init.js` appendix.
 - Tests: `[KRE9a]`-`[KRE9c]` (business unit), `[KRES1]` (storage conformance, both engines), `[KREL1]` (link keys),
   `[KREL2]` (the sweep's renewal during a re-key, the mails' dual read, `rekey-envelopes status`), `[KREL3]` (the
