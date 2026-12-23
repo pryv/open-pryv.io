@@ -117,11 +117,28 @@ describe('[AUST] access-usage-stats tracking', function () {
     assert.equal(res.status, 200);
     assert.equal(res.body.results.length, 4);
     assert.ok(res.body.results[1].error, 'an unknown method still answers an error in its slot');
+    // the stats write runs after the reply: give a late second flush the time to show
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const statsUpdates = calls.filter((c) => c.query.id === access.attrs.id && c.update.$inc != null);
-    assert.ok(statsUpdates.length > 0, 'the batch usage is recorded');
-    for (const update of statsUpdates) {
-      assert.deepEqual(update.update.$inc, { 'calls.events:get': 2 });
-    }
+    assert.equal(statsUpdates.length, 1, 'one batch is recorded once, not once per tracking step');
+    assert.deepEqual(statsUpdates[0].update.$inc, { 'calls.events:get': 2 });
+  });
+
+  it('[AUS07] a second tracking step on the same call records nothing (a batch runs it twice)', async function () {
+    // callBatch registers this step as its own last step, and the '*' tracking
+    // step registered for every method runs it again on the same context.
+    const context = {
+      access: { id: 'a-real-access' },
+      user: { id: 'u-123', username: 'someone' },
+      methodId: 'callBatch',
+      accessUsageStats: { 'events.get': 2 }
+    };
+    await run(context);
+    await run(context);
+    assert.equal(calls.length, 1, 'one call is recorded once');
+    assert.deepEqual(calls[0].update.$inc, { 'calls.events:get': 2 });
+    await run({ access: { id: 'a-real-access' }, user: { id: 'u-123', username: 'someone' }, methodId: 'events.get' });
+    assert.equal(calls.length, 2, 'another call is recorded');
   });
 
   it('[AUS04] calls next() before doing its work (callers never wait on stats)', async function () {

@@ -11,6 +11,14 @@
   `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
   is now refused (exit 1) instead of being silently ignored.
 
+### Access usage counters: a batched call counted once
+
+- Fixed: every call made inside a batch (`callBatch`) was added twice to the calling access's usage counters
+  (`calls` of [`accesses.get`](https://pryv.github.io/reference/#get-accesses), its `lastUsed` unchanged), so
+  clients that batch read about twice their real use, and so did anything built on these counters. A batch now adds
+  each inner call once; a plain call was counted once and still is. Counters stored before this release keep their
+  inflated values.
+
 ### Key root: the account-transfer identities moved to a key of their own without loss
 
 - New: `node bin/keys.js rekey-envelopes` also moves the stored account-transfer identities (purpose
