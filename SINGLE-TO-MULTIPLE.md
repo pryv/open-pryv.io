@@ -40,7 +40,7 @@ The existing core (call it `core-a`) holds a self-signed **cluster CA** in `/etc
    - on success, moves the staged files into place and deletes the bundle file (the join token is single-use); on any failure, removes the staged files, so no key and no secret is left on disk,
    - chains into normal startup, joining the rqlite cluster over mTLS.
 
-`core-a` must be running and reachable at its join route while `core-b` joins: it reads the platform secrets it sends at that moment, so a secret rotated after `new-core` is the current one. The join uses the token; `core-b` stays `available:false` until it has started (its rqlited joined the cluster) and written its own row in PlatformDB, with `available` from its files. A core whose join fails after that is never offered to new accounts. Both cores now serve the cluster.
+`core-a` must be running and reachable at its join route while `core-b` joins: it reads the platform secrets it sends at that moment, so a secret rotated after `new-core` is the current one. The join uses the token; `core-b` stays `available:false` until it has started (its rqlited joined the cluster) and written its own row in PlatformDB, with `available` from its files. A core whose join fails after that is never offered to new accounts. Both cores now serve the cluster. Its node certificate lives `cluster.ca.nodeCertDays` (30 days by default) and `core-b` renews it itself through `core-a` (see [Node certificates: lifetime, renewal and reissue](#node-certificates-lifetime-renewal-and-reissue)): `core-a` stays its CA holder.
 
 The new core runs this release or a later one (an earlier release refuses a version 8 bundle). A core of this release still joins with a bundle of the earlier form (version 7 or below, issued by a CA holder of an earlier release): upgrade the CA holder first.
 
@@ -253,8 +253,32 @@ per-user OAuth address). These are per-core names, so they are not in the snapsh
 - **Signed core-to-core calls.** With `cluster.peerKey` set (the same on every core) and `cluster.peerAuth: signed`, the calls between cores (delegation invite and account creation, the external-id holder check) carry a signature bound to the destination, the route, the body and the time instead of the admin key (replayable for 60 s against the same core), and the forwarded registration is signed with the same key over the sender, the client address, the body and the time (not bound to the destination or the route); with `signed-only` the admin key is refused on those routes and on the forward. A core added with a bundle receives `peerKey` and `peerAuth` from the issuing core. Installs created by `bin/init.js` have both settings on; an existing platform turns them on with the rolling restarts of "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md), and does not add a core while doing so.
 - **A bundle (version 8) is a request ticket, not a credential.** It carries the join URL, the cluster CA certificate (public), the new core's identity and the token: no platform secret, no node key. The new core generates its key where it runs; the existing core signs its certificate request and sends the platform secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth`, `cluster.peerKey`, `accountErasure.ledger.hmacKey`, `auth.keyRoot`, `auth.keyRootPrevious`, `services.mfa.methods.totp.secretsKey` and `account.autoDeletion.transfer.identitySecretsKey`, each when set) in the answer, encrypted to the new core's keys. Once its token is used, revoked or expired, a bundle is worth nothing. Before that, its two halves together let one host join: keep them on separate channels and delete both after the join. A joined core holds every platform secret: a core that leaves untrusted still means rotation (see [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)). A bundle of the earlier form (version 7 or below, issued by an earlier release) carries the secrets and a node certificate + key valid for a year itself: it stays a credential whatever happens to its token.
 - **The join and ack routes bypass admin-key auth.** They are gated by the join token instead (the new core holds no admin key before it joins). Once joined, every subsequent admin call uses the standard `auth.adminAccessKey`.
-- **No certificate revocation.** rqlite has no revocation list: a node certificate stays valid until it expires (one year) or the cluster CA changes. Restrict the Raft port to the known peer IPs in your firewall.
+- **Short-lived node certificates, no revocation list.** rqlite has no revocation list: a node certificate stays valid until it expires or the cluster CA changes. Certificates of this release live `cluster.ca.nodeCertDays` (30 days by default) and each core renews its own (see [Node certificates: lifetime, renewal and reissue](#node-certificates-lifetime-renewal-and-reissue)); `remove-core` stops a core's renewals. A certificate issued by an earlier release (in a bundle of version 7 or below) stays valid for its year unless the CA changes. Restrict the Raft port to the known peer IPs in your firewall.
 - **The Raft port (default 4002) is no longer required to be VPN-protected** between cores by default. Plain TCP between cores is rejected by `verifyClient: true`.
+
+## Node certificates: lifetime, renewal and reissue
+
+Each core's Raft identity is a node certificate from the cluster CA for a key generated on that core (`CN=<core id>`, the names fixed when its join token was issued). The files are `ca.crt`, `node.crt` and `node.key` in `/etc/pryv/tls/` (`storages.engines.rqlite.tls`), with `renewals.json`, the record of this core's key and of its certificates.
+
+- **Lifetime.** `cluster.ca.nodeCertDays` on the CA holder: 30 days by default, a whole number from 1 to 3650. A new value applies to the certificates signed once the CA holder restarted with it; each core moves to it at its next renewal.
+- **Renewal, by each core.** The master checks its core's certificate shortly after its start and every 12 hours, and renews it once a third of its lifetime has passed (10 days by default), and at its first start on this release when the key came from the CA holder (a core joined by an earlier release). It generates a new key on the core (`node.key.next`, kept until the renewal is installed, so a lost answer is asked again for the same key), then:
+  - the CA holder signs its own, through its node certificate ledger;
+  - any other core sends `POST /system/admin/cores/cert` to the CA holder, signed with its current node key: at `cluster.ca.url` (written into `bootstrap-config.yml` at the join), then at each core whose core-info row is marked `caHolder`. The CA holder checks that the current certificate is from the cluster CA, valid now and for that core id, the signature and its time, that the core is registered and not removed, and that this certificate was not already renewed for another key.
+- **No restart.** The renewed key and certificate are written new and renamed in place; rqlited loads them at its next TLS handshake, while the Raft connections already open go on. The core then reads back the certificate served on its Raft port: if rqlited still serves the earlier one, it touches the files, reads again, and logs an error naming a restart as the last resort. Never copy renewed files in place with their earlier modification time (`cp -p`, `rsync -t`, an archive): rqlited reloads only files newer than the ones it holds.
+- **What you see.** One `[node-cert]` log line per attempt; a warning once a third of the lifetime is left (a failed renewal in that window is a warning too, a refusal at once), an error each day under 7 days. `node bin/check-config.js` warns at the same thresholds and reports an expired certificate, or a key that is not the certificate's, as a problem. `GET /system/admin/cores` lists each core's `nodeCertNotAfter` and marks the CA holder `caHolder: true`. In the CA holder's log, `node-cert-fork` (a second key for one certificate: two hosts hold the same node key, one of them is not the core) and `node-cert-superseded` (a certificate of a line a later join or reissue replaced) are errors to investigate.
+- **The CA holder is the single point for renewals.** Down longer than two thirds of the lifetime (20 days by default), the other cores' certificates start to expire: their rqlited can no longer reach the others (user data is untouched). To move the CA, restore the backup of its directory, with `node-certs.json` and the token store, on another core (it becomes the holder), then change or remove `cluster.ca.url` on the cores joined through the former one. Keep one CA holder at a time.
+- **An expired certificate, or a renewal refused: `reissue-cert` / `request-cert`**, no new bundle. On the CA holder, `node bin/bootstrap.js reissue-cert core-b` writes `reissue-core-b.json`, a one-hour token in clear: alone, it obtains `core-b`'s node certificate until it is used or expires, so move it on a private channel (`revoke-token core-b` cancels it). On `core-b`, as the server's user, `node bin/bootstrap.js request-cert --token-file reissue-core-b.json` (with `--trust-system-ca` when the CA holder's API has a public certificate) generates a new key, receives a certificate only (no platform secret) through the join route, installs it as a renewal and deletes the file. The certificates issued to `core-b` before it are never renewed again. A removed core gets none.
+- **The CA certificate is not reloaded.** rqlited reads `ca.crt` once, at its start: a new cluster CA takes effect on a core only when it restarts, so a CA rotation ends with a restart of every core (step 7 of [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)).
+
+### Upgrading a multi-core platform to this release
+
+1. Upgrade the CA holder first, then the other cores one at a time. A core of this release asks the CA holder for its renewals: until the CA holder runs this release, those requests get `404` (retried at each run; a warning once inside the warning window).
+2. The `openssl` command must be on every core: each one creates its own keys and certificate requests with it (the Docker image ships it).
+3. Each core joined by an earlier release replaces its key and certificate at its first start on this release; the new certificate lives `cluster.ca.nodeCertDays`. Check `GET /system/admin/cores`: every `nodeCertNotAfter` within that lifetime.
+4. The one-year certificates issued before stay valid until their end. To close that window sooner, rotate the cluster CA once every core has renewed (step 7 of [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)).
+5. Back up `node-certs.json` and the token store (the directory of `cluster.tokens.path`) with the CA directory from now on.
+
+New cores join with a bundle of version 8 only (`new-core` writes no other), so they run this release or a later one.
 
 ## Cluster availability & container orchestrators
 
@@ -344,10 +368,35 @@ If `--ip` is omitted, only the token is revoked; the DNS / PlatformDB pre-regist
 
 **What revoking undoes; it says which case applies.**
 - A version 8 bundle whose token was not used: revoking is the whole back-out. The bundle carries nothing else of value.
-- A token of that core id already used: revoking does not undo the join. The core that used it holds a node certificate and the platform secrets: remove it from the cluster (its Raft node, and its rows with `--ip`), and if its host is not under your control, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
+- A token of that core id already used: revoking does not undo the join. The core that used it holds a node certificate and the platform secrets: take it out with `remove-core` (below), and if its host is not under your control, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
 - A bundle of the earlier form (version 7 or below, issued by an earlier release): revoking stops its ack, so `--bootstrap` with it fails and installs nothing, but the admin key, the other platform secrets and the node certificate inside it stay valid. If it was only ever on hosts you trust and was deleted, revoking is enough; otherwise follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
 
 `new-core` refuses a core id that is already registered (a live core, or an earlier bundle not yet used): run `revoke-token <id> --ip <ip>` first when the earlier bundle was never used, or pass `--replace` to re-issue for that id (its earlier join tokens are revoked). With `--replace` and another `--ip`, the previous IP is removed from `lsc.<domain>` unless another core has it. If issuing fails, `new-core` restores the rows it changed and revokes only the token it minted: the earlier join tokens `--replace` revoked are not given back (issue again).
+
+### Removing a core (`remove-core`)
+
+On the CA holder, as the server's user, for a core that joined or not:
+
+```bash
+node bin/bootstrap.js remove-core core-c
+```
+
+Each step is reported, in this order:
+
+1. the node certificate ledger denies `core-c`: no renewal, no reissue, no join request answered again;
+2. its unused join tokens are revoked and its used ones closed;
+3. its Raft node is removed through this core's rqlite HTTP API; when this core's rqlited is a follower, rqlite passes the removal to the leader. When it cannot be done (rqlite or the leader not reachable, a refusal), the other steps are done all the same, the output names the leader and the removal to ask of its rqlite (`DELETE /remove` with `{"id":"core-c"}`), and the command exits with status 2: run it again (it is idempotent);
+4. its core-info row, its DNS name and its IP in `lsc` (unless another core's row has that IP) are removed, also for a core that had joined.
+
+The removal is recorded in the platform trail (`admin.cli.cores.removed`, with the core id and what each step did). It is refused for the CA holder itself, for a name the DNS answers itself (`lsc`, `reg`, `access`, `mfa`), and for a core to which accounts are still assigned unless `--force` (for a core no longer trusted, whose accounts' data is on its host: their routing rows and unique fields stay, and a later `new-core` for that id then needs `--keep-accounts`). `--ip <ip>` takes another IP out of `lsc`. The core's per-core configuration rows stay: `node bin/platform-config.js core prune core-c`.
+
+What `remove-core` does not undo (its output says so):
+
+- the removed host received the platform secrets, the admin key among them: unless it is wiped under your control, rotate them ([If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed));
+- its node certificate stays valid until its end (printed: at most `cluster.ca.nodeCertDays` for this release's, up to a year for an earlier release's): stop the core and close the Raft port to its address;
+- the removal is known to this CA holder's ledger only: run it too on any other core that holds the CA (the output names them; keep one CA holder at a time).
+
+A later `new-core` for the same id adds the core again: its join, with a token minted after the removal, lifts the removal (logged and recorded).
 
 ## Rotating the admin key
 
@@ -429,15 +478,15 @@ root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets and 
 
 ## If a bundle may have been exposed
 
-A version 8 bundle whose token was not used is worth nothing once `revoke-token` revoked it (or once it expired): revoke it and issue a new one; nothing below applies. Follow this section when a bundle of the earlier form (version 7 or below, issued by an earlier release) and its passphrase may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), when a version 8 bundle's token was used by a host that is not yours (the real join then fails: the token was already used), or when a joined core is decommissioned because it is no longer trusted. Assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate every platform secret:
+A version 8 bundle whose token was not used is worth nothing once `revoke-token` revoked it (or once it expired): revoke it and issue a new one; nothing below applies. Follow this section when a bundle of the earlier form (version 7 or below, issued by an earlier release) and its passphrase may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), when a version 8 bundle's token was used by a host that is not yours (the real join then fails: the token was already used), or when a joined core is decommissioned because it is no longer trusted (take it out with [`remove-core`](#removing-a-core-remove-core) first). Assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate every platform secret:
 
 1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a joined core holds and a bundle of the earlier form carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
 5. **The platform database password (`storages.engines.rqlite.auth.password`) and the core-to-core key (`cluster.peerKey`)**, when set: change both on every core, without interruption. For the password: `enforce: false` everywhere (rolling), the new password everywhere (rolling), then remove `enforce: false` (rolling). For the key: `cluster.peerAuth: signed` then `adminKey` everywhere (rolling each), the new key everywhere (rolling), then `signed` and `signed-only` again (rolling each). See "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md).
-6. **Raft membership**: remove any node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.
-7. **Cluster CA and node certificates**: rqlite has no certificate revocation, so a node certificate stays valid until it expires (one year) unless the CA changes. Generate a new cluster CA and give every core a new node certificate: on the CA holder, move `/etc/pryv/ca/` and its TLS directory aside and run `node bin/bootstrap.js init-ca-holder` (leave `node-certs.json` beside `cluster.tokens.path` in place: `init-ca-holder` records the new certificate there and the removals it holds still apply); then re-join each other core with a fresh bundle (`new-core --id <id> --ip <ip> --replace`, transferred and consumed as in the step-by-step above, after the secrets above were rotated). `--bootstrap` replaces that core's `bootstrap-config.yml` (your `override-config.yml` is kept; on a core that joined with an earlier version, the `override-config.yml` that version wrote is moved to `override-config.yml.bootstrap-<date>.bak`: copy back any setting you added there). Restart every core so all Raft connections use the new CA.
+6. **Raft membership**: for a core id of this platform, `node bin/bootstrap.js remove-core <core-id>` on the CA holder (it also stops that core's renewals and removes its rows). Remove any other node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.
+7. **Cluster CA and node certificates**: rqlite has no certificate revocation, so a node certificate stays valid until it expires (at most `cluster.ca.nodeCertDays` for one issued by this release, a year for one in a bundle of the earlier form) unless the CA changes. Generate a new cluster CA and give every core a new node certificate: on the CA holder, move `/etc/pryv/ca/` and its TLS directory aside and run `node bin/bootstrap.js init-ca-holder` (leave `node-certs.json` beside `cluster.tokens.path` in place: `init-ca-holder` records the new certificate there and the removals it holds still apply); then re-join each other core with a fresh bundle (`new-core --id <id> --ip <ip> --replace`, transferred and consumed as in the step-by-step above, after the secrets above were rotated). `--bootstrap` replaces that core's `bootstrap-config.yml` (your `override-config.yml` is kept; on a core that joined with an earlier version, the `override-config.yml` that version wrote is moved to `override-config.yml.bootstrap-<date>.bak`: copy back any setting you added there). Restart every core, the CA holder first: rqlited reads the CA certificate once, at its start (a renewed node certificate is picked up without a restart, a new CA is not), so a core trusts the new CA only once it restarted.
 
 Rotate in that order where you can: the cores joined afterwards then receive the new secrets.
 
@@ -458,11 +507,21 @@ Core ids (`core.id`, `--id`) are 1 to 63 lowercase letters, digits or `-`. A `co
 To revert to single-core:
 
 1. Stop the new core(s).
-2. On the original core, run `node bin/bootstrap.js revoke-token <id> --ip <ip>` for each removed core to clean up DNS + PlatformDB. This does not undo their join: it does not invalidate the secrets and the node certificate the removed cores received: if those hosts are not decommissioned under your control, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
+2. On the original core (the CA holder), run `node bin/bootstrap.js remove-core <id>` for each removed core: it removes its Raft node, its rows and DNS entries, and stops its certificate renewals. It does not invalidate the secrets and the node certificate the removed cores received: if those hosts are not decommissioned under your control, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
 3. Change the original core's config back: `dnsLess.isActive: true`, restore `dnsLess.publicUrl`, remove `core.id` / `dns.domain`.
 4. Restart — the embedded rqlited will run as a standalone node again with the same data.
 
 No platform data migration is needed in either direction — it stays in rqlite throughout.
+
+### Rolling back to a release before the join by certificate request
+
+An earlier release reads the token store, runs on the node certificates in place and accepts no bundle of version 8, but renews no certificate: each core's certificate ends at most `cluster.ca.nodeCertDays` (30 days by default) after its last renewal, and a core whose certificate expired can no longer reach the others. Before rolling back for longer than that:
+
+1. On the CA holder, set `cluster.ca.nodeCertDays: 365` and restart it.
+2. Give every core a one-year certificate: `reissue-cert <coreId>` on the CA holder, then `request-cert --token-file <file>` on that core (its own renewal would only come once a third of its current certificate has passed, up to 10 days).
+3. Roll back, CA holder last. Join no core meanwhile (an earlier release refuses the bundles `new-core` of this release writes, and writes the earlier form itself).
+
+Upgrading again later: the node certificate ledger (`node-certs.json`) is still there, untouched by the earlier release; a core whose certificate the earlier release issued replaces it at its first start, as at the first upgrade.
 
 ## DNSless multi-core (externally managed DNS)
 
@@ -581,6 +640,8 @@ openssl x509 -req -in node.csr \
 ```
 
 Transfer `node.crt`, `node.key`, and `ca.crt` to the new core and place them under `/etc/pryv/tls/`.
+
+A certificate made by hand is not in the CA holder's node certificate ledger, and its key was not generated on the new core: once the core runs, its master renews it at its first run (a new key on the core, a certificate of `cluster.ca.nodeCertDays` through the CA holder's `POST /system/admin/cores/cert`, found through its core-info row marked `caHolder`, or `cluster.ca.url`), and the CA holder accepts that first renewal as the start of the core's line. Until then the `-days` above is its lifetime. Better still, generate the key and the request on the new core and carry only the request to the CA holder.
 
 ### A.3 Pre-register the new core in PlatformDB
 

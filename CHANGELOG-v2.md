@@ -2,37 +2,69 @@
 
 ## Unreleased
 
-### Cluster: a new core joins by certificate request (bundle version 8, no secret and no key in the bundle)
+### Cluster: join by certificate request, node certificates renewed by each core, `remove-core`
 
-- **Bundle version 8.** `bin/bootstrap.js new-core` now writes a request ticket: the URL of the CA holder's join
-  route, the cluster CA certificate, the new core's identity and a single-use join token. It carries no platform
-  secret (no admin key) and no node certificate or key. The CLI prints the join URL instead of the ack URL, and
-  checks this core's platform secrets as a joining core checks them before writing anything.
-- **The join.** `bin/master.js --bootstrap <bundle>` on the new core generates its own node key (P-256, 0600) and a
-  certificate request, sends it to `POST /system/admin/cores/join` (below), retries the same request after a
-  network error (3 times), opens the answer and checks it before writing anything: the certificate is for its key,
-  issued by the bundle's cluster CA, for its core id, valid now; the platform secrets are well formed. Then the files
-  are moved into place as before. Any failure leaves no key and no secret on disk. The CA holder must be running and
-  reachable at its join URL during the join, and it sends the platform secrets it runs with at that moment (a secret
-  rotated after `new-core` is the current one). The node certificate's lifetime is `cluster.ca.nodeCertDays` on the
-  CA holder (30 days, renewed automatically: below). `--bootstrap-ack-trust-system-ca` applies to the join request.
-  The CA holder's URL from the answer goes into `bootstrap-config.yml` as `cluster.ca.url` (where the core renews).
-- **`revoke-token` is a real back-out for a bundle not used yet**: the bundle carries nothing else of value. Its
-  output now says which case applies: the back-out of an unused version 8 bundle; a token of that core id already
-  used (revoking does not undo a join: remove the core, rotate if its host is not yours); or the token of a bundle of
-  the earlier form, whose secrets and node certificate stay valid. "Revoked N unused token(s)" replaces "Revoked N
-  active token(s)".
-- **The CA holder's server reads the CA.** It signs the joining core's certificate, so the CA directory must be
-  readable by the server's user. Run as root (in the Docker image, a `docker exec` without `-u node`),
-  `new-core` and `init-ca-holder` hand the CA directory to the owner of the join-token store's directory and say
-  so; a CA the server cannot read answers the joining core `503 ca-unavailable` (the token is not used).
-- **Compatibility.** A core of an earlier release refuses a version 8 bundle (unknown version): the new core runs
-  this release or a later one. A core of this release still joins with a bundle of the earlier form (version 1 to
-  7, an ack to `POST /system/admin/cores/ack`, which stays until the next major). Upgrade the CA holder first: a
-  joining core of this release told by the issuing core that it has no join route (404) says so.
+A new core now generates its own node key and receives its certificate and the platform secrets from the CA holder
+when it joins (the bundle carries neither); every core renews its own short-lived node certificate through the CA
+holder; `bin/bootstrap.js remove-core` takes a core out of the cluster.
+
+**Operator actions on a multi-core platform:**
+
+- **BREAKING: `new-core` writes bundles of version 8 only**, which a core of an earlier release refuses (unknown
+  version): a new core runs this release or a later one. A core of this release still joins with a bundle of the
+  earlier form (version 1 to 7, issued by a CA holder of an earlier release; its ack to `POST
+  /system/admin/cores/ack` stays until the next major).
+- **Upgrade the CA holder first**, then the other cores one at a time. Until the CA holder runs this release, the
+  other cores' renewal requests get a 404 and are retried at the next run (a warning only inside the warning window);
+  their one-year certificates stay valid meanwhile. A joining core of this release told by the issuing core that it
+  has no join route (404) says so.
+- **Node certificates live 30 days** (`cluster.ca.nodeCertDays` now defaults to **30**, was 365) and each core renews
+  its own (below). Each core joined before this release gets a new key and a certificate of that lifetime at its
+  first start on this release. The CA holder is the single point for renewals: down for two thirds of the lifetime
+  (20 days by default), the other cores' certificates start to expire (`reissue-cert` / `request-cert` then).
+- **The `openssl` command on every core**: the CA holder signs with it, and every core creates its node keys and
+  certificate requests with it (at its join and at each renewal). The Docker image keeps it installed.
+- **The CA holder's server reads the CA directory**: it signs the joining cores' certificates and the renewals, so the
+  CA directory must be readable by the server's user. Run as root (in the Docker image, a `docker exec` without `-u
+  node`), `new-core` and `init-ca-holder` hand it to the owner of the join-token store's directory and say so; a CA
+  the server cannot read answers the joining core `503 ca-unavailable` (the token is not used).
+- **Back up `node-certs.json` and the token store with the CA directory** (both in the directory of
+  `cluster.tokens.path`): the node certificate ledger records every certificate the CA holder signs, each core's live
+  certificate and the removals. A CA restored without its ledger has forgotten every removal and which certificate of
+  each core is the live one.
+- **A CA rotation needs a restart of every core**: rqlited reads the CA certificate file only at its start (a renewed
+  node certificate is loaded without a restart, a new CA is not).
+- **Rollback.** A release before this one reads the same token file and keeps running on the certificates in place,
+  but renews none. Before rolling back for longer than the certificates have left (at most 30 days), set
+  `cluster.ca.nodeCertDays: 365` on the CA holder, restart it, then give each core a one-year certificate: a core
+  renews only once a third of its current certificate's lifetime has passed (up to 10 days with 30-day certificates);
+  to do it at once, run `reissue-cert <coreId>` on the CA holder and `request-cert` on that core. Join no core during a
+  rollback (the earlier release refuses a version 8 bundle).
+
+**The join (bundle version 8).**
+
+- `bin/bootstrap.js new-core` writes a request ticket: the URL of the CA holder's join route, the cluster CA
+  certificate, the new core's identity and a single-use join token. It carries no platform secret (no admin key) and
+  no node certificate or key. The CLI prints the join URL instead of the ack URL, and checks this core's platform
+  secrets as a joining core checks them before writing anything.
+- `bin/master.js --bootstrap <bundle>` on the new core generates its own node key (P-256, 0600) and a certificate
+  request, sends it to `POST /system/admin/cores/join` (below), retries the same request after a network error (3
+  times) or a `502` / `504` from a gateway in front of the CA holder (the answer may have been lost), and says that a
+  `500` gave the token back (run the command again). It opens the answer and checks it before writing anything: the
+  certificate is for its key, issued by the bundle's cluster CA, for its core id, valid now; the platform secrets are
+  well formed. Then the files are moved into place as before. Any failure leaves no key and no secret on disk.
+- The CA holder must be running and reachable at its join URL during the join, and it sends the platform secrets it
+  runs with at that moment (a secret rotated after `new-core` is the current one). `--bootstrap-ack-trust-system-ca`
+  applies to the join request. The CA holder's URL from the answer goes into `bootstrap-config.yml` as
+  `cluster.ca.url` (where the core renews).
 - `bootstrap-config.yml` of a core joined this way is accompanied by `renewals.json` in its TLS directory (its key
   was generated here, the fingerprints of its node certificates); a restart with `--bootstrap` accepts a node
   certificate renewed from the one the join installed.
+- **`revoke-token` is a real back-out for a bundle not used yet**: the bundle carries nothing else of value. Its
+  output says which case applies: the back-out of an unused version 8 bundle; a token of that core id already used
+  (revoking does not undo a join: `remove-core`, and rotate if its host is not yours); or the token of a bundle of the
+  earlier form, whose secrets and node certificate stay valid. "Revoked N unused token(s)" replaces "Revoked N active
+  token(s)".
 - **NEW** `POST /system/admin/cores/join`, served by the core that holds the cluster CA. A joining core sends a
   certificate request for a key it generated itself: `{ v: 1, tokenId, coreId, csrPem, ephPub, ts, nonce, mac }`,
   authenticated by an HMAC-SHA256 under a key derived from its one-time join token (the token itself never
@@ -50,32 +82,31 @@
   (with `Retry-After`) for an address that had 20 requests refused within 10 minutes, until that window ends. A
   refusal is a log line (none for a 429), never a stored record; an accepted join is in the platform trail as
   `system.cores.join`, with the core id and the issued certificate's fingerprint and serial (`replay: true` when the
-  same request was answered again).
-- The joining core sends the same request again after a `502` or `504` from a gateway in front of the CA holder (the
-  answer may have been lost), and says that a `500` gave the token back (run the command again).
+  same request was answered again, `reissue: true` for a reissue, `liftedRemovalAt` for a new join of a removed core).
 - `POST /system/admin/cores/ack` is unchanged. The tokens of the join route live in the same file
   (`cluster.tokens.path`), under keys a core of an earlier release never matches, so it keeps reading the file.
-- The Docker image keeps the `openssl` command installed (the CA holder signs with it, a joining core creates its key
-  and request with it).
-- **Node certificates are renewed automatically, and short-lived.** `cluster.ca.nodeCertDays` now defaults to **30**
-  (was 365). Each core's master renews its own node certificate (Raft TLS) at boot and then every 12 hours (with
-  jitter) once a third of its lifetime has passed, with a **new key** generated on the core; a core whose key was not
-  generated on it (every core joined before this release: its key came from the CA holder) renews at its first start
-  on this release. rqlited loads the renewed files at its next connection, no restart; the core then reads back the
-  certificate served on its own Raft port and logs an error naming a restart if rqlited still serves the earlier one.
-  Only a core whose `storages.engines.rqlite.tls` names `ca.crt`, `node.crt` and `node.key` of one directory (what
-  `--bootstrap` and `init-ca-holder` write) renews; another layout is left to the operator (said at boot). The CA
-  holder signs its own renewal locally. Logs: a line per attempt; a warning once a third of the lifetime is left; an
-  error, daily, under 7 days; `bin/check-config.js` says the same (an expired certificate, or a key that is not the
-  certificate's, is a problem there).
+
+**Renewal, by each core.**
+
+- Each core's master renews its own node certificate (Raft TLS) at boot and then every 12 hours (with jitter) once a
+  third of its lifetime has passed, with a **new key** generated on the core; a core whose key was not generated on it
+  (every core joined before this release: its key came from the CA holder) renews at its first start on this
+  release. The CA holder signs its own renewal locally. rqlited loads the renewed files at its next connection, no
+  restart; the core then reads back the certificate served on its own Raft port and logs an error naming a restart if
+  rqlited still serves the earlier one. A renewal cut between its two renames (a power loss, the process killed) is
+  finished by the master before it starts rqlited; the new files are synced to disk before they are moved in.
+- Only a core whose `storages.engines.rqlite.tls` names `ca.crt`, `node.crt` and `node.key` of one directory (what
+  `--bootstrap` and `init-ca-holder` write) renews; another layout is left to the operator (said at boot).
+- **What you see:** a log line per attempt; a warning once a third of the lifetime is left (a refused renewal, or no
+  CA holder known, at once); an error, daily, under 7 days; `bin/check-config.js` says the same (an expired
+  certificate, or a key that is not the certificate's, is a problem there). `GET /system/admin/cores`: each core
+  gains `nodeCertNotAfter` (the end of its node certificate's validity, epoch ms, null when the core does not publish
+  it) and `caHolder` (boolean); every core writes `nodeCertNotAfter` in its core-info row.
 - **Where a core renews:** `cluster.ca.url` (new setting, written at a join by certificate request), then each core-info
   row the CA holder writes with `caHolder: true` and `caUrl` (its `core.url` or `dnsLess.publicUrl`) at each start, in
   turn (a URL that does not answer, or answers 404 or 503, gives way to the next): cores joined earlier need no
   configuration step. The URL's host and port must be those of the CA holder's `core.url`, `dnsLess.publicUrl` or
-  `<core.id>.<dns.domain>` (a renewal is signed for that host). A refused renewal, or no CA holder known, is a warning
-  at once. Every core also writes `nodeCertNotAfter` (epoch ms) in its row.
-- `GET /system/admin/cores`: each core gains `nodeCertNotAfter` (the end of its node certificate's validity, epoch ms,
-  null when the core does not publish it) and `caHolder` (boolean).
+  `<core.id>.<dns.domain>` (a renewal is signed for that host).
 - **NEW** `POST /system/admin/cores/cert`, on the CA holder: `{ v: 1, coreId, certPem, csrPem, ts, nonce, sig }`, the
   request for the new key with the core's current certificate, `sig` an ECDSA-SHA256 signature by the current node
   key over the request's fields and the host it is sent to (proof of possession; no admin key, no token). The current
@@ -95,55 +126,51 @@
   answered again); a refusal is a log line.
 - **NEW** `bin/bootstrap.js reissue-cert <coreId> [--out <file>]` (on the CA holder) and `bin/bootstrap.js
   request-cert --token-file <file> [--trust-system-ca]` (on the core): the way back for a core whose certificate
-  expired (down past its end, or the CA holder unreachable that long) or whose renewal is refused. The first writes a
-  new file (0600) with a one-hour token of kind `reissue`; the second generates a new key, asks through the join route
-  and installs the certificate it gets (a certificate only, no platform secret), then deletes the file. Refused for a
-  core without a core-info row or removed from the cluster. The file is not encrypted: alone, it obtains that core's
-  node certificate until used or expired; `revoke-token <coreId>` cancels it.
-- A renewal cut between its two renames (a power loss, the process killed) is finished by the master before it starts
-  rqlited, so the core never starts on a key and a certificate of different generations; the new files are synced to
-  disk before they are moved in.
+  expired (down past its end, or the CA holder unreachable that long) or whose renewal is refused, with no new
+  bundle. The first writes a new file (0600) with a one-hour token of kind `reissue`; the second generates a new key,
+  asks through the join route and installs the certificate it gets (a certificate only, no platform secret), then
+  deletes the file. Refused for a core without a core-info row or removed from the cluster. The file is not
+  encrypted: alone, it obtains that core's node certificate until used or expired; `revoke-token <coreId>` cancels it.
+- `bin/bootstrap.js init-ca-holder` records the CA holder's own node certificate in the node certificate ledger
+  (`node-certs.json`, beside `cluster.tokens.path`) as that core's live certificate, also after a CA rotation or when
+  run again on a lost TLS directory (its renewals were refused otherwise), and says so when a new CA is created over
+  an existing ledger.
+
+**Removal: `remove-core`.**
+
 - **NEW** `bin/bootstrap.js remove-core <coreId> [--ip <ip>] [--force]` (on the CA holder): takes a core out of the
   cluster, joined or not. Its node certificate is no longer renewed nor reissued; its unused join tokens are revoked
   and the used ones closed (the request that used a token is never answered again, not even as a retry); a join in
   flight while the command runs cannot add it back (only a token minted after the removal can); its Raft node is
-  removed through this core's rqlite, which is expected to pass the removal to the leader when this core is a follower
-  (when it answers with a redirect instead, or the leader cannot be reached, the step is reported not done with the
-  leader's node id and the removal to ask of the leader's own rqlite); its core-info row, its DNS name and its IP in
-  `lsc` are removed (an IP another core has stays), only for a core the platform knows (a row, a certificate, a token
-  or a Raft node of that id): the DNS record of a name that is no core's is never touched. Recorded in the platform
-  trail as `admin.cli.cores.removed` (the core id and what each step did; never a token nor an address); refused,
-  nothing done, when this process cannot write the trail. Refused for this core itself, for a name the platform's DNS
-  answers itself (`lsc`, `reg`, `access`, `mfa`), and for a core to which accounts are still assigned unless
-  `--force` (their routing rows and unique fields stay, the report says so). The removal is known to this CA holder
-  only: the report names every other core that holds the CA, to run it there too.
-  Idempotent: when the Raft leader cannot be reached the other steps are done, the Raft one is reported not done (exit
+  removed through this core's rqlite, which passes the removal to the leader when this core is a follower (when it
+  answers with a redirect instead, or the leader cannot be reached, the step is reported not done with the leader's
+  node id and the removal to ask of the leader's own rqlite); its core-info row, its DNS name and its IP in `lsc` are
+  removed (an IP another core has stays), only for a core the platform knows (a row, a certificate, a token or a Raft
+  node of that id): the DNS record of a name that is no core's is never touched. Recorded in the platform trail as
+  `admin.cli.cores.removed` (the core id and what each step did; never a token nor an address); refused, nothing
+  done, when this process cannot write the trail. Refused for this core itself, for a name the platform's DNS answers
+  itself (`lsc`, `reg`, `access`, `mfa`), and for a core to which accounts are still assigned unless `--force` (their
+  routing rows and unique fields stay, the report says so). The removal is known to this CA holder only: the report
+  names every other core that holds the CA, to run it there too.
+- Idempotent: when the Raft leader cannot be reached the other steps are done, the Raft one is reported not done (exit
   status 2) and running the command again finishes it; exit status 3 when every step is done but the trail record
-  could not be written. **What it does not undo**, and says so: the removed host keeps the platform secrets it
-  received at its join (rotate them unless the host is wiped under your control) and its node certificate until its
-  end (at most `cluster.ca.nodeCertDays`, or up to a year for a certificate issued by an earlier release), with which it
-  can still reach a Raft port that admits it: stop it and firewall its address. Its per-core configuration rows stay
-  (`bin/platform-config.js core prune <coreId>`). `revoke-token` on a core whose token was used now points to it.
+  could not be written.
+- **What it does not undo**, and says so: the removed host keeps the platform secrets it received at its join (rotate
+  them unless the host is wiped under your control) and its node certificate until its end (at most
+  `cluster.ca.nodeCertDays`, or up to a year for a certificate issued by an earlier release), with which it can still
+  reach a Raft port that admits it: stop it and firewall its address. Its per-core configuration rows stay
+  (`bin/platform-config.js core prune <coreId>`).
+- **A core removed can be added again**: `new-core` for the same id (its row is gone, no `--replace`) says it was
+  removed; the first join with that new bundle lifts the removal (the join route logs it and records
+  `liftedRemovalAt` with the accepted join).
 - `bin/bootstrap.js new-core` refuses a name the platform's DNS answers itself (`lsc`, `reg`, `access`, `mfa`), and
   a core id with no core-info row to which accounts are still assigned (left so by `remove-core --force`): a new core
   under it would receive their requests without their data; **NEW** `--keep-accounts` adds it anyway, for a host that
   holds their data.
-- `bin/bootstrap.js init-ca-holder` records the CA holder's own node certificate in the node certificate ledger
-  (`node-certs.json`, beside `cluster.tokens.path`) as that core's live certificate, also after a CA rotation or when
-  run again on a lost TLS directory (its renewals were refused otherwise), and says so when a new CA is created over
-  an existing ledger. **Back up `node-certs.json` and the token store with the CA directory**: a CA restored without
-  its ledger has forgotten every removal and which certificate of each core is the live one.
-- **A core removed can be added again**: `new-core` for the same id (its row is gone, no `--replace`) says it was
-  removed; the first join with that new bundle lifts the removal (the join route logs it and records
-  `liftedRemovalAt` with the accepted join).
-- **Rolling order: upgrade the CA holder first.** Until it runs this release, the other cores' renewal requests get a
-  404 and are retried at the next run (a warning only inside the warning window); their earlier one-year certificates
-  stay valid meanwhile.
-- **Rollback.** A release before this one reads the same token file and keeps running on the certificates in place,
-  but renews none: with 30-day certificates, before rolling back for longer than that, set `cluster.ca.nodeCertDays:
-  365` on the CA holder, then give each core a one-year certificate. A core renews only once a third of its current
-  certificate's lifetime has passed (up to 10 days with 30-day certificates); to do it at once, run `reissue-cert
-  <coreId>` on the CA holder and `request-cert` on that core.
+
+Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: lifetime, renewal and reissue",
+"Upgrading a multi-core platform to this release", "Removing a core", "Rollback"), `INSTALL.md` (prerequisites,
+"Cluster security").
 
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 

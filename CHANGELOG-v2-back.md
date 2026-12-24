@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-### Cluster CA: node keys, certificate requests, the join route and bundle version 8 (joining by certificate request)
+### Cluster: join by certificate request, node certificate renewal and core removal (internals)
+
+The internals of the API section of the same name in CHANGELOG-v2.md: the bundle of version 8 and the joining side,
+the join protocol and route, the primitives (node keys, signing, the node certificate ledger), the renewal and the
+reissue, the removal, and the tests across them.
+
+**Bundle version 8 and the joining side.**
 
 - `Bundle.ts`: `BUNDLE_VERSION` 8; `assembleRequest` (version 8: `cluster.{domain, joinUrl, joinToken, ca.certPem}`,
   `node.{id, ip, hosting, url}`, `rqlite`), `isRequestBundle`; `validate` checks a version 8 bundle as a request
@@ -41,7 +47,10 @@
 - `TokenStore`: `usageByCoreId` (unused, expired and used, join and ack entries), `revokeJoin`.
 - Tests: `bootstrap-e2e.test.js` rewritten for the version 8 join (real join route, token store, CA and ledger over
   HTTP); the earlier-form flow moved to `bootstrap-e2e-v7.test.js` with an issuer of version 7 bundles.
-- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools).
+- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools). Checked
+  by source only (no image job asserts it): `docker run --rm --entrypoint openssl <image> version`.
+
+**The join protocol and route.**
 
 - `business/src/bootstrap/JoinGrant.ts` (new, pure): join token `<tokenId>.<secret>` (16 + 32 random bytes),
   its MAC key and seal key (HKDF-SHA256 of the secret, salt the token id); the request MAC (HMAC-SHA256 over the
@@ -64,6 +73,8 @@
 - `Bundle.validatePlatformSecrets` (extracted from `validate`, same messages for a bundle; the caller and field
   path are parameters for a grant), `resolveContext.platformSecretsOf` (the platform secrets `new-core` put in a
   bundle, now shared with the grant), `cliOps.issuingCaProblem` exported.
+
+**Primitives: node keys, signing, the node certificate ledger.**
 
 - `business/src/bootstrap/NodeKey.ts` (new): `createKeyAndRequest` (a P-256 key and a PKCS#10 request, subject
   `CN=<core id>`, made with openssl where the key is used), `checkRequest` (one PEM block whose DER parses to the
@@ -106,7 +117,9 @@
   after 60 s and reads at most 1 MiB. `validatePlatformSecrets` requires `auth.adminAccessKey` and
   `auth.filesReadTokenSecret` to be non-empty strings.
 
-- Renewal. `business/src/bootstrap/CertRenewal.ts` (new, pure): the renewal request (`createRenewalRequest`,
+**Renewal and reissue.**
+
+- `business/src/bootstrap/CertRenewal.ts` (new, pure): the renewal request (`createRenewalRequest`,
   ECDSA-SHA256 by the current node key over `pryv-cert-renew-v1`, core id, SHA-256 of the request DER, fingerprint of
   the current certificate, time, nonce and the CA holder's host), `renewalShapeProblem`, `signedForHost`, `namesOf`
   (the names a certificate of this CA carries), `certTiming` (renewal due at 1/3 of the lifetime elapsed, warning at
@@ -166,7 +179,10 @@
 - `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
   returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
   `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
-- Removal of a core: `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar,
+
+**Removal.**
+
+- `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar,
   `coreIdentity.reservedCoreIdProblem` (`DNS_SERVICE_NAMES`, now shared with `Platform`), this core's own id, `--ip`
   not an IP, `issuingCaProblem`, accounts assigned by `getAllUserCores` unless `force`; then `NodeCertLedger.deny`,
   `TokenStore.closeByCoreId` (a failure reported as `tokens.status: 'failed'`, the run then incomplete, the record
@@ -199,6 +215,27 @@
 - `DnsRegistration.unregisterNewCore` gains `evenIfJoined` (default false: the existing callers are unchanged): the
   core-info row whatever its state (refused on an engine without `deleteCoreInfo`), the core's own A record whatever it
   points at, its IP out of `lsc` unless another core's row has it; `ip` optional with the flag.
+
+**Tests across the cluster.**
+
+- `components/api-server/test/cluster-join-mtls-seq.test.js` (new, `[CJMT]`, sequential, a few seconds): three real
+  rqlited processes over mutual TLS (`buildArgs`), the CA holder being the test core (its join and renewal routes in
+  process, a cluster CA in a temp directory, its own rqlited on the certificate `initCaHolder` wrote). Two cores join
+  with version 8 bundles through `consumer.consume` (key generated on the joining side, no secret in the bundle) and
+  their rqlited start on the files the join wrote; writes replicate both ways. A renewal through `POST
+  /system/admin/cores/cert` (`renewOnce`) is served by the running rqlited, same process, while writes keep
+  replicating; the same key asking again gets the same certificate; a fork and a renewal from a line a reissue
+  replaced are refused, nothing signed; `reissueCert` + `requestCert` serve a new line at once, which renews;
+  `removeCore` on the CA holder while its rqlited is a follower (rqlite passes `DELETE /remove` to the leader: seen on
+  10.1.0; the forwarding code of 10.7.5 is the same, `proxy.Remove` without `redirect`) and while it is the leader;
+  the removed cores' renewals refused. Fails without rqlited unless `SKIP_2CORE=1`; ports from 14021 shifted by the
+  checkout's rqlite port offset (`CLUSTER_JOIN_PORT_BASE` overrides). Renewals are started by marking the key as not
+  generated on the core (certificate lifetimes are whole days; the timing rule is the renewer's unit tests').
+- `storages/engines/rqlite/test/rqliteProcess-cert-reload-integration.test.js` (new, `[RQCRL]`, opt-in
+  `RQLITE_CERT_RELOAD=1`, about a minute): rqlited reloads a renewed Raft TLS certificate and key at the next
+  handshake without a restart (server and client side), serves the prior pair while key and certificate are renamed
+  apart, and does not reload files older than the pair it holds (the CA file, by rqlite's source, is read only at
+  its start). Run on rqlited 10.1.0 and 10.7.5.
 
 ### Operator hardening
 

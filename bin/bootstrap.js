@@ -18,8 +18,10 @@
  * Refer to LICENSE file
  */
 
-// CLI for issuing bootstrap bundles to new cores joining a Pryv.io cluster.
-// Runs on an existing core that holds the cluster CA private key.
+// CLI for the cluster: bootstrap bundles for new cores joining a Pryv.io
+// cluster, node certificates, removal of a core. Runs on the core that holds
+// the cluster CA private key (the CA holder), except `request-cert` and
+// `applied-index`, run on the core they are for.
 //
 // Usage:
 //   node bin/bootstrap.js new-core --id <coreId> --ip <ip>
@@ -606,7 +608,7 @@ new-core:
   On the new core, bin/master.js --bootstrap <file> generates the node key
   and asks this core (POST /system/admin/cores/join, which must be reachable)
   for its node certificate and the platform secrets. The new core runs this
-  release or a later one. Refused for a name the platform's DNS answers
+  release or a later one, with the openssl command. Refused for a name the platform's DNS answers
   itself (lsc, reg, access, mfa), and for a core id with no core-info row
   to which accounts are still assigned unless --keep-accounts.
 
@@ -633,7 +635,8 @@ reissue-cert / request-cert:
   one-hour token; on that core, request-cert --token-file <file> generates
   a new key and asks the CA holder for its certificate (POST
   /system/admin/cores/join, certificate only, no platform secret). No new
-  bundle, nothing else changes on the core. The file is not encrypted:
+  bundle, nothing else changes on the core; rqlited loads the new files
+  without a restart (a renewal too). The file is not encrypted:
   alone, it obtains a node certificate for that core id until it is used
   or expires. Move it on a private channel; revoke-token <coreId> cancels
   it.
@@ -665,9 +668,9 @@ remove-core:
   Run on the CA holder to take a core out of the cluster, joined or not:
   its node certificate is no longer renewed nor reissued, its join tokens
   are revoked (unused) or closed (used: never answered again), its Raft node
-  is removed through this core's rqlite (a follower is expected to pass it
-  to the leader; when it does not, the output names the leader and the
-  removal to ask of its rqlite), and its core-info row, its DNS name and
+  is removed through this core's rqlite (on a follower, rqlite passes it to
+  the leader; when that fails, the output names the leader and the removal
+  to ask of its rqlite), and its core-info row, its DNS name and
   its IP in lsc are removed: only for a core the platform knows (its row,
   a certificate, a token or a Raft node of that id), never the DNS record
   of a name that is no core's. Recorded in the platform trail

@@ -619,7 +619,7 @@ interface RemoveCoreOpts {
  *    (`TokenStore.closeByCoreId`): a request that used a token is never
  *    answered again; a failure is reported (`tokens.status: 'failed'`);
  * 3. its Raft node is removed through this core's rqlite HTTP API (which,
- *    on a follower, is expected to pass it to the leader); not done when it
+ *    on a follower, passes it to the leader); not done when it
  *    cannot be reached, refuses or redirects (`raft.status: 'failed'`, the
  *    report names the leader and the removal to ask its rqlite for);
  * 4. its core-info row, its own A record and its IP in `lsc` are removed
@@ -749,8 +749,10 @@ function joined (row: Row): boolean {
 
 /**
  * Remove `coreId` from the Raft configuration through the rqlite HTTP API at
- * `rqliteBaseUrl` (this core's: on a follower, rqlite is expected to pass the
- * removal to the leader). Absent from `/nodes`: nothing to do. Redirects are
+ * `rqliteBaseUrl` (this core's: on a follower, rqlite passes the removal to
+ * the leader, as it answers a request without `redirect` in its query; the
+ * api-server test cluster-join-mtls-seq.test.js shows it). Absent from
+ * `/nodes`: nothing to do. Redirects are
  * not followed (the leader's HTTP address is its own loopback): a redirect is
  * reported as not forwarded, with the leader's node id when `/nodes` names
  * it. Never throws: a failure is `status: 'failed'`.

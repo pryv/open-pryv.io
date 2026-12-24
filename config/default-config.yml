@@ -1789,7 +1789,10 @@ cluster:
     # lifetime has passed (with a new key, through the CA holder's
     # POST /system/admin/cores/cert); rqlited loads the renewed files without
     # a restart. A CA holder unreachable for 2/3 of this lifetime lets the
-    # certificates of the other cores expire.
+    # certificates of the other cores expire. Every core needs the openssl
+    # command (keys and certificate requests). Before rolling back to a
+    # release that renews nothing, set 365 and reissue the certificates
+    # (SINGLE-TO-MULTIPLE.md, "Rollback").
     nodeCertDays: 30
     # The CA holder's URL, where this core renews its node certificate.
     # Written by `bin/master.js --bootstrap` at the join; tried first, then
@@ -1800,7 +1803,10 @@ cluster:
     # remove it on the cores joined through the former holder.
     url: null
   tokens:
-    path: /var/lib/pryv/bootstrap-tokens.json     # one-time join-token store
+    # One-time join-token store. On the CA holder, the node certificate
+    # ledger (node-certs.json: certificates issued, removed cores) is kept
+    # in the same directory: back both up with the CA directory.
+    path: /var/lib/pryv/bootstrap-tokens.json
   # A TLS certificate whose validity window does not contain the local clock
   # (with this tolerance on notBefore) is not materialized from PlatformDB nor
   # hot-swapped into the workers, and is reported at boot. 0 disables.
