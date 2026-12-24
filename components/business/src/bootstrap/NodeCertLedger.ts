@@ -21,8 +21,17 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  *   holder of a certificate (`parent`, its fingerprint) is refused when that
  *   parent already has a child issued for another key: two holders of one
  *   key, one of which is not the core (`node-cert-fork`). The same key asking
- *   again is signed again. A parent unknown to the ledger (issued before it
- *   existed) has no children yet: its first child is accepted and recorded.
+ *   again (a lost answer) gets the certificate already issued while it is
+ *   fresh (no new signature, no new entry), else a new one.
+ * - **One live line of certificates per core id.** Each certificate records
+ *   the root it descends from, and each core its live root: the certificate
+ *   of its last `join` or `reissue`. A renewal whose parent descends from
+ *   another root is refused (`node-cert-superseded`): after a join or a
+ *   reissue, the certificates issued before it are never renewed again.
+ *   A parent unknown to the ledger (a certificate issued before it existed)
+ *   is accepted as the root once per core id, only while the ledger holds
+ *   nothing for that core; a second unknown certificate for the same core id
+ *   is refused the same way. See `rootForRenewal`.
  * - **Denied cores** get no certificate by `renewal`, `reissue` or
  *   `join-replay`. A `join` (the first use of a token the operator issued)
  *   is never refused here and lifts an earlier deny: the operator chose to
@@ -31,21 +40,24 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  *   closed every token of the removed core, so only a token issued after it
  *   can do this). A `join-replay` (the same join request answered
  *   again, a lost answer) never lifts one: a core removed after its join
- *   cannot get a certificate back by sending its old request again.
+ *   cannot get a certificate back by sending its old request again. It is
+ *   also refused once a later join or reissue moved the core's root.
  *
  * File format:
  *   {
  *     "version": 1,
  *     "cores": {
  *       "<coreId>": {
- *         "certs": [{ "fingerprint", "serial", "notAfter", "parent", "parentNotAfter", "keyHash", "issuedAt" }],
- *         "denied": null | { "at": 1713090000000 }
+ *         "certs": [{ "fingerprint", "serial", "notAfter", "parent", "parentNotAfter", "keyHash", "issuedAt", "root", "certPem"? }],
+ *         "denied": null | { "at": 1713090000000 },
+ *         "root": null | "<fingerprint of the live root>"
  *       }
  *     }
  *   }
  * An entry is pruned (at each write) once both it and its parent have
  * expired: while the parent can still be presented, its child must stay
- * recorded or the fork rule would forget it.
+ * recorded or the fork rule would forget it. A core is kept while it has a
+ * root (or a deny), even with no entry left.
  */
 
 const LEDGER_VERSION = 1;
@@ -61,11 +73,17 @@ export interface LedgerCert {
   parentNotAfter: number | null;
   keyHash: string;
   issuedAt: number;
+  /** Fingerprint of the root this certificate descends from (its own for a join or a reissue). */
+  root?: string;
+  /** The certificate itself (public), kept for a renewal: the same key asking again gets it back. */
+  certPem?: string;
 }
 
 export interface LedgerCore {
   certs: LedgerCert[];
   denied: { at: number } | null;
+  /** The live root: the certificate of the last join or reissue (or the first certificate renewed from outside the ledger). */
+  root?: string | null;
 }
 
 interface LedgerData {
@@ -76,9 +94,15 @@ interface LedgerData {
 export type IssueKind = 'join' | 'join-replay' | 'renewal' | 'reissue';
 
 export type IssueResult =
-  /** `liftedDeny`: a `join` for a core removed earlier (`remove-core`), with the date of that removal. */
-  | { ok: true; cert: IssuedNodeCert; liftedDeny?: { at: number } }
-  | { ok: false; reason: 'denied' | 'node-cert-fork' };
+  /**
+   * `repeated`: the certificate already issued for that key and parent, answered again (nothing signed).
+   * `liftedDeny`: a `join` for a core removed earlier (`remove-core`), with the date of that removal.
+   */
+  | { ok: true; cert: IssuedNodeCert; repeated?: boolean; liftedDeny?: { at: number } }
+  | { ok: false; reason: 'denied' | 'node-cert-fork' | 'node-cert-superseded' };
+
+/** A renewal is answered again with the recorded certificate while less than this share of its lifetime has passed. */
+const REPEAT_WITHIN_ELAPSED = 1 / 3;
 
 class NodeCertLedger {
   path: string;
@@ -124,10 +148,20 @@ class NodeCertLedger {
     return this._locked(() => {
       const data = this._load();
       prune(data, now);
-      const core = data.cores[coreId] ?? { certs: [], denied: null };
+      const core = data.cores[coreId] ?? { certs: [], denied: null, root: null };
       if (kind !== 'join' && core.denied != null) return { ok: false, reason: 'denied' } as const;
-      if (parent != null && core.certs.some((c) => c.parent === parent && c.keyHash !== keyHash)) {
-        return { ok: false, reason: 'node-cert-fork' } as const;
+      // The root the new certificate descends from: null for a join or a reissue (its own).
+      let root: string | null = null;
+      if (parent != null) {
+        const lineage = rootForRenewal(core, parent, keyHash);
+        if ('refused' in lineage) return { ok: false, reason: lineage.refused } as const;
+        const again = recordedAnswer(core, parent, keyHash, now);
+        if (again != null) return { ok: true, cert: again, repeated: true } as const;
+        root = lineage.root;
+      } else if (kind === 'join-replay') {
+        const replayed = liveJoinOfKey(core, keyHash);
+        if (replayed == null) return { ok: false, reason: 'node-cert-superseded' } as const;
+        root = replayed;
       }
       const cert = sign();
       if (cert.keyHash !== keyHash) throw new Error('NodeCertLedger.issue: the signed certificate is not for the requested key');
@@ -138,8 +172,12 @@ class NodeCertLedger {
         parent,
         parentNotAfter: parent == null ? null : parentNotAfter,
         keyHash,
-        issuedAt: now
+        issuedAt: now,
+        root: root ?? cert.fingerprint,
+        ...(parent != null ? { certPem: cert.certPem } : {})
       });
+      if (kind === 'join' || kind === 'reissue') setLiveRoot(core, cert.fingerprint);
+      else if (root != null && liveRootOf(core) == null) setLiveRoot(core, root);
       const lifted = kind === 'join' && core.denied != null ? { at: core.denied.at } : null;
       if (kind === 'join') core.denied = null;
       data.cores[coreId] = core;
@@ -204,11 +242,67 @@ class NodeCertLedger {
   }
 }
 
-/** Drop the entries expired with their parent, and cores left with none and no deny. */
+// --- one live line of certificates per core id ---
+
+/** The live root of `core`: the certificate of its last join or reissue, or null when none is recorded. */
+function liveRootOf (core: LedgerCore): string | null {
+  return core.root ?? null;
+}
+
+/** A join or a reissue (or the first renewal of a certificate the ledger never issued): from now on only its descendants renew. */
+function setLiveRoot (core: LedgerCore, fingerprint: string): void {
+  core.root = fingerprint;
+}
+
+/** The root `entry` descends from. */
+function rootOf (entry: LedgerCert): string | null {
+  return entry.root ?? (entry.parent == null ? entry.fingerprint : null);
+}
+
+/**
+ * A certificate the ledger never issued (one from before it) may become the
+ * root of `core` only while the ledger holds nothing for it: once per core
+ * id, never after a join or a reissue.
+ */
+function acceptsUnknownRoot (core: LedgerCore): boolean {
+  return core.certs.length === 0 && liveRootOf(core) == null;
+}
+
+/**
+ * The root a renewal of `parent` for `keyHash` descends from, or why it is
+ * refused: another key already renewed `parent` (`node-cert-fork`), or
+ * `parent` is not of the live line (`node-cert-superseded`).
+ */
+function rootForRenewal (core: LedgerCore, parent: string, keyHash: string): { root: string } | { refused: 'node-cert-fork' | 'node-cert-superseded' } {
+  const children = core.certs.filter((c) => c.parent === parent);
+  if (children.some((c) => c.keyHash !== keyHash)) return { refused: 'node-cert-fork' };
+  const known = core.certs.find((c) => c.fingerprint === parent);
+  // A certificate from outside the ledger already accepted as the root has children, and is the root itself.
+  const root = known != null ? rootOf(known) : children.length > 0 ? parent : null;
+  if (root == null) return acceptsUnknownRoot(core) ? { root: parent } : { refused: 'node-cert-superseded' };
+  return root === liveRootOf(core) ? { root } : { refused: 'node-cert-superseded' };
+}
+
+/** A join replayed: the root of the join entry for `keyHash`, while it is the live root; else null. */
+function liveJoinOfKey (core: LedgerCore, keyHash: string): string | null {
+  const live = liveRootOf(core);
+  const joined = core.certs.find((c) => c.parent == null && c.keyHash === keyHash && rootOf(c) === live);
+  return joined != null ? live : null;
+}
+
+/** The certificate already issued for `keyHash` as a child of `parent`, while fresh; else null. */
+function recordedAnswer (core: LedgerCore, parent: string, keyHash: string, now: number): IssuedNodeCert | null {
+  const child = core.certs.find((c) => c.parent === parent && c.keyHash === keyHash && typeof c.certPem === 'string' &&
+    now < c.issuedAt + (c.notAfter - c.issuedAt) * REPEAT_WITHIN_ELAPSED);
+  if (child == null) return null;
+  return { certPem: child.certPem as string, serial: child.serial, fingerprint: child.fingerprint, notAfter: child.notAfter, keyHash: child.keyHash };
+}
+
+/** Drop the entries expired with their parent, and cores left with none, no root and no deny. */
 function prune (data: LedgerData, now: number): void {
   for (const [coreId, core] of Object.entries(data.cores)) {
     core.certs = core.certs.filter((c) => Math.max(c.notAfter, c.parentNotAfter ?? 0) > now);
-    if (core.certs.length === 0 && core.denied == null) delete data.cores[coreId];
+    if (core.certs.length === 0 && core.denied == null && liveRootOf(core) == null) delete data.cores[coreId];
   }
 }
 

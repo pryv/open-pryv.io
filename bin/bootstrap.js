@@ -192,6 +192,9 @@ async function runReissueCert (args) {
   console.log('  expires  : ' + new Date(result.expiresAt).toISOString());
   console.log('  join URL : ' + result.joinUrl);
   console.log('');
+  console.log('The file is not encrypted: alone, it obtains a node certificate for core ' + args.coreId + ' until it is');
+  console.log('used or expires. Move it on a private channel. To cancel it: node bin/bootstrap.js revoke-token ' + args.coreId);
+  console.log('');
   console.log('Copy the file to core ' + args.coreId + ' and run there, as the server\'s user:');
   console.log('  node bin/bootstrap.js request-cert --token-file <file>');
   console.log('It gets a new node certificate (no platform secret) for a key generated there.');
@@ -608,7 +611,10 @@ reissue-cert / request-cert:
   one-hour token; on that core, request-cert --token-file <file> generates
   a new key and asks the CA holder for its certificate (POST
   /system/admin/cores/join, certificate only, no platform secret). No new
-  bundle, nothing else changes on the core.
+  bundle, nothing else changes on the core. The file is not encrypted:
+  alone, it obtains a node certificate for that core id until it is used
+  or expires. Move it on a private channel; revoke-token <coreId> cancels
+  it.
 
 promote-core:
   Promote a non-voting core to a voter. Run on the leader. Validates the

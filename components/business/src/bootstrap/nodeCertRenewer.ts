@@ -10,11 +10,12 @@ import tls from 'node:tls';
 import crypto from 'node:crypto';
 import type { X509Certificate } from 'node:crypto';
 import { createKeyAndRequest, createRequestForKey, isNodeKey, certMatchesKey, checkRequest } from './NodeKey.ts';
-import { withFileLock, writeFileAtomic } from './fileLock.ts';
-import { createRenewalRequest, checkReceivedCert, certTiming, caHostOf, RENEW_PATH } from './CertRenewal.ts';
+import { withFileLock, writeFileAtomic, fsyncDir } from './fileLock.ts';
+import { createRenewalRequest, checkReceivedCert, certTiming, caHostOf, caCertsOf, issuerAmong, RENEW_PATH } from './CertRenewal.ts';
 import type { CertTiming } from './CertRenewal.ts';
 import { readRenewals, renewalsText, sha256Fingerprint, RENEWALS_FILE_NAME, TLS_FILE_NAMES } from './applyBundle.ts';
-import { issueRenewal } from './certRenewHandler.ts';
+import { issueRenewal, identityRefusalLine } from './certRenewHandler.ts';
+import { peerUrlProblem, insecurePeerUrlAllowed } from 'platform/src/coreIdentity.ts';
 import type { IssueResult } from './NodeCertLedger.ts';
 import { ClusterCA, nodeCertDaysFromConfig } from './ClusterCA.ts';
 import { NodeCertLedger } from './NodeCertLedger.ts';
@@ -41,19 +42,22 @@ import { createJoinRequest, openGrant, parseJoinToken } from './JoinGrant.ts';
  * - on the CA holder (it reads the cluster CA its rqlited trusts): signed
  *   here, through the node certificate ledger;
  * - elsewhere: `POST <CA holder URL>/system/admin/cores/cert`, signed with
- *   the current key (CertRenewal.ts); the CA holder's URL is
- *   `cluster.ca.url`, else the `caUrl` of the core-info row marked
- *   `caHolder: true`. The answer is checked against the CA this core trusts.
+ *   the current key (CertRenewal.ts), at `cluster.ca.url`, then at the
+ *   `caUrl` of each core-info row marked `caHolder: true` in turn
+ *   (`caHolderUrls`). The answer is checked against the CA this core trusts.
  * Install (`installNodeCert`, under a lock in the TLS directory): the new
  * certificate written as `node.crt.next`, `renewals.json` updated (the chain
- * of fingerprints gains it, `keyGeneratedHere: true`), then `node.key.next`
- * renamed to `node.key`, then `node.crt.next` to `node.crt`. The files are
- * new (their modification time is now): rqlited loads them at its next TLS
- * handshake, no restart. Then the certificate served on this core's Raft port
- * is read back; still the earlier one after a few seconds, the files are
- * touched and it is read again; an error line if it still does not change
- * (a restart of the core then takes them). An install cut between its steps
- * is finished at the next run (`completeInterruptedInstall`).
+ * of fingerprints gains it), the directory synced to disk, then
+ * `node.key.next` renamed to `node.key`, then `node.crt.next` to `node.crt`,
+ * synced again, and only then `renewals.json` records the key as generated
+ * here. The files are new (their modification time is now): rqlited loads
+ * them at its next TLS handshake, no restart. Then the certificate served on
+ * this core's Raft port is read back; still the earlier one after a few
+ * seconds, the files are touched and it is read again; an error line if it
+ * still does not change (a restart of the core then takes them). An install
+ * cut between its steps is finished at the next run and by the master
+ * before it starts rqlited (`completeInterruptedInstall`,
+ * `repairBeforeStart`).
  *
  * Logs: one line per attempt; a warning from 1/3 of the lifetime left, an
  * error (daily) under 7 days. The end of validity goes into this core's
@@ -158,32 +162,74 @@ export function certStatus (cert: X509Certificate, now: number = Date.now()): { 
 /**
  * Finish an install cut between its steps: `node.crt.next` left in the TLS
  * directory is moved in with the key it is for (`node.key.next`, or the key
- * already in place), its fingerprint added to `renewals.json`; one for no key
- * there is removed. Returns what was done, or null.
+ * already in place), its fingerprint added to `renewals.json`. One that is
+ * for no key there, or that is not a certificate of the CA this core trusts
+ * for `coreId` (when given), is removed. Its time is not checked: an expired
+ * pair that matches still lets rqlited start, and says so. Returns what was
+ * done, or null. Throws when the CA file cannot be read (nothing moved).
  */
-export function completeInterruptedInstall (files: NodeTlsFiles): string | null {
+export function completeInterruptedInstall (files: NodeTlsFiles, { coreId = null }: { coreId?: string | null } = {}): string | null {
   const certNext = path.join(files.tlsDir, NEXT_CERT);
   const keyNext = path.join(files.tlsDir, NEXT_KEY);
   if (!fs.existsSync(certNext)) return null;
   return lockTls(files, () => {
     if (!fs.existsSync(certNext)) return null;
     const certPem = fs.readFileSync(certNext, 'utf8');
+    const notOurs = leftCertProblem(certPem, fs.readFileSync(files.caFile, 'utf8'), coreId);
+    if (notOurs != null) {
+      fs.rmSync(certNext, { force: true });
+      return `removed ${certNext}: ${notOurs}`;
+    }
     const nextKeyPem = fs.existsSync(keyNext) ? fs.readFileSync(keyNext, 'utf8') : null;
     const inPlaceKeyPem = fs.existsSync(files.keyFile) ? fs.readFileSync(files.keyFile, 'utf8') : null;
+    const fingerprint = sha256Fingerprint(certPem);
     if (nextKeyPem != null && certMatchesKey(certPem, nextKeyPem)) {
-      recordInChain(files, sha256Fingerprint(certPem));
+      recordInChain(files, fingerprint, null);
+      fsyncDir(files.tlsDir);
       fs.renameSync(keyNext, files.keyFile);
       fs.renameSync(certNext, files.certFile);
+      fsyncDir(files.tlsDir);
+      recordInChain(files, fingerprint, true);
       return 'moved in the renewed key and certificate an earlier run left';
     }
     if (inPlaceKeyPem != null && certMatchesKey(certPem, inPlaceKeyPem)) {
-      recordInChain(files, sha256Fingerprint(certPem));
+      recordInChain(files, fingerprint, null);
       fs.renameSync(certNext, files.certFile);
+      fsyncDir(files.tlsDir);
+      recordInChain(files, fingerprint, true);
       return 'moved in the renewed certificate an earlier run left (its key was in place)';
     }
     fs.rmSync(certNext, { force: true });
     return `removed ${certNext}: it is for no key in ${files.tlsDir}`;
   });
+}
+
+/** Why a `node.crt.next` left behind is not a certificate of this core (issued by the trusted CA, `CN=<coreId>`), or null. */
+function leftCertProblem (certPem: string, trustedCaPemText: string, coreId: string | null): string | null {
+  let cert: X509Certificate;
+  try { cert = new crypto.X509Certificate(certPem); } catch { return 'it cannot be read'; }
+  if (issuerAmong(cert, caCertsOf(trustedCaPemText)) == null) return 'it is not issued by the cluster CA this core trusts';
+  if (coreId != null && cert.subject !== `CN=${coreId}`) return `it is not for core ${coreId}`;
+  return null;
+}
+
+/**
+ * Before the master starts rqlited: finish an install cut between its steps
+ * (`completeInterruptedInstall`), so that rqlited never starts on a key and a
+ * certificate of different generations. Does nothing without the bootstrap
+ * layout; never throws (a failure is a warning, the start goes on).
+ */
+export function repairBeforeStart ({ config, warn }: { config: ConfigReader; warn: LogLine }): string | null {
+  try {
+    const files = bootstrapLayout(config.get('storages:engines:rqlite:tls'));
+    if (files == null) return null;
+    const done = completeInterruptedInstall(files, { coreId: stringOf(config.get('core:id')) });
+    if (done != null) warn(`[node-cert] before starting rqlited: ${done}`);
+    return done;
+  } catch (err) {
+    warn(`[node-cert] could not check the node certificate files for an interrupted renewal before starting rqlited: ${messageOf(err)}`);
+    return null;
+  }
 }
 
 /**
@@ -233,10 +279,15 @@ export function installNodeCert (files: NodeTlsFiles, { certPem }: { certPem: st
     const fingerprint = sha256Fingerprint(certPem);
     writeFileAtomic(certNext, certPem, 0o644);
     // Before the certificate is in place: a start with --bootstrap then finds it in the chain (applyBundle.appliedBundle).
-    recordInChain(files, fingerprint);
+    // The key is recorded as generated here only once it is in place (below).
+    recordInChain(files, fingerprint, null);
     touch(keyNext);
+    // Both new files on disk before either is moved in: a power loss leaves a pair to finish, never an empty one.
+    fsyncDir(files.tlsDir);
     fs.renameSync(keyNext, files.keyFile);
     fs.renameSync(certNext, files.certFile);
+    fsyncDir(files.tlsDir);
+    recordInChain(files, fingerprint, true);
     return { fingerprint };
   });
 }
@@ -281,8 +332,8 @@ export interface RenewDeps {
   isCaHolder: () => boolean;
   /** On the CA holder: sign a renewal of `current` for the request (`certRenewHandler.issueRenewal`). */
   signLocally: (opts: { current: X509Certificate; csrPem: string; keyHash: string; now: number }) => IssueResult | { ok: false; reason: string; message?: string };
-  /** The CA holder's URL, or null when none is known. */
-  resolveCaUrl: () => Promise<string | null>;
+  /** The CA holder URLs to try, in order (`caHolderUrls`); empty when none is known. */
+  resolveCaUrls: () => Promise<string[]>;
   httpPost?: HttpPost;
   /** The fingerprint of the certificate served on this core's Raft port, or null when it cannot be read. */
   probe?: (opts: { certPem: string; keyPem: string }) => Promise<string | null>;
@@ -300,7 +351,7 @@ export interface RenewDeps {
 export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
   const { coreId, files, log = () => {}, warn = log, error = warn, now = Date.now } = deps;
   try {
-    const repaired = completeInterruptedInstall(files);
+    const repaired = completeInterruptedInstall(files, { coreId });
     if (repaired != null) warn(`[node-cert] ${repaired}`);
   } catch (err) {
     error(`[node-cert] an interrupted install could not be finished: ${messageOf(err)}`);
@@ -319,9 +370,10 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
   if (reason == null) return { action: 'none', notAfter: timing.notAfter };
 
   // A failure inside the warning window is a warning (an error under 7 days); before it, an info line: retried at the next run.
-  const failed = (why: string): RenewOutcome => {
+  // One the next run will not cure (a refusal, no CA holder known) needs an operator: a warning at once.
+  const failed = (why: string, { needsOperator = false }: { needsOperator?: boolean } = {}): RenewOutcome => {
     const line = `[node-cert] renewal failed (${why}); retried at the next run`;
-    if (timing.urgent) error(line); else if (timing.warn) warn(line); else log(line);
+    if (timing.urgent) error(line); else if (timing.warn || needsOperator) warn(line); else log(line);
     return { action: 'failed', reason: why, notAfter: timing.notAfter };
   };
   log(`[node-cert] renewing the node certificate ${local.fingerprint}: ${reason}`);
@@ -345,34 +397,56 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
       return failed('signing here failed: ' + messageOf(err));
     }
     if (!issued.ok) {
-      if (issued.reason === 'node-cert-fork') {
-        error(`[node-cert] node-cert-fork: the node certificate ${local.fingerprint} of this core was already renewed for another key. ` +
-          'Another holder of this core\'s node key renewed it first: this host or that one is not the core. Investigate, then run ' +
-          '`bin/bootstrap.js reissue-cert <coreId>` and `request-cert` here.');
+      if (identityRefusalLine(issued.reason, coreId, 'this core', local.fingerprint) != null) {
+        error(`[node-cert] ${issued.reason}: the node certificate ${local.fingerprint} of this core is refused by the node certificate ledger ` +
+          '(already renewed for another key, or not of this core\'s live line of certificates). Another holder of this core\'s identity: ' +
+          'this host or that one is not the core. Investigate, then run `bin/bootstrap.js reissue-cert <coreId>` and `request-cert` here.');
       }
-      return failed('signing here refused: ' + issued.reason + ('message' in issued && issued.message ? ` (${issued.message})` : ''));
+      return failed('signing here refused: ' + issued.reason + ('message' in issued && issued.message ? ` (${issued.message})` : ''), { needsOperator: true });
     }
     certPem = issued.cert.certPem;
   } else {
-    let caUrl: string | null;
+    let caUrls: string[];
     try {
-      caUrl = await deps.resolveCaUrl();
+      caUrls = await deps.resolveCaUrls();
     } catch (err) {
       return failed('cannot find the CA holder: ' + messageOf(err));
     }
-    if (caUrl == null) return failed('no CA holder known: set cluster.ca.url, or upgrade the CA holder (its core-info row names it)');
-    const url = caUrl.replace(/\/+$/, '') + RENEW_PATH;
-    let answer;
-    try {
-      const body = createRenewalRequest({ coreId, certPem: local.certPem, keyPem: local.keyPem, csrPem: next.csrPem, caUrl, now: at });
-      // The answer is public material checked against the CA this core trusts: the system CA store and the cluster CA both serve as transport trust.
-      answer = await (deps.httpPost ?? defaultHttpClient)(url, body as unknown as Record<string, unknown>, [...tls.rootCertificates, local.caCertPem].join('\n'));
-    } catch (err) {
-      return failed(`POST ${url}: ${messageOf(err)}`);
+    if (caUrls.length === 0) return failed('no CA holder known: set cluster.ca.url, or upgrade the CA holder (its core-info row names it)', { needsOperator: true });
+    const post = deps.httpPost ?? defaultHttpClient;
+    // The answer is public material checked against the CA this core trusts: the host's CA certificates (the bundled ones,
+    // NODE_EXTRA_CA_CERTS, the system store when node uses it) and the cluster CA all serve as transport trust.
+    const transportCa = [...defaultCaCertificates(), local.caCertPem].join('\n');
+    let answer: { statusCode: number | undefined; body: unknown } | null = null;
+    let url = '';
+    const misses: string[] = [];
+    // Each known CA holder in turn: a URL that does not answer, or not as a CA holder (404, 503), gives way to the next.
+    for (const caUrl of caUrls) {
+      url = caUrl.replace(/\/+$/, '') + RENEW_PATH;
+      try {
+        const body = createRenewalRequest({ coreId, certPem: local.certPem, keyPem: local.keyPem, csrPem: next.csrPem, caUrl, now: at });
+        answer = await post(url, body as unknown as Record<string, unknown>, transportCa);
+      } catch (err) {
+        misses.push(`POST ${url}: ${messageOf(err)}`);
+        answer = null;
+        continue;
+      }
+      if (answer.statusCode === 404 || answer.statusCode === 503) {
+        const hint = answer.statusCode === 404 ? ' (the CA holder runs an earlier release: upgrade it first)' : ' (that core cannot sign now)';
+        misses.push(`POST ${url}: HTTP ${answer.statusCode}${hint}`);
+        answer = null;
+        continue;
+      }
+      break;
     }
+    if (answer == null) return failed(misses.join('; '));
     if (answer.statusCode !== 200) {
-      const hint = answer.statusCode === 404 ? ' (the CA holder runs an earlier release: upgrade it first)' : '';
-      return failed(`POST ${url}: HTTP ${answer.statusCode}${hint}`);
+      const refused = answer.statusCode === 401 || answer.statusCode === 403;
+      const hint = refused
+        ? ' (see the CA holder\'s log: the name this core used for it, a certificate already renewed by another holder of this ' +
+          'key, or a core removed)'
+        : '';
+      return failed([...misses, `POST ${url}: HTTP ${answer.statusCode}${hint}`].join('; '), { needsOperator: refused });
     }
     const a = answer.body as { certPem?: unknown; caCertPem?: unknown } | null;
     try {
@@ -446,7 +520,17 @@ export interface StartOpts {
  * bootstrap layout; else `{ stop, runNow }`. Logs the certificate's status at
  * once (the boot warning).
  */
-export function startFromConfig ({ config, log, warn, error, overrides = {}, firstRunDelayMs = FIRST_RUN_DELAY_MS }: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
+export function startFromConfig (opts: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
+  // A background job: whatever goes wrong here is an error line, never a failed boot.
+  try {
+    return startRenewer(opts);
+  } catch (err) {
+    opts.error(`[node-cert] the node certificate renewer did not start: ${messageOf(err)}`);
+    return null;
+  }
+}
+
+function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelayMs = FIRST_RUN_DELAY_MS }: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
   const files = bootstrapLayout(config.get('storages:engines:rqlite:tls'));
   const coreId = config.get('core:id');
   if (files == null || typeof coreId !== 'string' || coreId === '') {
@@ -518,10 +602,10 @@ function depsFromConfig (config: ConfigReader, files: NodeTlsFiles, coreId: stri
       current,
       csrPem,
       keyHash,
-      nodeCertDays: nodeCertDaysFromConfig(config.get('cluster:ca:nodeCertDays')),
+      nodeCertDays: nodeCertDaysOf(config),
       now
     }),
-    resolveCaUrl: () => resolveCaUrl(config, coreId),
+    resolveCaUrls: () => resolveCaUrls(config, coreId),
     probe: ({ certPem, keyPem }) => probeServedCert({ hosts: ['127.0.0.1', ...(coreIp != null ? [coreIp] : [])], port: raftPort, certPem, keyPem }),
     reportNotAfter: async (notAfter) => {
       const platformDB = (await import('storages')).platformDB as {
@@ -568,7 +652,7 @@ export async function requestCert ({ ticket, files, coreId, trustSystemCa = fals
 }): Promise<{ fingerprint: string; notAfter: number }> {
   if (ticket.coreId !== coreId) throw new Error(`request-cert: the token file is for core ${ticket.coreId}, this core is ${coreId}`);
   if (ticket.expiresAt <= Date.now()) throw new Error('request-cert: the reissue token has expired: run reissue-cert again on the CA holder');
-  const repaired = completeInterruptedInstall(files);
+  const repaired = completeInterruptedInstall(files, { coreId });
   if (repaired != null) log(repaired);
   const caCertPem = fs.readFileSync(files.caFile, 'utf8');
   const next = prepareNextKey(files, coreId);
@@ -597,28 +681,86 @@ export async function requestCert ({ ticket, files, coreId, trustSystemCa = fals
   const grant = openGrant(response.body, { ephPrivateKey, sealKey, requestHash });
   if (grant.kind !== 'reissue') throw new Error('request-cert: the answer is not a reissued certificate');
   checkReceivedCert({ certPem: grant.certPem, answerCaCertPem: grant.caCertPem, caCertPem, coreId, keyPem: next.keyPem, what: 'reissued node certificate' });
-  const { fingerprint } = installNodeCert(files, { certPem: grant.certPem as string });
-  return { fingerprint, notAfter: Date.parse(new crypto.X509Certificate(grant.certPem as string).validTo) };
+  try {
+    const { fingerprint } = installNodeCert(files, { certPem: grant.certPem as string });
+    return { fingerprint, notAfter: Date.parse(new crypto.X509Certificate(grant.certPem as string).validTo) };
+  } catch (err) {
+    // The master's renewer may have installed a renewal for the same new key meanwhile (it took node.key.next): that pair is as good.
+    const inPlace = installedForKey(files, next.keyPem);
+    if (inPlace == null) throw err;
+    log(`the master's renewer installed a certificate for the same new key meanwhile (${inPlace.fingerprint}): kept`);
+    return inPlace;
+  }
 }
 
+/** The certificate in place when it and the key in place are the pair of `keyPem`, else null. */
+function installedForKey (files: NodeTlsFiles, keyPem: string): { fingerprint: string; notAfter: number } | null {
+  try {
+    const certPem = fs.readFileSync(files.certFile, 'utf8');
+    if (fs.readFileSync(files.keyFile, 'utf8') !== keyPem || !certMatchesKey(certPem, keyPem)) return null;
+    const cert = new crypto.X509Certificate(certPem);
+    return { fingerprint: cert.fingerprint256, notAfter: Date.parse(cert.validTo) };
+  } catch {
+    return null;
+  }
+}
+
+/** The core-info row fields `caHolderUrls` reads. */
+export type CaHolderRow = { id: string; caHolder?: unknown; caUrl?: unknown };
+
 /**
- * The CA holder's URL: `cluster.ca.url`, else the core-info row of another
- * core marked `caHolder: true` (its `caUrl`, else its URL as the platform
- * resolves it). Null when there is none.
+ * The CA holder URLs a core tries, in order: `cluster.ca.url` when set, then
+ * each other core-info row marked `caHolder: true` (by id): its `caUrl` when
+ * it is a usable peer URL (`peerUrlProblem`: https, no credentials), else its
+ * URL as `resolveUrl` gives it. Without duplicates; empty when none is known.
+ * A CA moved to another core leaves the earlier holder's row marked until
+ * that row goes: the next one is tried.
  */
-async function resolveCaUrl (config: ConfigReader, coreId: string): Promise<string | null> {
-  const configured = stringOf(config.get('cluster:ca:url'));
-  if (configured != null) return configured;
+export async function caHolderUrls ({ configured, rows, coreId, allowInsecure = false, resolveUrl }: {
+  configured: string | null; rows: CaHolderRow[]; coreId: string; allowInsecure?: boolean; resolveUrl: (coreId: string) => Promise<string | null | undefined>
+}): Promise<string[]> {
+  const urls: string[] = [];
+  const add = (url: unknown) => {
+    if (typeof url !== 'string' || url.length === 0) return;
+    const clean = url.replace(/\/+$/, '');
+    if (!urls.includes(clean)) urls.push(clean);
+  };
+  add(configured);
+  const holders = rows.filter((c) => c.caHolder === true && c.id !== coreId).sort((a, b) => a.id.localeCompare(b.id));
+  for (const holder of holders) {
+    if (typeof holder.caUrl === 'string' && peerUrlProblem(holder.caUrl, { allowInsecure }) == null) add(holder.caUrl);
+    else add(await resolveUrl(holder.id));
+  }
+  return urls;
+}
+
+/** `caHolderUrls` from this core's configuration and the platform's core-info rows. */
+async function resolveCaUrls (config: ConfigReader, coreId: string): Promise<string[]> {
   const { getPlatform } = await import('platform');
   const platform = await getPlatform();
-  const holders = (await platform.getAllCoreInfos() as Array<{ id: string; caHolder?: unknown; caUrl?: unknown }>)
-    .filter((c) => c.caHolder === true && c.id !== coreId)
-    .sort((a, b) => a.id.localeCompare(b.id));
-  if (holders.length === 0) return null;
-  const holder = holders[0];
-  if (typeof holder.caUrl === 'string' && /^https?:\/\//.test(holder.caUrl)) return holder.caUrl;
-  const url = await platform.resolveCoreUrl(holder.id);
-  return typeof url === 'string' && url.length > 0 ? url : null;
+  return await caHolderUrls({
+    configured: stringOf(config.get('cluster:ca:url')),
+    rows: await platform.getAllCoreInfos() as CaHolderRow[],
+    coreId,
+    allowInsecure: insecurePeerUrlAllowed(config),
+    resolveUrl: (id) => platform.resolveCoreUrl(id)
+  });
+}
+
+/** `cluster.ca.nodeCertDays` (the default when unset); throws on an unusable value. */
+export function nodeCertDaysOf (config: ConfigReader): number {
+  return nodeCertDaysFromConfig(config.get('cluster:ca:nodeCertDays'));
+}
+
+/** The CA certificates (PEM text) of `caFile`, the file this core's rqlited trusts; null without one. Throws when unreadable. */
+export function trustedCaPem (caFile: string | null): string | null {
+  return caFile != null ? fs.readFileSync(caFile, 'utf8') : null;
+}
+
+/** The host's CA certificates node trusts by default (bundled, `NODE_EXTRA_CA_CERTS`, the system store when enabled). */
+export function defaultCaCertificates (): string[] {
+  const t = tls as unknown as { getCACertificates?: (type?: string) => string[] };
+  return typeof t.getCACertificates === 'function' ? t.getCACertificates('default') : [...tls.rootCertificates];
 }
 
 /**
@@ -675,16 +817,22 @@ function lockTls<T> (files: NodeTlsFiles, work: () => T): T {
   return withFileLock(files.certFile, { lockTimeoutMs: 10000, staleLockMs: 60000, label: 'node certificate install' }, work);
 }
 
-/** Add `fingerprint` to the chain of `renewals.json` (after the certificate in place, kept as the earlier link), key generated here. */
-function recordInChain (files: NodeTlsFiles, fingerprint: string): void {
+/**
+ * Add `fingerprint` to the chain of `renewals.json` (after the certificate in
+ * place, kept as the earlier link). `keyGeneratedHere`: true once the new key
+ * is in place; null keeps the value recorded (false without a record).
+ */
+function recordInChain (files: NodeTlsFiles, fingerprint: string, keyGeneratedHere: boolean | null): void {
   const renewals = readRenewals(files.tlsDir);
-  const chain = renewals != null && !('problem' in renewals) ? [...renewals.chain] : [];
+  const record = renewals != null && !('problem' in renewals) ? renewals : null;
+  const chain = record != null ? [...record.chain] : [];
   try {
     const inPlace = sha256Fingerprint(fs.readFileSync(files.certFile, 'utf8'));
     if (!chain.includes(inPlace)) chain.push(inPlace);
   } catch { /* no certificate in place */ }
   if (!chain.includes(fingerprint)) chain.push(fingerprint);
-  writeFileAtomic(path.join(files.tlsDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: true, chain }), 0o644);
+  const generatedHere = keyGeneratedHere ?? (record?.keyGeneratedHere === true);
+  writeFileAtomic(path.join(files.tlsDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: generatedHere, chain }), 0o644);
 }
 
 function touch (file: string): void {
