@@ -289,12 +289,15 @@ async function newCore (opts: NewCoreOpts) {
 
 type OwnerStat = { uid: number; gid: number; nlink?: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
 
+/** The files of the cluster CA directory the server reads (`ClusterCA`: the key and the certificate); nothing else is handed over. */
+const CA_DIR_FILES = ['ca.key', 'ca.crt'] as const;
+
 /**
  * On the CA holder, the API process reads the cluster CA at each join (its
  * join route signs the node certificates). `bin/bootstrap.js` may run as root
  * (in the Docker image, a `docker exec` without `-u node`), which leaves the
  * CA directory to root (0700): run as root, this hands the CA directory and
- * the regular files in it to the owner of the join-token store's directory
+ * its `ca.key` and `ca.crt` (by name, nothing else in it) to the owner of the join-token store's directory
  * (the server's user; the token store hands its own file to that owner the
  * same way). Nothing is done when not run as root, when that directory is
  * root's or does not exist, or when everything already belongs to its owner.
@@ -340,10 +343,17 @@ function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath:
     changed = true;
   }
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-  for (const name of fs.readdirSync(caDir) as string[]) {
+  // By name only: a file the server's user moved in under another name is never handed over.
+  for (const name of CA_DIR_FILES) {
     const file = path.join(caDir, name);
     // A first look by path (nothing else is opened), then the decision on the open descriptor.
-    if (!lstat(file).isFile()) continue;
+    let first: OwnerStat;
+    try {
+      first = lstat(file);
+    } catch {
+      continue; // absent
+    }
+    if (!first.isFile()) continue;
     let fd: number;
     try {
       fd = fs.openSync(file, openFlags);

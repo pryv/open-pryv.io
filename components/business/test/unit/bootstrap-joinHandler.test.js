@@ -281,6 +281,17 @@ describe('[JOINHD] join handler', function () {
     assert.equal(res.statusCode, 200, 'the same request then succeeds');
   });
 
+  it('[JHSG2] an error thrown after the MAC verified carries the token\'s core id; before it, none (the body\'s value is never attached)', async () => {
+    const minted = mint();
+    const joiner = joinRequest(minted.token);
+    const failing = { getCACertPem: () => ca.getCACertPem(), signCsr: () => { throw new Error('openssl x509 failed'); } };
+    await assert.rejects(handler({ ca: failing })({ body: joiner.request }), (err) => err.joinCoreId === 'core-b');
+    const broken = { getJoin: () => { throw new Error('TokenStore: cannot parse'); } };
+    const claimed = joinRequest(minted.token, { coreId: 'core-x' });
+    await assert.rejects(handler({ tokenStore: { ...tokenStore, ...broken } })({ body: claimed.request }),
+      (err) => /cannot parse/.test(err.message) && err.joinCoreId === undefined);
+  });
+
   it('[JHRP1] the same request again (a lost answer): answered again, sealed to the same keys, at most 4 answers, within 10 minutes', async () => {
     const minted = mint();
     const joiner = joinRequest(minted.token);

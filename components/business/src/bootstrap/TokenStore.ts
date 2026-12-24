@@ -295,6 +295,9 @@ class TokenStore {
    * while it is the only answer counted: when a replay of the same request
    * was counted meanwhile (another worker, maybe answered already), only the
    * count goes down and the token stays used. Returns whether anything changed.
+   * (For a core denied and added again, that case leaves the deny in place:
+   * every later answer is a `join-replay`, refused, and the token is spent
+   * without a certificate; safe, a new bundle is the way out.)
    */
   releaseJoin (tokenId: string, { requestHash, replay }: { requestHash: string; replay: boolean }): boolean {
     if (!isTokenId(tokenId)) return false;

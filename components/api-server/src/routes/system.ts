@@ -567,7 +567,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         logDebug: (msg: string) => logger.debug(msg),
         logIssued: (msg: string) => logger.info(msg)
       });
-      const result = await handle({ body: req.body, ip: req.ip });
+      // The address the budget keys on is the one logged and recorded on the token (`http.trustedProxies` applied).
+      const result = await handle({ body: req.body, ip });
       if (result.statusCode === 400 || result.statusCode === 401) await coreJoinBudget.countJoinRefusal(ip);
       if (result.issued != null) {
         // Recorded without a subject (the token is the credential, never recorded). The core id is
@@ -580,7 +581,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       }
       res.status(result.statusCode).json(result.body);
     } catch (err) {
-      logger.error('cores/join handler failed: ' + errMessage(err));
+      // The core id only when the request's MAC verified (set by the handler), never the body's value.
+      const verifiedCoreId = err != null && typeof err === 'object' ? (err as { joinCoreId?: unknown }).joinCoreId : undefined;
+      logger.error('cores/join handler failed' + (typeof verifiedCoreId === 'string' ? ` for coreId ${JSON.stringify(verifiedCoreId)}` : '') + ': ' + errMessage(err));
       next(err);
     }
   });

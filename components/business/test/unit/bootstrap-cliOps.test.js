@@ -420,6 +420,11 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const outside = path.join(tmp, 'outside.txt');
       fs.writeFileSync(outside, 'not the CA');
       fs.linkSync(outside, path.join(caDir, 'hard.crt'));
+      // A file of root's moved in under another name (one link only): only ca.key and ca.crt are handed over.
+      const movedFrom = path.join(tmp, 'roots-secret.txt');
+      fs.writeFileSync(movedFrom, 'a secret of root\'s', { mode: 0o600 });
+      const renamedIn = path.join(caDir, 'renamed.pem');
+      fs.renameSync(movedFrom, renamedIn);
       // A FIFO would block a plain open: skipped without blocking.
       const { execFileSync } = require('node:child_process');
       execFileSync('mkfifo', [path.join(caDir, 'pipe')]);
@@ -443,12 +448,24 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.deepEqual(chowned, []);
       assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), 1000);
       assert.deepEqual(chowned.sort(), [ino(caDir), ino(path.join(caDir, 'ca.crt')), ino(path.join(caDir, 'ca.key'))].sort(),
-        'the symbolic link, the hard link and the FIFO are left');
+        'the symbolic link, the hard link, the renamed-in file and the FIFO are left');
       assert.ok(!chowned.includes(ino(outside)), 'the hard-linked file is not handed over');
+      assert.ok(!chowned.includes(ino(renamedIn)), 'the renamed-in file is not handed over');
       assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), null, 'already handed over');
+      // ca.crt itself replaced by a hard link to a file elsewhere: left as it is.
+      const caCrt = path.join(caDir, 'ca.crt');
+      const caCrtText = fs.readFileSync(caCrt);
+      const elsewhere = path.join(tmp, 'elsewhere.txt');
+      fs.writeFileSync(elsewhere, 'a file of root\'s elsewhere');
+      fs.rmSync(caCrt);
+      fs.linkSync(elsewhere, caCrt);
+      chowned.length = 0;
+      assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), null);
+      assert.deepEqual(chowned, [], 'a CA file name with two links is not handed over');
       // The race the descriptor closes: the name swapped for a link to another file between the check and the act.
-      const swapped = path.join(caDir, 'swap.pem');
-      fs.writeFileSync(swapped, 'new CA file');
+      const swapped = caCrt;
+      fs.rmSync(caCrt);
+      fs.writeFileSync(swapped, caCrtText);
       const victim = path.join(tmp, 'victim.txt');
       fs.writeFileSync(victim, 'a file of root\'s elsewhere');
       const swapIno = ino(swapped);

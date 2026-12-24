@@ -104,6 +104,8 @@ describe('[SCJN] join by certificate request: POST /system/admin/cores/join', fu
     assert.ok(grant.cluster.cores.some((c) => c.id === coreId));
     assert.equal(typeof grant.caUrl, 'string');
     assert.equal(tokenStore.getJoin(minted.tokenId).requestHash, joiner.requestHash, 'the token is used');
+    // The address recorded is the one the refusal budget keys on (clientIp, trusted proxies applied).
+    assert.ok(['127.0.0.1', '::1'].includes(tokenStore.getJoin(minted.tokenId).consumerIp), 'normalised client address: ' + tokenStore.getJoin(minted.tokenId).consumerIp);
 
     if (!auditActive) return;
     const rows = await trail('system.cores.join', since);

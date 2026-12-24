@@ -50,7 +50,8 @@ import type { SealedGrant } from './JoinGrant.ts';
  *
  * Possible return.statusCode values: 200 (sealed grant), 400, 401, 503.
  * A failure of the token store, the ledger, the signing or `platformDB` is
- * thrown: the route passes it on as an internal error.
+ * thrown: the route passes it on as an internal error. Thrown after the MAC
+ * verified, it carries the token's core id (`JoinHandlerError.joinCoreId`).
  */
 
 /** Version of the secrets a grant carries (same fields as a version 7 bundle). */
@@ -86,7 +87,13 @@ export type JoinGrantContext = {
   rqlite: { raftPort: number; httpPort: number; joinAddresses: string[] | null };
 };
 
-type JoinHttpRequest = { body?: unknown; ip?: string };
+type JoinHttpRequest = { body?: unknown; ip?: string | null };
+/**
+ * An error thrown by the handler once the request's MAC verified carries the
+ * core id of the token (`joinCoreId`), for the caller's log line: never the
+ * unverified value of the body.
+ */
+export type JoinHandlerError = Error & { joinCoreId?: string };
 /** `issued` (an accepted join only): public values of the certificate, for the record of the act. */
 type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean } };
 
@@ -119,6 +126,17 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
   }
 
   return async function handle (req: JoinHttpRequest): Promise<JoinResponse> {
+    // Set once the MAC verified: the core id an error thrown afterwards is tied to.
+    const verified: { coreId: string | null } = { coreId: null };
+    try {
+      return await handleRequest(req, verified);
+    } catch (err) {
+      if (verified.coreId != null && err != null && typeof err === 'object') (err as JoinHandlerError).joinCoreId = verified.coreId;
+      throw err;
+    }
+  };
+
+  async function handleRequest (req: JoinHttpRequest, verified: { coreId: string | null }): Promise<JoinResponse> {
     const body = req?.body;
     const consumerIp = req?.ip ?? null;
     const shapeProblem = requestShapeProblem(body);
@@ -144,6 +162,7 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     const input = macInput({ tokenId: r.tokenId, coreId: r.coreId, csrDer, ephPub: r.ephPub, ts: r.ts, nonce: r.nonce });
     if (!macMatches(Buffer.from(entry.macKey, 'base64'), input, r.mac)) return refuse('MAC does not verify');
     if (r.coreId !== entry.coreId) return refuse(`token was issued for coreId ${JSON.stringify(entry.coreId)}`);
+    verified.coreId = entry.coreId;
     if (!isFresh(r.ts, at)) return refuse(`request time ${new Date(r.ts).toISOString()} is more than 5 minutes from this core's clock`);
     const reqHash = requestHash(input);
 
@@ -230,7 +249,7 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       body: sealed as unknown as Record<string, unknown>,
       issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay }
     };
-  };
+  }
 
   function unavailable (coreId: string, reason: string): JoinResponse {
     log(`cores/join not served for coreId ${JSON.stringify(coreId)}: ${reason}`);
