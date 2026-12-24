@@ -49,11 +49,13 @@ Commands:
            After an exposure, removing the rows is not the whole response: the
            former ACME account stays active at the CA and the former
            certificates stay valid until they expire. This tool neither
-           deactivates the account nor revokes a certificate. Revoke the
-           former certificates first, with an ACME client of your own and the
-           certificate files still on a core's disk (fullchain.pem and
-           privkey.pem under letsEncrypt.tlsDir: copy them aside, the new
-           issuance replaces them). --account removes the only stored copy of
+           deactivates the account nor revokes a certificate. Copy the former
+           certificate files aside first (fullchain.pem and privkey.pem under
+           letsEncrypt.tlsDir: the new issuance replaces them), then revoke
+           them with an ACME client of your own once every core serves the
+           new certificate. Revoked before that, clients that check
+           revocation refuse the platform until the new issuance succeeds,
+           and there is no way back if it fails. --account removes the only stored copy of
            the account key (a backup of the platform store taken before, with
            the former at-rest key, still holds it). No command of this release
            exports that key or deactivates the account, before or after the

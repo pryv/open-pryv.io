@@ -67,7 +67,8 @@ describe('[CRTC] bin/certificates.js', function () {
     assert.strictEqual(help.status, 0);
     assert.match(help.stdout, /node bin\/certificates\.js drop --yes \[--account\]/);
     // after an exposure: what the removal does not do, and the order
-    assert.match(help.stdout, /This tool neither\s+deactivates the account nor revokes a certificate\. Revoke the\s+former certificates first/);
+    assert.match(help.stdout, /This tool neither\s+deactivates the account nor revokes a certificate\. Copy the former\s+certificate files aside first/);
+    assert.match(help.stdout, /once every core serves the\s+new certificate\. Revoked before that/);
     assert.match(help.stdout, /--account removes the only stored copy of\s+the account key/);
     const wrong = runCli(['status', '--yes']);
     assert.strictEqual(wrong.status, 1);

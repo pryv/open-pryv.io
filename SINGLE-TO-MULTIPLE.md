@@ -469,11 +469,9 @@ Do not set the exposed key as `letsEncrypt.atRestKeyPrevious`: while it is set, 
 sealed again under the new key, so whoever holds it and can write the platform store gets a row of their own taken
 in. Instead:
 
-1. **Revoke the former certificates** at the CA, while their files are still on a core's disk: `fullchain.pem` and
-   `privkey.pem` under `letsEncrypt.tlsDir` (one folder per hostname). Copy them aside first: the new issuance
-   replaces them. This release has no revocation command: use an ACME client of your own that revokes a certificate
-   with its own private key, against the ACME directory it was issued from (`letsEncrypt.directoryUrl`, or Let's
-   Encrypt's staging directory when `letsEncrypt.staging` is on).
+1. **Copy the former certificates aside**, while their files are still on a core's disk: `fullchain.pem` and
+   `privkey.pem` under `letsEncrypt.tlsDir` (one folder per hostname). The new issuance replaces them, and step 6
+   needs them.
 2. **The former ACME account**: this release can neither deactivate it nor export its key, before or after the
    removal below. `drop --account` removes the only copy of that key in the platform store (a backup taken before,
    with the former at-rest key, still holds it): from then on the account stays usable by whoever holds its key until
@@ -493,6 +491,13 @@ in. Instead:
    returned (or restart that core); otherwise it issues within a minute when the removed row did not open there,
    else at its next daily check. Until then a core serves the certificate already on its disk; a core started without
    one serves its placeholder certificate.
+6. **Revoke the former certificates** at the CA once every core serves the new one, with the files copied at step 1.
+   This release has no revocation command: use an ACME client of your own that revokes a certificate with its own
+   private key, against the ACME directory it was issued from (`letsEncrypt.directoryUrl`, or Let's Encrypt's staging
+   directory when `letsEncrypt.staging` is on). Revoking before the new certificate is served is possible (the key is
+   in the copied files either way), but clients that check revocation then refuse the platform until the new
+   issuance succeeds, with no way back if it fails: do it first only when the exposed certificates are known to be
+   misused, and accept that outage.
 
 When the former key is lost (not exposed) and the rows open under neither key, steps 3 to 5 alone apply.
 
@@ -502,7 +507,7 @@ A bundle plus its passphrase is equivalent to the platform admin key plus a clus
 
 1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
-3. **`letsEncrypt.atRestKey`**: follow "After an exposure" in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey): revoke the former certificates first (this release has no command for it), set a new key without `letsEncrypt.atRestKeyPrevious`, then issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account` and a forced renewal). Their private keys were readable with the old key. The former ACME account stays active at the CA: no command of this release deactivates it.
+3. **`letsEncrypt.atRestKey`**: follow "After an exposure" in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey): copy the former certificate files aside, set a new key without `letsEncrypt.atRestKeyPrevious`, issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account` and a forced renewal), then revoke the former certificates once the new ones are served (this release has no command for it). Their private keys were readable with the old key. The former ACME account stays active at the CA: no command of this release deactivates it.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
 5. **The platform database password (`storages.engines.rqlite.auth.password`) and the core-to-core key (`cluster.peerKey`)**, when set: change both on every core, without interruption. For the password: `enforce: false` everywhere (rolling), the new password everywhere (rolling), then remove `enforce: false` (rolling). For the key: `cluster.peerAuth: signed` then `adminKey` everywhere (rolling each), the new key everywhere (rolling), then `signed` and `signed-only` again (rolling each). See "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md).
 6. **Raft membership**: remove any node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.

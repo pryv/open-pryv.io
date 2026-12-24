@@ -29,9 +29,10 @@
   removes the only stored copy of the account key.
 - Docs: SINGLE-TO-MULTIPLE.md, "Rotating `letsEncrypt.atRestKey`" (both keys on every core, the `certRenewer` core
   last, check the rewrites in its log and with `bin/certificates.js status`, then remove the previous key) and "After
-  an exposure" (never the exposed key as the previous one; revoke the former certificates with an ACME client of
-  your own while their files are still on disk, then a new key, `drop --yes --account` and a forced renewal; the
-  former ACME account stays active at the CA, no command of this release deactivates it); INSTALL.md, the Let's
+  an exposure" (never the exposed key as the previous one; copy the former certificate files aside, a new key,
+  `drop --yes --account` and a forced renewal, then revoke the former certificates with an ACME client of your own
+  once the new ones are served; the former ACME account stays active at the CA, no command of this release
+  deactivates it); INSTALL.md, the Let's
   Encrypt settings.
 
 ### Configuration history: values masked when read
