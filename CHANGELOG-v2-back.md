@@ -47,8 +47,9 @@ reissue, the removal, and the tests across them.
 - `TokenStore`: `usageByCoreId` (unused, expired and used, join and ack entries), `revokeJoin`.
 - Tests: `bootstrap-e2e.test.js` rewritten for the version 8 join (real join route, token store, CA and ledger over
   HTTP); the earlier-form flow moved to `bootstrap-e2e-v7.test.js` with an issuer of version 7 bundles.
-- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools). Checked
-  by source only (no image job asserts it): `docker run --rm --entrypoint openssl <image> version`.
+- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools). The image
+  jobs of the CI workflow (the tag build and the manual `docker-build-check`) now assert it on the built candidate:
+  `docker run --rm --entrypoint openssl <image> version`.
 
 **The join protocol and route.**
 
