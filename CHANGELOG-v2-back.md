@@ -106,6 +106,31 @@
   after 60 s and reads at most 1 MiB. `validatePlatformSecrets` requires `auth.adminAccessKey` and
   `auth.filesReadTokenSecret` to be non-empty strings.
 
+### Operator hardening
+
+- `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and
+  `business/src/auth/peerSignature.ts` `peerAuthAdminKeyWarning(config)`: one wording for the boot
+  (`config-validation.js` `rqliteAuthWarnings`, new, and `peerAuthWarnings`, now through the helper),
+  `bin/check-config.js` and the `cluster-credentials` setup check (`admin/setupChecks.ts`, after `admin-key`).
+- `bin/platform-config.js` `refusedUntrailed(config, act, force)`: the platform-trail plan of the act asked before
+  the write (core set / unset / prune, set --secret, unset of a secret row, import of secrets or core rows,
+  seed --with-secrets, secrets rekey, signing-keys acts); a failed record after a forced write says so.
+- `bin/access-scope-audit.js`: the `accesses.childClip` verdict through `platformConfig.readerWith`.
+- CI: the PostgreSQL service's superuser is `postgres`; a step creates the role `pryv` (NOSUPERUSER, NOBYPASSRLS,
+  NOCREATEROLE, CREATEDB) and its database, and checks its attributes; `[ACCL9]` reaches a role able to create roles
+  through `PRYV_TEST_PG_ADMIN_USER` / `PRYV_TEST_PG_ADMIN_PASSWORD`.
+- `unindexedWritesGuard.ts`: its comment recommends the `pryv.unindexed_writes` escape (`PGOPTIONS` for
+  `pg_restore`) over `--disable-triggers`. `systemRoutes/common.ts`: the unused `KEY_ONLY` removed.
+- Tests: `[ADCC1]`-`[ADCC2]`, `[RQAW1]`, `[CKRC1]`-`[CKRC2]`, `[ASAPC]`, `[PCK18]` (rewritten: refused, then
+  `--force`).
+
+### Tests: `[AAPR21]` no longer races the PostgreSQL audit engine
+
+- Tests only: `[AAPR21]` asserted that a write issued during the range check of a visit was already done when the
+  record of the cut was due; with the PostgreSQL audit engine that write's round trips (lock, insert, commit) can
+  still be under way then (seen once in CI). The record now waits for the write's own promise; on SQLite the write is
+  still asserted done at that point, and on both the write is asserted chained above the cut.
+
 ### Storage interface: `baseStorage` version 5
 
 - `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the

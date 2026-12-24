@@ -401,6 +401,29 @@ describe('[ACCV] accesses: creator carve-outs carried into child accesses', func
       assert.match(out, /Live sessions exchanged from those shared accesses: 1\./, out);
     });
 
+    it('[ASAPC] the childClip verdict reads this core\'s row of the platform configuration, as the server does', async function () {
+      const pc = require('business/src/platformConfig/index.ts');
+      const db = require('storages').platformDB;
+      const config = await getConfig();
+      const coreId = config.get('core:id') || 'single';
+      const rowKey = pc.coreRowPrefix(coreId) + 'accesses.childClip';
+      const run = () => execFileSync(process.execPath, ['bin/access-scope-audit.js', '--user', username], {
+        cwd: repoRoot,
+        env: { ...process.env, NODE_ENV: process.env.NODE_ENV || 'test', ...childStorageEngineEnv() },
+        encoding: 'utf8'
+      });
+      assert.match(run(), /accesses\.childClip is off on this core\./, 'fixture: no row, the files say off');
+      await db.setPlatformKv(rowKey, JSON.stringify({ value: 'enforce', updatedAt: Date.now(), updatedBy: { kind: 'cli', coreId } }));
+      try {
+        const out = run();
+        assert.match(out, /accesses\.childClip is enforce on this core \(set by the platform configuration; this core's files say off\)\./, out);
+        assert.match(out, /With it, the shared accesses listed above/, out);
+      } finally {
+        await db.deletePlatformKv(rowKey);
+      }
+      assert.match(run(), /accesses\.childClip is off on this core\./, 'the row removed');
+    });
+
     it('[ACCV10F] lists a shared access holding relationshipReach on a scope its creator does not anchor, and counts it as narrowed by accesses.childClip', async function () {
       // An account of its own: the closing counts are this account's.
       const other = cuid();

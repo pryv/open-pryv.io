@@ -41,6 +41,13 @@
 // the API does through each core; each write is recorded in this core's
 // platform trail (admin.cli.coreConfig.*).
 //
+// A write recorded in this core's platform trail (a row of this core, a
+// secret, a re-key, a signing-key act) is refused, nothing written, when this
+// process cannot write that record (the tool run as another OS user than the
+// server, e.g. root in the container): run it as the server's user. `--force`,
+// where the command takes it, writes anyway and says the record is missing
+// (exit 3); `core prune`, `seed --with-secrets` and `core secrets rekey` take none.
+//
 // A key with no row reads the configuration files and the environment, as
 // before; a row replaces that value on every core. `set`, `import` and
 // `revert` refuse a value the boot checks of its area refuse on this core
@@ -84,6 +91,8 @@ const ORPHANS_HINT = '\n(--force does not lift it; --allow-orphans does, recorde
 // Exit status when the write was done but its platform-trail record could not be written.
 const EXIT_RECORD_MISSING = 3;
 let recordsMissing = 0;
+// A write made with --force although its platform-trail record could not be written.
+let writtenUntrailed = false;
 
 const argv = process.argv.slice(2);
 
@@ -485,8 +494,12 @@ async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOr
 async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, force) {
   if (shorten) refuseUnrecordedShortening(config);
   // Removing a row that does not exist changes nothing: no check.
-  const hasRow = pc.isValidKeyName(key) && await pc.getEntry(db, key) != null;
+  const row = pc.isValidKeyName(key) ? await pc.getEntry(db, key) : null;
+  const hasRow = row != null;
   if (hasRow && bootRequiredRefused(pc, key, force)) return 1;
+  // The removal of a secret row is recorded in this core's platform trail.
+  if (hasRow && (pc.isSealed(row.value) || isSecretKey(pc, 'platform', key)) &&
+    refusedUntrailed(config, 'admin.cli.platformConfig.unset', force)) return 1;
   const orphans = hasRow
     ? await orphansGate({ config, db, pc }, new Map([[key, undefined]]), allowOrphans)
     : { ok: true, change: null };
@@ -518,6 +531,8 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, for
 }
 
 async function seedCommand ({ config, db, pc }, keys, allowOrphans, withSecrets) {
+  // The secrets seeded are recorded in this core's platform trail.
+  if (withSecrets && refusedUntrailed(config, 'admin.cli.platformConfig.set', null)) return 1;
   // What the seed would write for the hostings hierarchy (where no row is): checked first.
   const seeded = new Map();
   if (keys == null || keys.includes('hostings')) {
@@ -692,6 +707,12 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
   }
   const orphans = await orphansGate({ config, db, pc }, new Map(Object.keys(entries).includes('hostings') ? [['hostings', entries.hostings]] : []), allowOrphans);
   if (!orphans.ok) {
+    console.error('platform-config: nothing imported.');
+    return 1;
+  }
+  // The secrets and this core's rows are recorded in this core's platform trail.
+  if ((platformSecrets.length > 0 && refusedUntrailed(config, 'admin.cli.platformConfig.set', force)) ||
+    (Object.keys(ownRows).length > 0 && refusedUntrailed(config, 'admin.cli.coreConfig.set', force))) {
     console.error('platform-config: nothing imported.');
     return 1;
   }
@@ -1002,6 +1023,7 @@ async function coreSetCommand (ctx, key, raw, force) {
   const { config, db, pc } = ctx;
   const value = parseValue(raw);
   if (crossCheckRefused((await coreProblems(ctx, key, value)).map((p) => key + ': ' + p), force)) return 1;
+  if (refusedUntrailed(config, 'admin.cli.coreConfig.set', force)) return 1;
   const coreId = thisCoreId(config);
   try {
     const { before, rev } = await coreRows().setCoreEntry(db, coreId, key, value, by(config), writeOptions(config));
@@ -1028,7 +1050,10 @@ function whenAppliedCore (pc, key) {
 
 async function coreUnsetCommand ({ config, db, pc }, key, force) {
   const coreId = thisCoreId(config);
-  if (pc.BOOT_REQUIRED_KEYS.includes(key) && await pc.getCoreEntry(db, coreId, key) != null && bootRequiredRefused(pc, key, force)) return 1;
+  const hasRow = pc.isValidKeyName(key) && await pc.getCoreEntry(db, coreId, key) != null;
+  if (pc.BOOT_REQUIRED_KEYS.includes(key) && hasRow && bootRequiredRefused(pc, key, force)) return 1;
+  // Removing a row that does not exist writes nothing: no record, no check.
+  if (hasRow && refusedUntrailed(config, 'admin.cli.coreConfig.unset', force)) return 1;
   const { before, rev } = await coreRows().unsetCoreEntry(db, coreId, key, by(config), writeOptions(config));
   uncache(config, 'core', key);
   if (before == null) {
@@ -1067,6 +1092,7 @@ async function corePruneCommand ({ config, db, pc }, coreId) {
     console.error('platform-config: refused: core ' + coreId + ' is still registered in the platform (its core-info row): its rows are written through it.');
     return 1;
   }
+  if (refusedUntrailed(config, 'admin.cli.coreConfig.prune', null)) return 1;
   const removed = await coreRows().pruneCore(db, coreId);
   if (removed > 0) {
     await recordCoreAct(config, 'admin.cli.coreConfig.prune', { coreId }, null, null, { removed });
@@ -1074,6 +1100,33 @@ async function corePruneCommand ({ config, db, pc }, coreId) {
   }
   console.log(removed + ' row(s) of core ' + coreId + ' removed.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/**
+ * Before a write whose record goes to this core's platform trail (`act`):
+ * refused (true, nothing written) when this process cannot write that record,
+ * typically the tool run as root while the server runs as another user, so
+ * that no row is written without its record. `force` (the command's --force):
+ * the write goes on, said here and again when the record fails; null: the
+ * command takes no --force, no way around it.
+ */
+function refusedUntrailed (config, act, force) {
+  let plan;
+  try {
+    plan = shellTrail().shellTrailPlan(config, act);
+  } catch (err) {
+    plan = { problem: (err && err.message) || String(err) };
+  }
+  if (plan?.problem == null) return false;
+  if (force === true) {
+    writtenUntrailed = true;
+    console.error('platform-config: written without its platform-trail record (--force): ' + plan.problem + '.');
+    return false;
+  }
+  console.error('platform-config: refused, nothing written: this write is recorded in the platform trail of this core and this process ' +
+    'cannot write it: ' + plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...)' +
+    (force === false ? '; --force writes it without its record.' : '.'));
+  return true;
 }
 
 /** The platform-trail record of a write of the rows of a core (best-effort: a failure is counted, exit 3). */
@@ -1085,8 +1138,13 @@ async function recordCoreAct (config, act, target, before, after, extra = {}) {
     await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target, diff: { before, after }, ...extra });
   } catch (err) {
     recordsMissing++;
-    console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
+    console.error('platform-config: the platform-trail record of the write was not written' + untrailedNote() + ': ' + ((err && err.message) || err));
   }
+}
+
+/** Said with a record that failed after a write made with --force without it. */
+function untrailedNote () {
+  return writtenUntrailed ? ' (written anyway: --force)' : '';
 }
 
 // ------------------------------------------------------------ secrets
@@ -1228,7 +1286,7 @@ async function recordPlatformSecretAct (config, act, key, before, after, extra =
     await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true, ...extra });
   } catch (err) {
     recordsMissing++;
-    console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
+    console.error('platform-config: the platform-trail record of the write was not written' + untrailedNote() + ': ' + ((err && err.message) || err));
   }
 }
 
@@ -1281,6 +1339,7 @@ async function setSecretCommand (ctx, family, args) {
   }
   const problems = family === 'core' ? await coreProblems(ctx, key, value) : await crossCheck(ctx, key, value);
   if (crossCheckRefused(problems.map((p) => key + ': ' + p), args.force)) return 1;
+  if (refusedUntrailed(config, family === 'core' ? 'admin.cli.coreConfig.set' : 'admin.cli.platformConfig.set', args.force)) return 1;
   const coreId = thisCoreId(config);
   const reader = await pc.readerWith(config, db);
   const opts = { ...writeOptions(config), seal: pc.writeSealer(family, coreId, config, (p) => reader.get(p)) };
@@ -1409,6 +1468,9 @@ async function secretsRekeyCommand (ctx, family, args) {
       console.error('platform-config: warning: --force: re-keying while core(s) do not report the root in effect here: ' + list + '.');
     }
   }
+  // `core secrets rekey` takes no --force: no way around it there.
+  if (!args.dryRun && refusedUntrailed(config, family === 'core' ? 'admin.cli.coreConfig.rekey' : 'admin.cli.platformConfig.rekey',
+    family === 'core' ? null : args.force)) return 1;
   const opts = { dryRun: args.dryRun, by: by(config) };
   let done;
   try {
@@ -1488,7 +1550,7 @@ async function recordRekey (config, act, target, record) {
     await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target, secret: true, ...record });
   } catch (err) {
     recordsMissing++;
-    console.error('platform-config: the platform-trail record of the re-key was not written: ' + ((err && err.message) || err));
+    console.error('platform-config: the platform-trail record of the re-key was not written' + untrailedNote() + ': ' + ((err && err.message) || err));
   }
 }
 
@@ -1556,6 +1618,7 @@ async function signingKeysCommand (ctx, args) {
       return 0;
     }
   }
+  if (refusedUntrailed(config, 'admin.cli.oauthSigningKeys.' + args.sub, args.force)) return 1;
   let done;
   try {
     done = await row.signingKeysAct(db, config, coreId, args.sub, by(config), {
@@ -1692,7 +1755,7 @@ async function recordSigningKeysAct (config, act, done) {
     });
   } catch (err) {
     recordsMissing++;
-    console.error('platform-config: the platform-trail record of the act was not written: ' + ((err && err.message) || err));
+    console.error('platform-config: the platform-trail record of the act was not written' + untrailedNote() + ': ' + ((err && err.message) || err));
   }
 }
 
@@ -2038,7 +2101,11 @@ function printUsage (stream) {
     '                    while a change of the key root is declared (warned, recorded in the platform trail);',
     '                    signing-keys generate, promote, retire: act before the waits (a compromised key);',
     '                    signing-keys generate, promote, retire, adopt: act while a change of the key root is',
-    '                    declared; recorded in this core\'s platform trail',
+    '                    declared; recorded in this core\'s platform trail;',
+    '                    a write recorded in this core\'s platform trail (a row of this core, a secret, a',
+    '                    re-key, a signing-key act) when this process cannot write that record (another OS',
+    '                    user than the server\'s, e.g. root in the container), refused without it: written',
+    '                    without its record, exit 3 (run the tool as the server\'s user instead)',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
     '                    row, which the store otherwise only lengthens (the API, the portal and --force',

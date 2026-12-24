@@ -717,6 +717,34 @@ describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () 
       assert.doesNotMatch(res.stdout, /plain http to a host/, block);
     }
   });
+
+  it('[CKRC1] an rqlite platform database without a password is warned; a password or the PostgreSQL platform engine is not', () => {
+    const MISSING = /storages\.engines\.rqlite\.auth\.password is not set: the HTTP API of the platform database \(rqlite\) takes calls without credentials/;
+    for (const config of [BASE, withRqlite(BASE, '      external: true\n')]) {
+      const res = runCheck(config);
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, MISSING);
+    }
+    const withPassword = runCheck(withRqlite(BASE, `      auth:\n        password: ${PASSWORD}\n`));
+    assert.strictEqual(withPassword.status, 0, withPassword.stdout + withPassword.stderr);
+    assert.doesNotMatch(withPassword.stdout, MISSING);
+    const pgPlatform = runCheck(BASE.replace('  base:\n    engine: sqlite\n  series:\n    engine: sqlite\n',
+      '  base:\n    engine: postgresql\n  series:\n    engine: postgresql\n  platform:\n    engine: postgresql\n'));
+    assert.doesNotMatch(pgPlatform.stdout + pgPlatform.stderr, MISSING);
+  });
+
+  it('[CKRC2] a multi-core node still sending the admin key to other cores is warned; a single core or signed calls are not', () => {
+    const ADMIN_KEY_SENT = /core-to-core calls authenticate with the admin key \(cluster\.peerAuth: adminKey, the default\)/;
+    const multi = BASE.replace('dnsLess:\n  isActive: true\n  publicUrl: https://core.example.com/\n',
+      'dnsLess:\n  isActive: false\ndns:\n  domain: example.com\ncore:\n  id: core-a\n  ip: 203.0.113.7\n');
+    assert.notStrictEqual(multi, BASE);
+    const sent = runCheck(withRqlite(multi, TLS));
+    assert.match(sent.stdout + sent.stderr, ADMIN_KEY_SENT);
+    const signed = runCheck(withRqlite(multi, TLS) + 'cluster:\n  peerKey: Zp8tQm3vR6wYk2Ls9dFh4Jn7Bc1Xe5Ga0Ui\n  peerAuth: signed-only\n');
+    assert.doesNotMatch(signed.stdout + signed.stderr, ADMIN_KEY_SENT);
+    const single = runCheck(BASE);
+    assert.doesNotMatch(single.stdout + single.stderr, ADMIN_KEY_SENT);
+  });
 });
 
 describe('[CCIA] bin/check-config.js integrity.algorithm', function () {

@@ -50,7 +50,11 @@
  *
  * Escape hatch, for an operator loading data before its index (a data-only
  * `pg_restore` into an existing schema): `SET pryv.unindexed_writes = 'allow'`
- * in that session (or `pg_restore --disable-triggers`).
+ * in that session, for `pg_restore` through the environment
+ * (`PGOPTIONS='-c pryv.unindexed_writes=allow'`). Any role may set it, the
+ * least-privilege owner role the core runs as included. Prefer it to
+ * `pg_restore --disable-triggers`, which PostgreSQL documents as needing a
+ * superuser in general.
  *
  * Installed at boot, after the tables, under the schema advisory lock
  * (`installUnindexedWritesGuard`): the `users_index` lock function and
