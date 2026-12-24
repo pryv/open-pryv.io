@@ -49,16 +49,7 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
 require('@pryv/boiler').init({
   appName: 'gather-former-series',
@@ -142,7 +133,7 @@ function parseArgs (argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
-    else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else {
+    else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else if (a.startsWith('--config=')) { /* consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }

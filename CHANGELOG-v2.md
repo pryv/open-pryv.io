@@ -34,18 +34,26 @@
   `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
   `--user node`.
 
-### Operator tool: `bin/oauth-client.js --config`
+### The server and the `bin/` tools: `--config`
 
 - Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
   `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
   --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
   configuration. On 2.0.0-rc.112, give the file through the environment instead:
-  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
-  is now refused (exit 1) instead of being silently ignored, by every command and in every form: `--config <file>`,
-  `--config=<file>` (now also accepted by the commands that check their flags) and the environment's `config`. Before,
-  `--config=<missing file>` passed the check and the commands that check no flag (`list`, `show`, `revoke`, `suspend`,
-  `validate`, `revoke-key`, ...) ran on the configuration found without it. `--config` given more than once, which
-  loaded no file at all, is refused too.
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`.
+- Fixed: the server (`bin/master.js`) and every tool in `bin/` that loads the configuration refuse a bad
+  configuration file before anything is opened, instead of running on the configuration found without it (another
+  storage than the core's, possibly another platform): a file that does not exist (or is a directory), `--config`
+  without a file (last, followed by a flag, or `--config=`) and `--config` given more than once (which loaded no file
+  at all), in every form: `--config <file>`, `--config=<file>` and the environment's `config`. Exit 1, or 2 for the
+  tools whose usage errors exit 2 (`admin.js`, `platform-config.js`, `audit-chain.js`, `erasures.js`,
+  `breach-scope.js`). Before, only `--config <missing file>` was refused, and only by the tools that take
+  `--config`: `--config=<missing file>`, a repeated flag and the environment form slipped through (for
+  `bin/oauth-client.js`: `list`, `show`, `revoke`, `suspend`, `validate`, `revoke-key`, ... then ran on that other
+  configuration), and `bin/master.js`, `dns-records.js`, `backup.js`, `bootstrap.js` and `breach-scope.js` checked
+  nothing although the configuration loader reads `--config` for them too. Every tool that takes `--config <file>`
+  now also takes `--config=<file>`. `--config` without a file now says `--config requires a file` (before:
+  `--config: file not found: (missing <file>)`).
 
 ### Access usage counters: a batched call counted once
 
