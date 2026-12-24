@@ -23,6 +23,61 @@ type PlatformLike = import('utils').CoreUrlPlatform & {
 // Lookups that found no account, per client (see routingMissBudget.ts).
 const missBudget = new RoutingMissBudget();
 
+const { isPlatformUnreachable } = require('storages/interfaces/platformStorage/noAnswer.ts');
+
+/** What the fallback reads: the worker's environment and this core's users index (tests replace them). */
+type FallbackDeps = {
+  env: () => NodeJS.ProcessEnv;
+  localUserId: (username: string) => Promise<unknown>;
+  warn: (msg: string) => void;
+};
+let fallbackDeps: FallbackDeps = {
+  env: () => process.env,
+  localUserId: async (username) => await require('storages').usersLocalIndex.getUserId(username),
+  warn: (msg) => { try { require('@pryv/boiler').getLogger('check-user-core').warn(msg); } catch { /* no logger */ } }
+};
+/** A routing read was answered in this process: the fallback is off for good (`localAccountWhileStoreDown`). */
+let routingAnswered = false;
+let fallbackWarned = false;
+
+/**
+ * Whether `username` is served by this core while the platform store does
+ * not answer: only in a worker of a master started on its boot cache
+ * (`PRYV_STORE_DOWN_START`, platformConfig/storeDownStart.ts), only until a
+ * routing read was first answered in this worker, and only for an account of
+ * this core's own users index (by its username). Its routing row cannot be
+ * read, and this core holds the account's data. Residual: an account whose
+ * routing row names another core while its local entry is still here (a core
+ * brought back from an older copy) is served from this core until the store
+ * first answers this worker. One warning per worker at the first use.
+ */
+async function localAccountWhileStoreDown (username: string): Promise<boolean> {
+  if (routingAnswered) return false;
+  const { workerStoreDownSince } = require('business/src/platformConfig/storeDownStart.ts');
+  if (workerStoreDownSince(fallbackDeps.env()) == null) return false;
+  let found: boolean;
+  try {
+    found = (await fallbackDeps.localUserId(username)) != null;
+  } catch {
+    return false;
+  }
+  if (found && !fallbackWarned) {
+    fallbackWarned = true;
+    fallbackDeps.warn('[check-user-core] the platform store does not answer: accounts of this core\'s users index are served without ' +
+      'the placement read (this core started on its boot cache; until the store first answers this worker)');
+  }
+  return found;
+}
+
+/** For tests: replaces what the fallback reads (and forgets the latch and the warning); answers the previous deps. */
+function _setStoreDownFallbackForTests (deps: Partial<FallbackDeps>): FallbackDeps {
+  const previous = fallbackDeps;
+  fallbackDeps = { ...fallbackDeps, ...deps };
+  routingAnswered = false;
+  fallbackWarned = false;
+  return previous;
+}
+
 function unknownNamesPerMinute (): number {
   try {
     return readUnknownNamesPerMinute((key: string) => getConfigUnsafe().get(key));
@@ -119,9 +174,23 @@ async function checkUserCore (req: Request, res: Response, next: NextFunction) {
       if (retryAfter != null) {
         return next(errors.tooManyRequests('Too many requests for unknown usernames from this address. Please retry later.', retryAfter));
       }
-      userCoreId = platform.getUserCoreForRouting != null
-        ? await platform.getUserCoreForRouting(username)
-        : await platform.getUserCore(username);
+      try {
+        userCoreId = platform.getUserCoreForRouting != null
+          ? await platform.getUserCoreForRouting(username)
+          : await platform.getUserCore(username);
+        routingAnswered = true;
+      } catch (err) {
+        // A worker of a core started on its boot cache while the platform
+        // store does not answer: an account of this core's own users index is
+        // served here (as a single core would); any other name still fails
+        // (counted as a miss: a flood of unknown names meets the budget).
+        if (!isPlatformUnreachable(err)) throw err;
+        if (!(await localAccountWhileStoreDown(username))) {
+          if (client != null && perMinute > 0) missBudget.countMiss(client);
+          throw err;
+        }
+        return next();
+      }
       if (userCoreId == null && client != null && perMinute > 0) missBudget.countMiss(client);
     }
     if (userCoreId == null) {
@@ -159,8 +228,8 @@ async function checkUserCore (req: Request, res: Response, next: NextFunction) {
 }
 
 // Test-only handle exposed on the middleware fn.
-type CheckUserCoreFn = typeof checkUserCore & { _resetPlatformCache: typeof _resetPlatformCache; _setPlatformForTests: typeof _setPlatformForTests };
-const checkUserCoreWithReset: CheckUserCoreFn = Object.assign(checkUserCore, { _resetPlatformCache, _setPlatformForTests });
+type CheckUserCoreFn = typeof checkUserCore & { _resetPlatformCache: typeof _resetPlatformCache; _setPlatformForTests: typeof _setPlatformForTests; _setStoreDownFallbackForTests: typeof _setStoreDownFallbackForTests };
+const checkUserCoreWithReset: CheckUserCoreFn = Object.assign(checkUserCore, { _resetPlatformCache, _setPlatformForTests, _setStoreDownFallbackForTests });
 
 export default checkUserCoreWithReset;
-export { _resetPlatformCache, _setPlatformForTests };
+export { _resetPlatformCache, _setPlatformForTests, _setStoreDownFallbackForTests };

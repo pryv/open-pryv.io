@@ -51,16 +51,7 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
 require('@pryv/boiler').init({
   appName: 'events-stamp-backfill',
@@ -179,7 +170,7 @@ function parseArgs (argv) {
         console.error('--page-size needs a positive integer');
         process.exit(1);
       }
-    } else if (a === '--config') { i++; /* consumed by boiler at init */ } else {
+    } else if (a === '--config') { i++; /* consumed by boiler at init */ } else if (a.startsWith('--config=')) { /* consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }

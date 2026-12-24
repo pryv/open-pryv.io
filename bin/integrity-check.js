@@ -39,17 +39,8 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
 // Boiler loads a `--config <file>` itself, above every other scope, as for
 // `bin/master.js`; the extra scope below mirrors the other operator tools in
 // `bin/` (`cmc-scrub-credentials.js`, `reconcile-user-cores.js`).
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
 // Boiler silently skips a missing file: refuse instead of checking the wrong target.
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
 require('@pryv/boiler').init({
   appName: 'integrity-check',
@@ -275,6 +266,7 @@ function parseArgs (argv) {
       case '--config': i++; break; // file consumed by boiler at init
       case '--help': case '-h': args.help = true; break;
       default:
+        if (argv[i].startsWith('--config=')) break; // consumed by boiler at init
         console.error(`Unknown argument: ${argv[i]}`);
         args.help = true;
         args.usageError = true;

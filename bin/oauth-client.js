@@ -38,6 +38,7 @@
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
+const { checkConfigFileOrExit } = require('../components/utils/src/configFileFlag.ts');
 
 // The program runs only when this file is executed (see the end of the file);
 // the command functions are exported for tests, run against a fake platform.
@@ -47,15 +48,13 @@ function main () {
     printUsage(process.stdout);
     process.exit(0);
   }
-  // A core started with `--config <file>` runs this tool with the same
-  // `--config <file>`: boiler loads it, above the other scopes, but silently
-  // skips a missing file; refuse instead of acting on another core's storage.
-  const i = argv.indexOf('--config');
-  if (i !== -1 && (argv[i + 1] == null || argv[i + 1].startsWith('-') ||
-      !require('node:fs').existsSync(path.resolve(process.cwd(), argv[i + 1])))) {
-    console.error('--config: file not found: ' + (argv[i + 1] ?? '(missing <file>)'));
-    process.exit(1);
-  }
+  // A core started with `--config <file>` runs this tool with the same file:
+  // boiler loads it as the core does (below override-config.yml, the arguments
+  // and the environment). A missing file, a flag without a file or given
+  // twice (also as `--config=<file>` or the environment's `config`) is refused
+  // before boiler starts, for every command, instead of acting on another
+  // core's storage.
+  checkConfigFileOrExit(argv);
   initBoiler();
   run();
 }
@@ -1159,7 +1158,7 @@ const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure
   'can-exchange-access', 'account-binding'];
 
 // Flags every command takes: `--config <file>`, the configuration file the
-// core is started with (boiler loads it, see main()).
+// core is started with (boiler loads it, checked in main()).
 const GLOBAL_VALUES = ['config'];
 
 function checkFlags (args, command, known) {
@@ -2029,7 +2028,10 @@ function parseArgs (argv) {
   result.command = argv[i++] ?? null;
   while (i < argv.length) {
     const arg = argv[i++];
-    if (arg.startsWith('--')) {
+    if (arg.startsWith('--config=')) {
+      // the form boiler also reads (main() checks the file)
+      result.flagsScalar.config = arg.slice('--config='.length);
+    } else if (arg.startsWith('--')) {
       const key = arg.slice(2);
       const val = (i < argv.length && !argv[i].startsWith('--')) ? argv[i++] : true;
       if (val === true) {
@@ -2077,7 +2079,7 @@ function printUsage (stream) {
     '  node bin/oauth-client.js refresh-metadata <url|key>\n' +
     '  node bin/oauth-client.js template-from <clientId>\n\n' +
     'Every command takes --config <file>: the configuration file the core is\n' +
-    'started with (a missing file is refused).\n\n' +
+    'started with (or --config=<file>, given once; a missing file is refused).\n\n' +
     'Metadata-document clients (oauth.clientMetadataDocuments): a client named by\n' +
     'the https URL of its client metadata document is stored under a derived key\n' +
     '(url~...); show, revoke, suspend, resume and purge-grants take the URL or the\n' +

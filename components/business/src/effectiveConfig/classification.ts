@@ -275,6 +275,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['platform.configStore.localOnly', P, c],
   ['platform.configStore.cacheFile', P, c],
   ['platform.configStore.secrets', P, c],
+  ['platform.configStore.startWithoutStore', P, c],
 
   ['letsEncrypt.enabled', P, p],
   ['letsEncrypt.email', P, p],

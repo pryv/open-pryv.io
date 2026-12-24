@@ -34,16 +34,7 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
 
 // Multi-core joiners carry their storage config in a host-config file, layered
 // on top via `--config` as bin/master.js does.
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(2);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2), 2);
 
 const args = parseArgs(process.argv.slice(2));
 
@@ -208,6 +199,8 @@ function parseArgs (argv) {
       out.limit = v;
     } else if (a === '--config') {
       i++;
+    } else if (a.startsWith('--config=')) {
+      // consumed by boiler at init
     } else {
       fail(`Unknown argument: ${a}`);
     }

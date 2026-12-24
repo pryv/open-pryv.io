@@ -243,6 +243,12 @@ describe('[PSRW] secrets in the platform store through the API', function () {
       assert.deepEqual(pc.seedCandidate(config, 'oauth.signingKeys'), { skip: 'no local value' });
       assert.deepEqual(pc.seedCandidate(config, 'oauth.extensionOptions'), { skip: 'no local value' });
     });
+    // The smtp block repeated with its auth as shipped: an object whose every leaf is empty is no credential.
+    await withMemoryConfig({ ...keys, 'services:email:smtp:auth': { user: '', pass: '' } }, async () => {
+      assert.deepEqual(pc.operatorLocal(config, 'services:email:smtp:auth'), { user: '', pass: '' });
+      noFilesValue(await views([AUTH_KEY]));
+      assert.deepEqual(pc.seedCandidate(config, AUTH_KEY, 'core'), { skip: 'no local value' });
+    });
     // A value of this core's files: shown by its fingerprint, what this core uses.
     await withMemoryConfig({ ...keys, 'oauth:extensionOptions': { psdf: 'v-' + CANARY } }, async () => {
       const view = (await views(['oauth.extensionOptions']))['oauth.extensionOptions'];

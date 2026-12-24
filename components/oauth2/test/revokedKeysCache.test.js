@@ -85,6 +85,33 @@ describe('[RJKT10] revokedKeysCache', () => {
     assert.equal(p.listCalls, callsAfterError);
   });
 
+  it('[RKFC1] fail-closed before any load succeeded (a process started while the platform store does not answer): the read error is thrown, within the TTL too, until a load succeeds', async () => {
+    const p = fakePlatform();
+    p.revoke(JKT);
+    p.throwOnList = true;
+    await assert.rejects(cache.isKeyRevoked(p, JKT2, 30, 1_000), /platform down/);
+    await assert.rejects(cache.isKeyRevoked(p, JKT2, 30, 5_000), /platform down/, 'within the TTL: no read, still refused');
+    assert.equal(p.listCalls, 1);
+    p.throwOnList = false;
+    assert.equal(await cache.isKeyRevoked(p, JKT, 30, 40_000), true, 'loaded once the store answers');
+    assert.equal(await cache.isKeyRevoked(p, JKT2, 30, 40_000), false);
+  });
+
+  it('[RKFC2] the revoked clients and a client\'s status: the same, fail-closed before any read succeeded, the last known kept after', async () => {
+    const clients = require('../src/revokedClientsCache.ts');
+    clients._resetForTests();
+    const down = { async listPlatformKvEntries () { throw new Error('platform down'); }, async getPlatformKv () { throw new Error('platform down'); } };
+    await assert.rejects(clients.getRevokedAt(down, 'rkfc-client', 30, 1_000), /platform down/);
+    await assert.rejects(clients.getClientStatus(down, 'rkfc-client', 30, 1_000), /platform down/);
+    const up = { async listPlatformKvEntries () { return []; }, async getPlatformKv () { return null; } };
+    assert.equal(await clients.getRevokedAt(up, 'rkfc-client', 30, 40_000), null);
+    assert.equal(await clients.getClientStatus(up, 'rkfc-client', 30, 40_000), null);
+    // known now: a later failure keeps them
+    assert.equal(await clients.getRevokedAt(down, 'rkfc-client', 30, 80_000), null);
+    assert.equal(await clients.getClientStatus(down, 'rkfc-client', 30, 80_000), null);
+    clients._resetForTests();
+  });
+
   it('[RJKT10e] _resetForTests forces a cold reload', async () => {
     const p = fakePlatform();
     p.revoke(JKT);

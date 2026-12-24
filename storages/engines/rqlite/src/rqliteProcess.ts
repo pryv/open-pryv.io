@@ -100,6 +100,13 @@ interface RqliteOpts {
   /** The credentials file passed to `-auth` (computed by `start()`; `buildArgs` stays pure). */
   authFile?: string | null;
   readyTimeoutMs?: number;
+  /**
+   * A start that may go on without a leader (a core starting on its boot
+   * cache): after the readiness budget, a node holding Raft state that does
+   * not join and answers `/readyz?noleader` is taken as started (`start`
+   * resolves `{ leader: false }`). An rqlited that exits is fatal whatever.
+   */
+  mayStartWithoutLeader?: boolean;
   /** Resolves `lsc.<domain>` to its IPv4 addresses (tests); `dns.promises.resolve4` by default. */
   resolveLsc?: (name: string) => Promise<string[]>;
   /**
@@ -735,7 +742,7 @@ function resolveReadyTimeoutMs (value: unknown): number {
   return n;
 }
 
-async function start (opts: RqliteOpts): Promise<void> {
+async function start (opts: RqliteOpts): Promise<{ leader: boolean }> {
   const {
     binPath,
     dataDir,
@@ -929,10 +936,15 @@ async function start (opts: RqliteOpts): Promise<void> {
     rqliteChild = null;
   });
 
-  // Wait for HTTP API to become ready
+  // Wait for HTTP API to become ready. Without a leader only for a node that
+  // was already part of the platform and does not join (`mayStartWithoutLeader`).
   let elapsedMs: number;
+  let leader = true;
   try {
-    elapsedMs = await Promise.race([waitForReady(httpUrl, readyTimeoutMs, warn, undefined, authHeader), earlyExit]);
+    const ready = await Promise.race([waitForStore(httpUrl, readyTimeoutMs, warn, authHeader,
+      { mayStartWithoutLeader: opts.mayStartWithoutLeader === true && raftState && !joining }), earlyExit]);
+    elapsedMs = ready.elapsedMs;
+    leader = ready.leader;
   } finally {
     child.removeListener('exit', onEarlyExit);
     child.removeListener('error', onSpawnError);
@@ -970,7 +982,12 @@ async function start (opts: RqliteOpts): Promise<void> {
   }
   // Ready: the join (if any) is done, the data dir now holds this node's state.
   if (joining) fs.rmSync(joinPendingFile, { force: true });
-  log(`rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
+  if (leader) {
+    log(`rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
+  } else {
+    warn(`rqlited is up without a leader after ${formatSeconds(elapsedMs)} (the other cores unreachable?): starting on the boot cache`);
+  }
+  return { leader };
 }
 
 /**
@@ -1093,20 +1110,74 @@ async function waitForReady (httpUrl: string, timeoutMs: number, warn: (msg: str
   throw new Error(`rqlited did not become ready within ${timeoutMs}ms (${readyzUrl}). If this node needs longer to start, raise storages.engines.rqlite.readyTimeoutMs.`);
 }
 
+/** How a readiness wait ended: `leader` false when the start may go on without one (`waitForStore`). */
+type StoreReadiness = { leader: boolean; reachable: boolean; elapsedMs: number };
+
+/** The probes of `/readyz?noleader` after the budget, and the pause between two. */
+const NOLEADER_PROBES = 3;
+const NOLEADER_PROBE_PAUSE_MS = 500;
+
+/**
+ * `waitForReady`, then, when the whole budget passed without a leader and
+ * `mayStartWithoutLeader` is set (a core starting on its boot cache, see
+ * `bin/master.js`): a node that answers `/readyz?noleader` (its store is
+ * open, the other cores are out of reach) resolves `{ leader: false,
+ * reachable: true }`; with `external`, an rqlited that does not answer at all
+ * resolves `{ leader: false, reachable: false }` (this core does not own that
+ * process, it may come back). Credentials refused (401) throw at once, as
+ * any other case throws the readiness error. The whole budget is spent first:
+ * a healthy cluster elects within seconds and must never be taken for a
+ * store that does not answer.
+ */
+async function waitForStore (httpUrl: string, timeoutMs: number, warn: (msg: string) => void, authHeader: string | null,
+  opts: { mayStartWithoutLeader?: boolean; external?: boolean; pollIntervalMs?: number; probePauseMs?: number } = {}): Promise<StoreReadiness> {
+  const started = Date.now();
+  try {
+    const elapsedMs = await waitForReady(httpUrl, timeoutMs, warn, opts.pollIntervalMs, authHeader);
+    return { leader: true, reachable: true, elapsedMs };
+  } catch (err) {
+    if (opts.mayStartWithoutLeader !== true || /\(HTTP 401\)/.test((err as Error).message)) throw err;
+    let answered = false;
+    for (let i = 0; i < NOLEADER_PROBES; i++) {
+      let status: number | null = null;
+      try {
+        const res = await fetch(httpUrl + '/readyz?noleader', { headers: authHeaders(authHeader), signal: AbortSignal.timeout(2000) });
+        await res.text();
+        status = res.status;
+      } catch { /* no answer */ }
+      if (status === 401) throw new Error(authRefusedMessage(authHeader != null) + ` (${httpUrl}/readyz?noleader)`);
+      if (status === 200) return { leader: false, reachable: true, elapsedMs: Date.now() - started };
+      if (status != null) answered = true;
+      await new Promise((resolve) => setTimeout(resolve, opts.probePauseMs ?? NOLEADER_PROBE_PAUSE_MS));
+    }
+    if (opts.external === true && !answered) return { leader: false, reachable: false, elapsedMs: Date.now() - started };
+    throw err;
+  }
+}
+
 /**
  * Wait for an external (not managed by us) rqlite instance to be ready.
  * `timeoutMs` may be undefined (config key absent) and is resolved the
- * same way as for the managed process.
+ * same way as for the managed process. `opts.mayStartWithoutLeader`: see
+ * `waitForStore`.
  */
 async function waitForExternal (url: string, timeoutMs: number | undefined, log: (msg: string) => void, warn: (msg: string) => void = log,
-  authHeader: string | null = null): Promise<void> {
-  const elapsedMs = await waitForReady(url, resolveReadyTimeoutMs(timeoutMs), warn, undefined, authHeader);
-  log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
+  authHeader: string | null = null, opts: { mayStartWithoutLeader?: boolean } = {}): Promise<{ leader: boolean; reachable: boolean }> {
+  const ready = await waitForStore(url, resolveReadyTimeoutMs(timeoutMs), warn, authHeader,
+    { mayStartWithoutLeader: opts.mayStartWithoutLeader === true, external: true });
+  if (ready.leader) {
+    log(`External rqlited HTTP API ready in ${formatSeconds(ready.elapsedMs)}`);
+  } else {
+    warn(ready.reachable
+      ? `the external rqlited at ${url} answers without a leader after ${formatSeconds(ready.elapsedMs)} (the other cores unreachable?): starting on the boot cache`
+      : `the external rqlited at ${url} did not answer within ${formatSeconds(ready.elapsedMs)}: starting on the boot cache`);
+  }
+  return { leader: ready.leader, reachable: ready.reachable };
 }
 
 export {
   start, stop, isRunning, startOptionsFromConfig, answersAt, ownRqlitedFacts, ownRqlitedStartRefusal, waitForExternal,
-  waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode,
+  waitForReady, waitForStore, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode,
   joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE,
   DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS
 };

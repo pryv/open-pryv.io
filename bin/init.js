@@ -1235,6 +1235,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 # #     cacheFile: /app/data/platform-config-cache.json   # the boot cache, an absolute path (default: beside the user data root; false: none)
 # #     secrets: true         # false: no secret row of the platform store applied, written through or cached on this core
+# #     startWithoutStore: true   # false: a restart while the platform store does not answer waits for it instead of starting on the boot cache
 # # core.secretsKey (written above, generated): seals this core's own secrets in
 # # the platform store (its SMTP credential, a region's SMS provider); only this
 # # core holds it. Back it up with this file; without it those secrets are set

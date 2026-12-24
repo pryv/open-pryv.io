@@ -393,6 +393,55 @@ describe('[PCR] the rows of one core through the API', function () {
     assert.equal((await get('/history')).body.entries.length, 0);
   });
 
+  it('[PCR14] history: an entry kept in clear for a key now sensitive, secret or unknown is served masked and not revertible', async () => {
+    const LATER = {
+      ...CORE,
+      'pcr.token': { schema: { type: 'string', maxLength: 50 }, appliesAt: 'live', sensitive: true, capability: 'coreConfig' },
+      'pcr.sealed': { schema: { type: 'string', maxLength: 50 }, appliesAt: 'live', sensitive: true, secret: true, capability: 'coreConfig' }
+    };
+    const rev = (await pc.currentRev(db)) + 1000;
+    const historyRow = pc.CORE_HISTORY_PREFIX + coreId + '/' + String(rev).padStart(12, '0');
+    const clear = (value) => ({ value });
+    await db.setPlatformKv(historyRow, JSON.stringify({
+      rev,
+      at: Date.now(),
+      updatedBy: { kind: 'cli', coreId },
+      coreId,
+      changes: [
+        { key: 'pcr.token', before: null, after: clear('clear-token-6114') },
+        { key: 'pcr.sealed', before: clear('clear-sealed-6115'), after: null },
+        { key: 'pcr.platformOnly', before: clear('clear-gone-6116'), after: null },
+        { key: 'pcr.size', before: null, after: clear(12) }
+      ]
+    }));
+    pc.setCoreSchemaForTests(LATER);
+    // A fingerprint key (the test value of auth.filesReadTokenSecret is refused as one).
+    try {
+      await withInjectedConfig({ auth: { filesReadTokenSecret: 'history-mask-k7Qz9Lw2Xc4Vb8Nm1Pr6Ts3Yh5Jd0Fg' } }, () => pcr14(rev));
+    } finally {
+      pc.setCoreSchemaForTests(CORE);
+    }
+  });
+
+  async function pcr14 (rev) {
+    const res = await get('/history');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const entry = res.body.entries.find((h) => h.rev === rev);
+    const [sensitive, secret, unknown, plain] = entry.changes;
+    for (const needle of ['clear-token-6114', 'clear-sealed-6115', 'clear-gone-6116']) assert.ok(!JSON.stringify(entry).includes(needle), needle);
+    // The keyed fingerprint the write path records (writeOptionsFor).
+    const { fingerprint } = require('api-server/src/methods/helpers/platformConfigShared.ts').writeOptionsFor(config);
+    assert.equal(typeof fingerprint('pcr.token', 'x'), 'string', 'a fingerprint key is set');
+    assert.deepEqual(sensitive.after, { set: true, fingerprint: fingerprint('pcr.token', 'clear-token-6114') });
+    assert.deepEqual({ revertible: sensitive.revertible, why: /sensitive/.test(sensitive.notRevertible) }, { revertible: false, why: true });
+    assert.deepEqual(secret.before, { set: true, fingerprint: fingerprint('pcr.sealed', 'clear-sealed-6115') });
+    assert.deepEqual({ revertible: secret.revertible, why: /sensitive/.test(secret.notRevertible) }, { revertible: false, why: true });
+    // A platform key without perCore is no key of a core's rows: only that it changed.
+    assert.deepEqual(unknown.before, { set: true });
+    assert.deepEqual({ revertible: unknown.revertible, why: /not a per-core key/.test(unknown.notRevertible) }, { revertible: false, why: true });
+    assert.deepEqual(plain.after, { value: 12 }, 'a key that is not sensitive is shown');
+  }
+
   it('[COID2] a core whose core.id is off the store\'s core id pattern: every per-core read and write is 400 invalid-operation naming core.id, nothing is written; the platform list still answers', async () => {
     // Set in the memory scope (where config.set() writes, above every injected
     // scope): an earlier file of the same process may have left a core.id

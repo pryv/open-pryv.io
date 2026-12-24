@@ -113,17 +113,8 @@ if (argv.includes('--help') || argv.includes('-h')) {
 
 // Boiler loads a `--config <file>` itself, above every other scope, as for
 // `bin/master.js`; the extra scope below mirrors `bin/integrity-check.js`.
-const configFileArg = (() => {
-  const i = argv.indexOf('--config');
-  return i !== -1 && argv[i + 1] != null ? argv[i + 1] : null;
-})();
 // Boiler silently skips a missing file: refuse instead of acting on the wrong storage or key.
-if (argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !fs.existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(argv);
 
 require('@pryv/boiler').init({
   appName: 'access-tokens',
@@ -375,7 +366,7 @@ function parseArgs (list) {
     if (a === '--yes') out.yes = true;
     else if (a === '--from-key-root-previous') out.fromKeyRootPrevious = true;
     else if (a === '--config') i++; // read before boiler init
-    else if (a === '--previous-key-file') {
+    else if (a.startsWith('--config=')) { /* read before boiler init */ } else if (a === '--previous-key-file') {
       out.previousKeyFile = list[++i];
       if (out.previousKeyFile == null) throw new Error('--previous-key-file requires a path');
     } else if (!a.startsWith('--') && out.command == null) out.command = a;

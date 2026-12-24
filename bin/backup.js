@@ -52,6 +52,10 @@ if (process.argv.slice(2).some((arg) => arg === '--help' || arg === '-h')) {
   process.exit(0);
 }
 
+// Boiler also reads `--config <file>` and the environment's `config`: a
+// missing file is refused instead of silently skipped.
+require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
+
 // Initialize boiler with the api-server's config plugins, except serviceInfo,
 // public-url and config-validation: the configuration is not checked as the
 // boot checks it.

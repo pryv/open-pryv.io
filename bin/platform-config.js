@@ -110,10 +110,9 @@ try {
   process.exit(2);
 }
 
-if (args.config != null && !fs.existsSync(path.resolve(process.cwd(), args.config))) {
-  console.error(`--config: file not found: ${args.config}`);
-  process.exit(2);
-}
+// Boiler silently skips a missing file, and loads none from a repeated flag:
+// refused (also as `--config=<file>` or the environment's `config`).
+require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(argv, 2);
 
 require('@pryv/boiler').init({
   appName: 'platform-config',
@@ -1903,6 +1902,7 @@ function parseArgs (list) {
     };
     if (a === '--keys') out.keys = value().split(',').map((s) => s.trim()).filter((s) => s !== '');
     else if (a === '--config') out.config = value();
+    else if (a.startsWith('--config=')) out.config = a.slice('--config='.length);
     else if (a === '--force') out.force = true;
     else if (a === '--shorten-ledger-retention') out.shortenLedgerRetention = true;
     else if (a === '--allow-orphans') out.allowOrphans = true;

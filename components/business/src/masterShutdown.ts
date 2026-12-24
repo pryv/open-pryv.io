@@ -21,7 +21,7 @@
  *     (timers, ACME, DNS);
  *  2. wait for the workers to exit (bounded; SIGKILL the ones left);
  *  3. stop rqlited and wait for it to exit (it has its own SIGKILL fallback);
- *  4. exit(0).
+ *  4. exit(0), or the code given (a core that stops itself on a refusal: 1).
  *
  * An overall deadline forces exit(1) if a step hangs. The defaults fit in a
  * 30 s supervisor stop timeout: up to 2 s for the master's services, 5 s for
@@ -60,8 +60,8 @@ interface MasterShutdownOpts {
 }
 
 interface MasterShutdown {
-  /** Runs the sequence once; later calls are no-ops. */
-  shutdown (signal: string): Promise<void>;
+  /** Runs the sequence once, then exits with `exitCode` (default 0); later calls are no-ops. */
+  shutdown (signal: string, exitCode?: number): Promise<void>;
   /** To call on every cluster `exit` (and `disconnect`) event. */
   onWorkerExit (): void;
   isShuttingDown (): boolean;
@@ -114,7 +114,7 @@ function createMasterShutdown (opts: MasterShutdownOpts): MasterShutdown {
     if (onAllWorkersGone != null && liveWorkers().length === 0) onAllWorkersGone();
   }
 
-  async function shutdown (signal: string): Promise<void> {
+  async function shutdown (signal: string, exitCode: number = 0): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`Received ${signal}, shutting down workers...`);
@@ -163,7 +163,7 @@ function createMasterShutdown (opts: MasterShutdownOpts): MasterShutdown {
       clearTimeout(deadline);
     }
     log('Master exiting');
-    exit(0);
+    exit(exitCode);
   }
 
   return {
