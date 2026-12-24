@@ -153,8 +153,9 @@ holder; `bin/bootstrap.js remove-core` takes a core out of the cluster.
   routing rows and unique fields stay, the report says so). The removal is known to this CA holder only: the report
   names every other core that holds the CA, to run it there too.
 - Idempotent: when the Raft leader cannot be reached the other steps are done, the Raft one is reported not done (exit
-  status 2) and running the command again finishes it; exit status 3 when every step is done but the trail record
-  could not be written.
+  status 2) and running the command again finishes it, also when an earlier run removed the core-info row and then
+  failed on its DNS name or `lsc` (the CA holder keeps that the id was a core, with its IP); exit status 3 when every
+  step is done but the trail record could not be written.
 - **What it does not undo**, and says so: the removed host keeps the platform secrets it received at its join (rotate
   them unless the host is wiped under your control) and its node certificate until its end (at most
   `cluster.ca.nodeCertDays`, or up to a year for a certificate issued by an earlier release), with which it can still

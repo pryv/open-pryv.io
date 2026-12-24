@@ -189,9 +189,12 @@ reissue, the removal, and the tests across them.
   written), `removeRaftNode` (`/nodes?nonvoters` then `DELETE /remove` on this core's rqlite HTTP API with its
   credentials, object or list form of `/nodes`, redirects not followed: a 3xx is `notForwarded` with the leader's
   node id from `/nodes`; never throws, `failed` with the reason; `wasLeader` on a removal), then, only for a core
-  known to the platform (its row, a ledger entry or root, a token entry, or the Raft node),
-  `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP and `--ip`, else
-  `rows.status: 'not-a-core'`);
+  known to the platform (its row, a ledger entry or root, a `removed` note of an earlier run, a token entry, or the
+  Raft node), `NodeCertLedger.noteRemoved` (the id and its IPs kept on the denied entry, cleared by the join that lifts
+  the deny) then `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP, `--ip` and the IPs
+  noted, else `rows.status: 'not-a-core'`: a run cut after the row was deleted is finished by the next one);
+  `DnsServer`'s service names are read from `coreIdentity.DNS_SERVICE_NAMES`; `repairBeforeStart` logs a warning
+  before it waits for a held lock on `node.crt`;
   `otherCaHolders` (other `caHolder` core-info rows, named in the report); `accounts: null` reported as not checked;
   `removeCoreRecord` (the trail record: core id, deny time, counts, step outcomes, the fingerprints and end of the
   certificates still valid, never a token or an address) and `removeCoreReport` (the operator's lines). Trail act

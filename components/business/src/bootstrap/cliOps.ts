@@ -626,7 +626,10 @@ interface RemoveCoreOpts {
  *    (`DnsRegistration.unregisterNewCore` with `evenIfJoined`), only for a
  *    core known to the platform (its row, the ledger, the token store or
  *    Raft knows the id): the DNS record of a name that is no core's is
- *    never touched (`rows.status: 'not-a-core'`).
+ *    never touched (`rows.status: 'not-a-core'`). The ledger keeps that the
+ *    id was a core, with its IPs (`NodeCertLedger.noteRemoved`), before the
+ *    rows are touched: a run cut after the row is deleted is finished by the
+ *    next one.
  *
  * Refused before anything is done: a core id outside the grammar or one the
  * DNS answers itself (`lsc`, `reg`, `access`, `mfa`), this core's own id, a
@@ -684,20 +687,25 @@ async function removeCore (opts: RemoveCoreOpts) {
   // 3. Its Raft node.
   const raft = await removeRaftNode({ rqliteBaseUrl, coreId, authHeader, fetchImpl });
 
-  // A core known to this platform: its row, the ledger, the token store or Raft
+  // A core known to this platform: its row, the ledger (a certificate, or an
+  // earlier run of remove-core that found it a core), the token store or Raft
   // knows the id. Only then are the DNS records of that name the core's.
   const tokensKnow = tokens.status === 'done' && tokens.revoked + tokens.closed + tokens.alreadyClosed + tokens.used > 0;
-  const ledgerKnows = ledgerBefore != null && (ledgerBefore.certs.length > 0 || ledgerBefore.root != null);
+  const removedBefore = ledgerBefore?.removed ?? null;
+  const ledgerKnows = ledgerBefore != null && (ledgerBefore.certs.length > 0 || ledgerBefore.root != null || removedBefore != null);
   const known = rowBefore != null || ledgerKnows || tokensKnow || raft.status === 'removed';
 
-  // 4. Its rows and DNS entries.
+  // 4. Its rows and DNS entries; the IPs an earlier run found are taken out of `lsc` too.
   const rowIp = typeof rowBefore?.ip === 'string' && rowBefore.ip.length > 0 ? rowBefore.ip : null;
-  const ips = [...new Set([rowIp, ip].filter((x): x is string => x != null))];
+  const ips = [...new Set([rowIp, ip, ...(removedBefore?.ips ?? [])].filter((x): x is string => x != null))];
   let rowsStep: RowsStep;
   if (!known) {
     rowsStep = { status: 'not-a-core' };
   } else {
     try {
+      // Written before the rows are touched: a run cut after the row is
+      // deleted leaves the next one what it needs to finish (DNS, lsc).
+      ledger.noteRemoved(coreId, ips);
       let out = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip: ips[0] ?? null, evenIfJoined: true });
       const coreInfoDeleted = out.coreInfoDeleted;
       const perCoreDeleted = out.perCoreDeleted;
@@ -993,7 +1001,8 @@ function issueHolderCert ({ ca, ledgerPath, coreId, ip, hostname }: { ca: Instan
     () => ca.signCsr({ csrPem, coreId, ip, hostname }));
   if (!issued.ok) {
     throw new Error(`init-ca-holder: the node certificate ledger ${ledgerPath} refuses core "${coreId}" (${issued.reason}: ` +
-      'it was removed from the cluster with remove-core); nothing written to the TLS directory');
+      'it was removed from the cluster with remove-core); nothing written to the TLS directory (the cluster CA is kept, ' +
+      'created by this run when there was none)');
   }
   return { certPem: issued.cert.certPem, keyPem };
 }

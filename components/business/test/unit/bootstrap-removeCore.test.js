@@ -203,12 +203,13 @@ describe('[RMCORE] remove-core', function () {
     assert.equal(second.deniedAt, first.deniedAt, 'the date of the first removal');
     assert.deepEqual(second.tokens, { status: 'done', revoked: 0, closed: 0, alreadyClosed: 1, used: 1 });
     assert.deepEqual(second.raft, { status: 'absent' });
-    assert.deepEqual(second.rows, { status: 'done', coreInfoDeleted: false, perCoreDeleted: false, ips: [], lscIpsAfter: ['203.0.113.1'] });
+    // The IP the first run found is remembered by the ledger.
+    assert.deepEqual(second.rows, { status: 'done', coreInfoDeleted: false, perCoreDeleted: false, ips: ['203.0.113.7'], lscIpsAfter: ['203.0.113.1'] });
     assert.equal(rqlite.removes().length, 1, 'one Raft removal in all');
     const report = cliOps.removeCoreReport(second).join('\n');
     assert.match(report, /denied since/);
     assert.match(report, /not in the Raft configuration/);
-    assert.match(report, /no IP known: pass --ip/);
+    assert.doesNotMatch(report, /no IP known: pass --ip/);
 
     const never = await cliOps.removeCore({ platformDB: fakeDB(), caDir, tokensPath, coreId: 'core-z', rqliteBaseUrl: RQLITE, fetchImpl: fakeRqlite({}).fetchImpl, now });
     assert.equal(never.found, false);
@@ -582,6 +583,50 @@ describe('[RMCORE] remove-core', function () {
     const unchecked = await cliOps.removeCore({ platformDB: noList, caDir, tokensPath, coreId: 'core-y', rqliteBaseUrl: RQLITE, fetchImpl: fakeRqlite({}).fetchImpl, now });
     assert.equal(unchecked.accounts, null);
     assert.match(cliOps.removeCoreReport(unchecked).join('\n'), /accounts {5}: not checked/);
+  });
+
+  // Mutation caught: a second run answering not-a-core for a core whose row the first run deleted (no ledger note).
+  it('[RMCRF] a core of an earlier release (no certificate in the ledger, no token), the DNS step failing after its row is deleted: a second run still removes its DNS record and its IP from lsc', async () => {
+    const db = fakeDB({
+      cores: {
+        'core-a': { id: 'core-a', ip: '203.0.113.1', available: true, release: '2.0.0' },
+        'core-b': { id: 'core-b', ip: '203.0.113.7', available: true, release: '1.9.3' }
+      },
+      dns: { 'core-b': { a: ['203.0.113.7'] }, lsc: { a: ['203.0.113.1', '203.0.113.7'] } }
+    });
+    const deleteDnsRecord = db.deleteDnsRecord;
+    let failures = 1;
+    db.deleteDnsRecord = async (sub) => {
+      if (sub === 'core-b' && failures-- > 0) throw new Error('platform store unreachable');
+      return deleteDnsRecord(sub);
+    };
+    const rqlite = fakeRqlite({ 'core-a': { voter: true, leader: true }, 'core-b': { voter: true } });
+    const first = await remove(db, rqlite);
+    assert.equal(first.rows.status, 'failed');
+    assert.match(first.rows.error, /platform store unreachable/);
+    assert.equal(first.complete, false);
+    assert.equal(db._coreInfos.has('core-b'), false, 'the row was deleted before the failure');
+    assert.deepEqual(ledger.get('core-b').removed, { ips: ['203.0.113.7'] }, 'the ledger keeps that it was a core, with its IP');
+
+    const second = await remove(db, rqlite, { now: now + 1000 });
+    assert.equal(second.found, true);
+    assert.deepEqual(second.raft, { status: 'absent' });
+    assert.deepEqual(second.rows, { status: 'done', coreInfoDeleted: false, perCoreDeleted: true, ips: ['203.0.113.7'], lscIpsAfter: ['203.0.113.1'] });
+    assert.equal(second.complete, true);
+    assert.equal(db._dns.has('core-b'), false);
+    assert.deepEqual(db._dns.get('lsc'), { a: ['203.0.113.1'] });
+    assert.doesNotMatch(cliOps.removeCoreReport(second).join('\n'), /not a core known/);
+
+    // A join that lifts the deny (a token minted after it) clears the note with it.
+    const keyHash = NodeKey.checkRequest(csrPem, { coreId: 'core-b' }).keyHash;
+    const joinedAgain = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, tokenIssuedAt: now + 2000, now: now + 3000 },
+      () => ca.signCsr({ csrPem, coreId: 'core-b', ip: '203.0.113.9', hostname: null, days: 30 }));
+    assert.equal(joinedAgain.ok, true);
+    assert.equal(ledger.get('core-b').denied, null);
+    assert.equal('removed' in ledger.get('core-b'), false);
+    // Nothing for an id not denied.
+    ledger.noteRemoved('core-q', ['203.0.113.50']);
+    assert.equal(ledger.get('core-q'), null);
   });
 
   it('[RMCRA] bin/bootstrap.js remove-core: needs a core id, refuses a flag it does not take and a stray argument; its usage text is printed', function () {

@@ -55,7 +55,8 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  *     "cores": {
  *       "<coreId>": {
  *         "certs": [{ "fingerprint", "serial", "notAfter", "parent", "parentNotAfter", "keyHash", "issuedAt", "root", "certPem"? }],
- *         "denied": null | { "at": 1713090000000 },
+ *         "denied": null | { "at": 1713090000000, "last"? },
+ *         "removed"?: { "ips": ["203.0.113.7"] },
  *         "root": null | "<fingerprint of the live root>"
  *       }
  *     }
@@ -89,6 +90,12 @@ export interface LedgerCore {
   certs: LedgerCert[];
   /** `at`: the first deny (reported); `last`: the latest one (a join lifts the deny only with a token minted after it). */
   denied: { at: number; last?: number } | null;
+  /**
+   * Set by `remove-core` for a denied id it found to be a core of the
+   * platform, with the IPs it had: a later run still removes its DNS record
+   * and its IPs from `lsc` once its core-info row is gone. Cleared with the deny.
+   */
+  removed?: { ips: string[] };
   /** The live root: the certificate of the last join or reissue (or the first certificate renewed from outside the ledger). */
   root?: string | null;
 }
@@ -199,7 +206,10 @@ class NodeCertLedger {
       if (ROOT_KINDS.has(kind)) setLiveRoot(core, cert.fingerprint);
       else if (root != null && liveRootOf(core) == null) setLiveRoot(core, root);
       const lifted = kind === 'join' && core.denied != null ? { at: core.denied.at } : null;
-      if (kind === 'join') core.denied = null;
+      if (kind === 'join') {
+        core.denied = null;
+        delete core.removed;
+      }
       data.cores[coreId] = core;
       this._save(data);
       return lifted != null ? { ok: true, cert, liftedDeny: lifted } as const : { ok: true, cert } as const;
@@ -228,6 +238,22 @@ class NodeCertLedger {
       data.cores[coreId] = core;
       this._save(data);
       return { at: now, already: false };
+    });
+  }
+
+  /**
+   * Record that the denied `coreId` is a core of this platform being removed,
+   * with its IPs (merged with those recorded): see `LedgerCore.removed`.
+   * Nothing for an id not denied.
+   */
+  noteRemoved (coreId: string, ips: readonly string[]): void {
+    if (!coreId) throw new Error('NodeCertLedger.noteRemoved: coreId is required');
+    this._locked(() => {
+      const data = this._load();
+      const core = data.cores[coreId];
+      if (core?.denied == null) return;
+      core.removed = { ips: [...new Set([...(core.removed?.ips ?? []), ...ips])] };
+      this._save(data);
     });
   }
 

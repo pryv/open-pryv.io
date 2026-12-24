@@ -365,6 +365,7 @@ describe('[NCRNW] node certificate renewer', function () {
     const t0 = Date.now();
     assert.match(renewer.repairBeforeStart({ config: conf(tlsConf()), warn: (m) => warnings.push(m), staleLockMs: 1500 }) ?? warnings.join('\n'), /its key was in place/);
     assert.ok(Date.now() - t0 >= 1400, 'waited until the lock was stale');
+    assert.match(warnings[0], /node\.crt\.lock is held .*waiting for it, up to 7 s/, 'the wait is said before it');
     assert.equal(NodeKey.certMatchesKey(read('node.crt'), read('node.key')), true);
     assert.equal(fs.existsSync(lock), false);
     // A pair that does not match, with nothing left to move in: named, with the way out.

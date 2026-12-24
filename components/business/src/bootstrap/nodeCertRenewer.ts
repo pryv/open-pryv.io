@@ -250,6 +250,10 @@ export function repairBeforeStart ({ config, warn, staleLockMs = TLS_STALE_LOCK_
   try {
     const files = bootstrapLayout(config.get('storages:engines:rqlite:tls'));
     if (files == null) return null;
+    // The wait below is silent: said first, so a slow start is explained in the log.
+    if (fs.existsSync(files.certFile + '.lock')) {
+      warn(`[node-cert] before starting rqlited: ${files.certFile}.lock is held (an install in progress, or left by a stopped process): waiting for it, up to ${Math.round((staleLockMs + 5000) / 1000)} s`);
+    }
     const done = completeInterruptedInstall(files, { coreId: stringOf(config.get('core:id')), lock: { staleLockMs, lockTimeoutMs: staleLockMs + 5000 } });
     if (done != null) warn(`[node-cert] before starting rqlited: ${done}`);
     const left = interruptedInstallProblem(files);
