@@ -115,6 +115,23 @@ describe('[NCLG] NodeCertLedger', () => {
     assert.deepEqual(ledger.get('core-z'), { certs: [], denied: { at: NOW } });
   });
 
+  // Mutation caught: the join compared with the first deny instead of the latest.
+  it('[NCLGB] a second removal while still denied: a token minted between the two removals no longer lifts the deny', () => {
+    ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, signer('k1'));
+    assert.deepEqual(ledger.deny('core-b', { now: NOW + 1000 }), { at: NOW + 1000, already: false });
+    // new-core issues a token at NOW + 2000, then the core is removed again before its join.
+    assert.deepEqual(ledger.deny('core-b', { now: NOW + 3000 }), { at: NOW + 1000, already: true });
+    assert.deepEqual(ledger.get('core-b').denied, { at: NOW + 1000, last: NOW + 3000 });
+    const s = signer('k2');
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k2', tokenIssuedAt: NOW + 2000, now: NOW + 4000 }, s), { ok: false, reason: 'denied' });
+    assert.equal(s.calls(), 0);
+    // A token minted after the latest removal lifts it, reporting the first one.
+    const lifted = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k3', tokenIssuedAt: NOW + 3001, now: NOW + 5000 }, signer('k3'));
+    assert.equal(lifted.ok, true);
+    assert.deepEqual(lifted.liftedDeny, { at: NOW + 1000 });
+    assert.equal(ledger.get('core-b').denied, null);
+  });
+
   it('[NCLG6] a signing failure records nothing; a certificate for another key is refused', () => {
     assert.throws(() => ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k1', now: NOW }, () => { throw new Error('openssl down'); }), /openssl down/);
     assert.equal(ledger.get('core-b'), null);
