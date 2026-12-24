@@ -664,6 +664,49 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(latest.changes[0].revertible, false);
   });
 
+  it('[SYPC32] history: an entry kept in clear for a key now sensitive, secret or unknown is served masked and not revertible', async () => {
+    // A fingerprint key (the test value of auth.filesReadTokenSecret is refused as one).
+    await withInjectedConfig({ auth: { filesReadTokenSecret: 'history-mask-k7Qz9Lw2Xc4Vb8Nm1Pr6Ts3Yh5Jd0Fg' } }, sypc32);
+  });
+
+  async function sypc32 () {
+    // The fingerprint the write path records for a sensitive value.
+    assert.equal((await put('auth.passwordComplexityMinLength', { value: 17 })).status, 200);
+    const written = (await coreRequest.get(BASE + '/history').set('authorization', adminKey)).body.entries[0].changes[0];
+    assert.equal(written.key, 'auth.passwordComplexityMinLength');
+    // A row recorded in clear (an earlier release, or a key since marked sensitive or secret).
+    const rev = (await platformConfig.currentRev(db)) + 1000;
+    const clear = (value) => ({ value });
+    await db.setPlatformKv(platformConfig.HISTORY_PREFIX + String(rev).padStart(12, '0'), JSON.stringify({
+      rev,
+      at: Date.now(),
+      updatedBy: { kind: 'cli', coreId },
+      changes: [
+        { key: 'auth.passwordComplexityMinLength', before: null, after: clear(17) },
+        { key: 'oauth.signingKeys', before: clear('clear-secret-4821'), after: null },
+        { key: 'later.goneKey', before: clear('clear-gone-5307'), after: clear('clear-gone-5308') },
+        { key: 'service.name', before: null, after: clear('Shown name') }
+      ]
+    }));
+    const res = await coreRequest.get(BASE + '/history').set('authorization', adminKey);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const entry = res.body.entries.find((h) => h.rev === rev);
+    const [sensitive, secret, unknown, plain] = entry.changes;
+    for (const needle of ['clear-secret-4821', 'clear-gone-5307', 'clear-gone-5308']) assert.ok(!JSON.stringify(entry).includes(needle), needle);
+    assert.deepEqual(sensitive.after, written.after, 'the fingerprint the write path records');
+    assert.equal(typeof sensitive.after.fingerprint, 'string');
+    assert.equal('value' in sensitive.after, false);
+    assert.deepEqual({ revertible: sensitive.revertible, why: /sensitive/.test(sensitive.notRevertible) }, { revertible: false, why: true });
+    assert.equal(secret.before.set, true);
+    assert.equal(typeof secret.before.fingerprint, 'string');
+    assert.deepEqual({ revertible: secret.revertible, why: /sensitive/.test(secret.notRevertible) }, { revertible: false, why: true });
+    assert.deepEqual({ before: unknown.before, after: unknown.after }, { before: { set: true }, after: { set: true } }, 'only that it changed');
+    assert.deepEqual({ revertible: unknown.revertible, why: /not a key/.test(unknown.notRevertible) }, { revertible: false, why: true });
+    assert.deepEqual(plain.after, { value: 'Shown name' }, 'a key that is not sensitive is shown');
+    // The stored row is left as it is.
+    assert.ok((await db.getPlatformKv(platformConfig.HISTORY_PREFIX + String(rev).padStart(12, '0'))).includes('clear-gone-5307'));
+  }
+
   it('[SYPC23] a change of a key read at boot lists the cores to restart (`restartPending`) until each records a restart of its workers', async () => {
     const before = await coreRequest.get(BASE).set('authorization', adminKey);
     assert.deepEqual({ restart: before.body.restartPending, host: before.body.hostRestartPending }, { restart: [], host: [] });

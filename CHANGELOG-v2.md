@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Configuration history: values masked when read
+
+- Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
+  each recorded value by the key's definition at the time of the read, not only when the change was written: an
+  entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
+  keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
+  as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
+
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 
 - New: a core whose platform database is rqlite with no password on its HTTP API

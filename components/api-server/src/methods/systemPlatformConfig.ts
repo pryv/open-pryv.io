@@ -12,7 +12,7 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
-  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
+  restartPending, listHistory, historyReadChange, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
   operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId, BOOT_REQUIRED_KEYS,
   secretOf, rowLoadable, writeSealer, SecretKeyError, secretView
 } from 'business/src/platformConfig/index.ts';
@@ -852,9 +852,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const extra = extraParams(params, []);
       if (extra != null) return extra;
       const rows = new Map((await listEntries(db())).map((e) => [e.key, e]));
+      const { fingerprint } = writeOptions();
       result.entries = (await listHistory(db())).map((h) => ({
         ...h,
-        changes: h.changes.map((c) => {
+        // Masked by the key's definition now: an entry kept in clear for a key since marked sensitive or secret, or unknown.
+        changes: h.changes.map((recorded) => {
+          const c = historyReadChange(recorded, keyDef(recorded.key), fingerprint);
           const why = revertProblem(c, rows.get(c.key) ?? null);
           return why == null ? { ...c, revertible: true } : { ...c, revertible: false, notRevertible: why };
         })

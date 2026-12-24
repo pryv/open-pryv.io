@@ -699,6 +699,34 @@ export function historyValue (key: string, entry: Entry | null, opts: WriteOptio
   return fp != null ? { set: true, fingerprint: fp } : { set: true };
 }
 
+/**
+ * A recorded value as a reader is given it, by the key's CURRENT definition
+ * (`def`; null: a key this release does not know). The history masks a value
+ * when the change is written; an entry kept in clear for a key that is now
+ * sensitive or secret is given as its keyed fingerprint (as `historyValue`
+ * records it), one of a key this release does not know only says that it was
+ * set, and a sealed value its fingerprint. A masked change is not revertible
+ * (`revertProblem`).
+ */
+export function historyReadValue (key: string, v: HistoryValue, def: KeyDef | null, fingerprint?: WriteOptions['fingerprint']): HistoryValue {
+  if (v == null || !('value' in v)) return v;
+  if (isSealed(v.value)) return { set: true, fingerprint: v.value.fp };
+  if (def == null) return { set: true };
+  if (def.sensitive !== true && secretOf(def) == null) return v;
+  let fp: string | null = null;
+  try { fp = fingerprint?.(key, v.value) ?? null; } catch { /* presence only */ }
+  return fp != null ? { set: true, fingerprint: fp } : { set: true };
+}
+
+/** A recorded change as a reader is given it (`historyReadValue` on both sides). */
+export function historyReadChange (change: HistoryChange, def: KeyDef | null, fingerprint?: WriteOptions['fingerprint']): HistoryChange {
+  return {
+    key: change.key,
+    before: historyReadValue(change.key, change.before, def, fingerprint),
+    after: historyReadValue(change.key, change.after, def, fingerprint)
+  };
+}
+
 /** The keys whose change waits for a restart: of the workers (`rev`) or of the service on the host (`hostRev`). */
 export function restartKind (key: string, family: Family = 'platform'): 'rev' | 'hostRev' | null {
   const appliesAt = defOf(family, key)?.appliesAt;
