@@ -238,17 +238,8 @@ if (argv.includes('--help') || argv.includes('-h')) {
   process.exit(0);
 }
 
-const configFileArg = (() => {
-  const i = argv.indexOf('--config');
-  return i !== -1 && argv[i + 1] != null ? argv[i + 1] : null;
-})();
 // Boiler silently skips a missing file: refuse instead of reading the wrong keys.
-if (argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !fs.existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(argv);
 
 require('@pryv/boiler').init({
   appName: 'keys',
@@ -1458,7 +1449,7 @@ function parseArgs (list) {
       if (v == null || v.startsWith('--')) throw new Error('--ignore-core requires a core id');
       out.ignoreCores.push(v);
     } else if (a === '--config') i++; // read before boiler init
-    else if (a === '--out' || a === '--pin-file') {
+    else if (a.startsWith('--config=')) { /* read before boiler init */ } else if (a === '--out' || a === '--pin-file') {
       const v = list[++i];
       if (v == null || v.startsWith('--')) throw new Error(a + ' requires a file path');
       if (a === '--out') out.out = v;

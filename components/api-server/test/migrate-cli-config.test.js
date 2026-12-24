@@ -62,15 +62,15 @@ describe('[MGCF] migrate tools: --config <file>', function () {
 
   it('[MGCF2] a --config file that does not exist, or a --config without a file, is refused, exit 1', () => {
     const missing = path.join(tmpDir, 'no-such-file.yml');
-    for (const [file, args] of [
-      ['migrate.js', ['status', '--config', missing]],
-      ['migrate.js', ['status', '--config']],
-      ['migrate-platform.js', ['--from', 'rqlite', '--to', 'postgresql', '--dry-run', '--config', missing]],
-      ['migrate-platform.js', ['--from', 'rqlite', '--to', 'postgresql', '--dry-run', '--config']]
+    for (const [file, args, pattern] of [
+      ['migrate.js', ['status', '--config', missing], /--config: file not found/],
+      ['migrate.js', ['status', '--config'], /--config requires a file/],
+      ['migrate-platform.js', ['--from', 'rqlite', '--to', 'postgresql', '--dry-run', '--config', missing], /--config: file not found/],
+      ['migrate-platform.js', ['--from', 'rqlite', '--to', 'postgresql', '--dry-run', '--config'], /--config requires a file/]
     ]) {
       const res = runCli(file, args);
       assert.strictEqual(res.status, 1, file + ' ' + args.join(' ') + ': ' + res.stdout + res.stderr);
-      assert.match(res.stderr, /--config: file not found/, file + ' ' + args.join(' '));
+      assert.match(res.stderr, pattern, file + ' ' + args.join(' '));
     }
   });
 

@@ -123,17 +123,8 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
 // Multi-core joiners carry their PG / storage-path config in a host-config file
 // layered on top via `--config`, exactly as `bin/master.js` does. Load it here
 // too so the tool reads the same authoritative storage the running core uses.
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
 // Boiler silently skips a missing file: refuse instead of reconciling the wrong storage.
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
 require('@pryv/boiler').init({
   appName: 'reconcile-user-cores',
@@ -532,7 +523,7 @@ function parseArgs (argv) {
         console.error('--old-pepper: missing <BASE64>');
         process.exit(1);
       }
-    } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else {
+    } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else if (a.startsWith('--config=')) { /* consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }

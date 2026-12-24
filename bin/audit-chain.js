@@ -115,6 +115,8 @@ function parseArgs (argv) {
       out.anchors = value();
     } else if (a === '--config') {
       value(); // read by the configuration loader below
+    } else if (a.startsWith('--config=')) {
+      // read by the configuration loader below
     } else if (!a.startsWith('-') && out.command == null) {
       out.command = a;
     } else {
@@ -170,15 +172,7 @@ try {
   process.exit(2);
 }
 
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') || !fs.existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  process.stderr.write(`--config: file not found: ${configFileArg ?? '(missing <file>)'}\n`);
-  process.exit(2);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2), 2);
 
 require('@pryv/boiler').init({
   appName: 'audit-chain',

@@ -394,6 +394,11 @@ reissue, the removal, and the tests across them.
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
 
+### Portal default version 0.17.0
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.17.0 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow.
+
 ## 2.0.0-rc.112 - 2026-12-23
 
 ### Relationship reach review fixes

@@ -61,6 +61,12 @@ const DEFAULT_TLS_DIR = '/etc/pryv/tls';
 if (cluster.isPrimary) {
   const os = require('node:os');
 
+  // Boiler silently skips a `--config` file it cannot find, and loads none
+  // from a repeated flag or one without a file (also as `--config=<file>` or
+  // the environment's `config`): the core would start on the fallback
+  // configuration, with other storages. Refused before anything starts.
+  require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
+
   (async () => {
     // BOOTSTRAP MODE: runs before @pryv/boiler.init so the
     // bootstrap-config.yml it writes is picked up (below the operator's
@@ -1186,9 +1192,8 @@ if (cluster.isPrimary) {
  * when one is given, else the base config folder.
  */
 function setupCodeDir (argv) {
-  const i = argv.indexOf('--config');
-  if (i >= 0 && argv[i + 1]) return path.dirname(path.resolve(argv[i + 1]));
-  return BASE_CONFIG_DIR;
+  const file = require('../components/utils/src/configFileFlag.ts').configFileArg(argv);
+  return file != null ? path.dirname(path.resolve(file)) : BASE_CONFIG_DIR;
 }
 
 // ---------------------------------------------------------------------------

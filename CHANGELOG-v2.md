@@ -172,6 +172,14 @@ Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: li
 "Upgrading a multi-core platform to this release", "Removing a core", "Rollback"), `INSTALL.md` (prerequisites,
 "Cluster security").
 
+### Configuration history: values masked when read
+
+- Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
+  each recorded value by the key's definition at the time of the read, not only when the change was written: an
+  entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
+  keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
+  as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
+
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 
 - New: a core whose platform database is rqlite with no password on its HTTP API
@@ -196,14 +204,26 @@ Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: li
   `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
   `--user node`.
 
-### Operator tool: `bin/oauth-client.js --config`
+### The server and the `bin/` tools: `--config`
 
 - Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
   `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
   --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
   configuration. On 2.0.0-rc.112, give the file through the environment instead:
-  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
-  is now refused (exit 1) instead of being silently ignored.
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`.
+- Fixed: the server (`bin/master.js`) and every tool in `bin/` that loads the configuration refuse a bad
+  configuration file before anything is opened, instead of running on the configuration found without it (another
+  storage than the core's, possibly another platform): a file that does not exist (or is a directory), `--config`
+  without a file (last, followed by a flag, or `--config=`) and `--config` given more than once (which loaded no file
+  at all), in every form: `--config <file>`, `--config=<file>` and the environment's `config`. Exit 1, or 2 for the
+  tools whose usage errors exit 2 (`admin.js`, `platform-config.js`, `audit-chain.js`, `erasures.js`,
+  `breach-scope.js`). Before, only `--config <missing file>` was refused, and only by the tools that take
+  `--config`: `--config=<missing file>`, a repeated flag and the environment form slipped through (for
+  `bin/oauth-client.js`: `list`, `show`, `revoke`, `suspend`, `validate`, `revoke-key`, ... then ran on that other
+  configuration), and `bin/master.js`, `dns-records.js`, `backup.js`, `bootstrap.js` and `breach-scope.js` checked
+  nothing although the configuration loader reads `--config` for them too. Every tool that takes `--config <file>`
+  now also takes `--config=<file>`. `--config` without a file now says `--config requires a file` (before:
+  `--config: file not found: (missing <file>)`).
 
 ### Access usage counters: a batched call counted once
 
@@ -401,6 +421,12 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
 
+### Portal: platform portal 0.17.0
+
+- The default platform portal is 0.17.0 (https://pryv.github.io/app-web-platform-portal/0.17.0/): a UX pass over
+  the pages, the history of each core's settings with a Revert, and links to the recovery guide. Contract 1,
+  unchanged.
+
 ## 2.0.0-rc.112 - 2026-12-23
 
 ### Operator notices for this release
@@ -503,8 +529,10 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
   `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
   shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
-  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
-  value the same way. What a core applies is unchanged.
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none, and so is a list or an object whose
+  every leaf is empty, such as the `smtp.auth` block `{ user: '', pass: '' }` repeated in the core's own file);
+  `seed --with-secrets` skips an empty value the same way. What a core applies is unchanged; a credential typed into
+  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
