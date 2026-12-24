@@ -447,6 +447,80 @@ function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath:
   return changed ? owner.uid : null;
 }
 
+type ModeStat = { uid: number; gid: number; mode: number };
+
+/**
+ * Why the server's user cannot read the cluster CA in `caDir`, or null. The
+ * CA holder's server signs the joins and every renewal with it (its own
+ * included): a CA directory it cannot read (left to root, 0700, by a
+ * `bin/bootstrap.js` of an earlier release run as root) signs nothing, and
+ * shows only in log lines. Null when `caDir` holds no CA (`ca.key` absent:
+ * a core that is not the CA holder) or when it can be read.
+ *
+ * Not run as root, this process is taken as the server's user and its own
+ * access is tried. Run as root (`bin/check-config.js` in the Docker image),
+ * the server's user is the owner of the join-token store's directory (as
+ * `handCaToServerUser` reads it; nothing said when that is root's or absent)
+ * and its access is read from the mode bits (owner, group, others; no ACL, no
+ * supplementary group). The message names the fix. Reads only; never throws.
+ *
+ * @param deps - injectable for tests: `uid`, `gid` (this process's), `access`, `stat`
+ */
+function caAccessProblem ({ caDir, tokensPath }: { caDir: string; tokensPath: string | null | undefined },
+  {
+    uid = typeof process.getuid === 'function' ? process.getuid() : null,
+    gid = typeof process.getgid === 'function' ? process.getgid() : null,
+    access = fs.accessSync as (p: string, mode: number) => void,
+    stat = fs.statSync as (p: string) => ModeStat
+  }: {
+    uid?: number | null;
+    gid?: number | null;
+    access?: (p: string, mode: number) => void;
+    stat?: (p: string) => ModeStat;
+  } = {}): string | null {
+  const files = CA_DIR_FILES.map((name) => path.join(caDir, name));
+  const problem = (who: string, owner: string, detail: string) =>
+    `${who} cannot read the cluster CA in ${caDir} (${detail}). If this core is the CA holder, it signs no node ` +
+    'certificate: no join, no renewal (its own and every other core\'s; the others get "503 ca-unavailable" or find no ' +
+    `CA holder). Give the CA directory to the server's user, as root on this host: chown -R ${owner} ${caDir} (in the ` +
+    `Docker image: docker exec <container> chown -R node:node ${caDir}); see SINGLE-TO-MULTIPLE.md, "Upgrading a ` +
+    'multi-core platform to this release". A core that is not the CA holder keeps no copy of the CA directory.';
+  if (uid !== 0) {
+    for (const file of files) {
+      try {
+        access(file, fs.constants.R_OK);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return null; // no CA here
+        const who = uid != null ? `the server's user (uid ${uid}, this process)` : 'this process';
+        return problem(who, uid != null ? `${uid}:${gid ?? uid}` : '<server user>:<its group>', `${file}: ${code ?? (err as Error).message}`);
+      }
+    }
+    return null;
+  }
+  if (!tokensPath) return null;
+  let owner: ModeStat;
+  const ownerDir = path.dirname(path.resolve(tokensPath));
+  const stats: ModeStat[] = [];
+  try {
+    owner = stat(ownerDir);
+    stats.push(stat(caDir));
+    for (const file of files) stats.push(stat(file));
+  } catch {
+    return null; // no CA here, or no server's user to name
+  }
+  if (owner.uid === 0) return null;
+  const permits = (st: ModeStat, bit: number) =>
+    ((st.uid === owner.uid ? st.mode >> 6 : st.gid === owner.gid ? st.mode >> 3 : st.mode) & bit) !== 0;
+  const [dirStat, ...fileStats] = stats;
+  if (permits(dirStat, 1) && fileStats.every((st) => permits(st, 4))) return null;
+  const blocking = !permits(dirStat, 1)
+    ? `${caDir}: owner uid ${dirStat.uid}, mode ${(dirStat.mode & 0o777).toString(8)}`
+    : files.map((f, i) => ({ f, st: fileStats[i] })).filter(({ st }) => !permits(st, 4))
+      .map(({ f, st }) => `${f}: owner uid ${st.uid}, mode ${(st.mode & 0o777).toString(8)}`).join('; ');
+  return problem(`the server's user (uid ${owner.uid}, the owner of ${ownerDir})`, `${owner.uid}:${owner.gid}`, blocking);
+}
+
 /**
  * Why this core cannot issue a node certificate for the platform, or null:
  * its `caDir` holds no cluster CA (key and certificate), the CA files cannot
@@ -690,6 +764,11 @@ async function removeCore (opts: RemoveCoreOpts) {
   // A core known to this platform: its row, the ledger (a certificate, or an
   // earlier run of remove-core that found it a core), the token store or Raft
   // knows the id. Only then are the DNS records of that name the core's.
+  // The note of an earlier run is never cleared by a completed removal (only
+  // a join that lifts the deny clears it): every later remove-core of this id
+  // finds it known and deletes the DNS record of its name, whatever it points
+  // at (as for a core with a certificate in the ledger). The noted IPs stay
+  // guarded: unregisterCore keeps an `lsc` IP another core's row has.
   const tokensKnow = tokens.status === 'done' && tokens.revoked + tokens.closed + tokens.alreadyClosed + tokens.used > 0;
   const removedBefore = ledgerBefore?.removed ?? null;
   const ledgerKnows = ledgerBefore != null && (ledgerBefore.certs.length > 0 || ledgerBefore.root != null || removedBefore != null);
@@ -1192,6 +1271,6 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
 export {
   ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE, REMOVE_CORE_ACT,
   newCore, reissueCert, listTokens, revokeToken, removeCore, removeCoreRecord, removeCoreReport, removeRaftNode,
-  initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
+  initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser, caAccessProblem
 };
 export type { RevokeCase, RemoveCoreResult };

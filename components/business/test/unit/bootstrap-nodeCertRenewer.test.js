@@ -297,6 +297,31 @@ describe('[NCRNW] node certificate renewer', function () {
     }
   });
 
+  it('[NCRCA] at boot, a cluster CA directory the server cannot read is an error line naming the fix; nothing for a core without one', function () {
+    if (process.getuid?.() === 0) this.skip(); // root reads every file
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-ncrca-'));
+    const caDir = path.join(dir, 'ca');
+    try {
+      new ClusterCA({ dir: caDir }).ensure();
+      const lines = [];
+      const sink = { log: (m) => lines.push('log ' + m), warn: (m) => lines.push('warn ' + m), error: (m) => lines.push('error ' + m) };
+      const conf = (values) => ({ get: (k) => values[k] });
+      const config = conf({ 'core:id': 'core-a', 'cluster:ca:path': caDir, 'cluster:tokens:path': path.join(dir, 'tokens.json') });
+      assert.equal(renewer.startFromConfig({ config, ...sink }), null);
+      assert.deepEqual(lines, [], 'a readable CA: nothing said');
+      assert.equal(renewer.caAccessProblemOf(config), null);
+      fs.chmodSync(caDir, 0o000); // left to another user, 0700
+      assert.equal(renewer.startFromConfig({ config, ...sink }), null);
+      assert.equal(lines.length, 1, lines.join('\n'));
+      assert.match(lines[0], /^error \[node-cert\] the server's user \(uid \d+, this process\) cannot read the cluster CA in .*\/ca \(.*ca\.key: EACCES\)/);
+      assert.match(lines[0], new RegExp(`chown -R ${process.getuid()}:${process.getgid()} `));
+      assert.equal(renewer.caAccessProblemOf(conf({ 'cluster:ca:path': path.join(dir, 'none') })), null, 'no CA directory: not the CA holder');
+    } finally {
+      try { fs.chmodSync(caDir, 0o700); } catch { /* absent */ }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('[NCRNC] the core-info fields: the end of validity, and caHolder with its URL on the core holding the CA its rqlited trusts', () => {
     const conf = (values) => ({ get: (k) => values[k] });
     const tls = { caFile: files.caFile, certFile: files.certFile, keyFile: files.keyFile };

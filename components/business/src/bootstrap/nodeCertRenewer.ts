@@ -20,7 +20,7 @@ import type { IssueResult } from './NodeCertLedger.ts';
 import { ClusterCA, nodeCertDaysFromConfig } from './ClusterCA.ts';
 import { NodeCertLedger } from './NodeCertLedger.ts';
 import { DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH } from './resolveContext.ts';
-import { issuingCaProblem } from './cliOps.ts';
+import { issuingCaProblem, caAccessProblem } from './cliOps.ts';
 import { defaultHttpClient } from './consumer.ts';
 import { createJoinRequest, openGrant, parseJoinToken } from './JoinGrant.ts';
 /**
@@ -567,6 +567,9 @@ export function startFromConfig (opts: StartOpts): { stop: () => void; runNow: (
 }
 
 function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelayMs = FIRST_RUN_DELAY_MS }: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
+  // On the CA holder: a CA directory the server cannot read signs nothing, its own renewal included.
+  const caAccess = caAccessProblemOf(config);
+  if (caAccess != null) error('[node-cert] ' + caAccess);
   const files = bootstrapLayout(config.get('storages:engines:rqlite:tls'));
   const coreId = config.get('core:id');
   if (files == null || typeof coreId !== 'string' || coreId === '') {
@@ -618,6 +621,22 @@ function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelay
     stop: () => { stopped = true; if (timer != null) clearTimeout(timer); },
     runNow
   };
+}
+
+/**
+ * `cliOps.caAccessProblem` for this core's `cluster.ca.path` and
+ * `cluster.tokens.path` (their defaults when unset): said at boot and by
+ * `bin/check-config.js`. Never throws.
+ */
+export function caAccessProblemOf (config: ConfigReader): string | null {
+  try {
+    return caAccessProblem({
+      caDir: stringOf(config.get('cluster:ca:path')) ?? DEFAULT_CA_DIR,
+      tokensPath: stringOf(config.get('cluster:tokens:path')) ?? DEFAULT_TOKENS_PATH
+    });
+  } catch {
+    return null;
+  }
 }
 
 /** The renewer's dependencies read from the configuration and the platform (the master's). */
