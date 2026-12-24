@@ -39,7 +39,7 @@ const ROUTE_SEGMENT_NAMES = new Set(['users', 'oauth2', 'previews', 'series', 's
 // The service hosts the embedded DNS answers (`reg.`, `access.`, `mfa.`, and
 // `lsc.` for cluster discovery): an account under one of them would not be
 // reachable at `<username>.<domain>`.
-const DNS_SERVICE_NAMES = new Set(['reg', 'access', 'mfa', 'lsc']);
+const DNS_SERVICE_NAMES = new Set((require('./coreIdentity.ts') as typeof import('./coreIdentity.ts')).DNS_SERVICE_NAMES);
 // Ids the core uses for its own records, not accounts (`platform-trail`: the
 // trail of the administration acts, audit storage). Refused for new names only,
 // so the command-line tools that take an id or a name never meet both.
@@ -1179,6 +1179,14 @@ class Platform {
     const ownKey = openingKey('core', this.#config);
     info.secretsKey = ownKey != null;
     if (ownKey != null) info.secretsKeyCheck = ownKey.check;
+    // Its node certificate (Raft TLS): the end of its validity, and whether this core holds the
+    // cluster CA (`caHolder`, `caUrl`: where the other cores renew theirs).
+    try {
+      const { coreInfoCertFields } = require('business/src/bootstrap/nodeCertRenewer.ts');
+      Object.assign(info, coreInfoCertFields(this.#config));
+    } catch (err) {
+      logger.warn('could not read this core\'s node certificate: ' + (err instanceof Error ? err.message : String(err)));
+    }
     // Availability: `core.available: false` in the files always wins
     // (`availableFile`); otherwise an administrator's closure of the core
     // (`closed`, `system.cores.setAvailability`) is carried over the restart.

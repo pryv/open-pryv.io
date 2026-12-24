@@ -1770,9 +1770,9 @@ adapterRoutes: {}
 hostings: null           # null = auto-generate; or { regions: { ... } }
 
 # === PER-CORE: process tuning + bootstrap CLI paths ===
-# `ca` and `tokens` paths are only used by the bootstrap CLI (and the matching
-# ack endpoint on the issuing core) — see bin/bootstrap.js. Single-core and
-# DNSless multi-core deployments can ignore them.
+# `ca` and `tokens` paths are used by the bootstrap CLI and, on the CA holder,
+# by its join and renewal routes and its own certificate renewal: see
+# bin/bootstrap.js. Single-core and DNSless multi-core deployments can ignore them.
 # apiWorkers (1 to 64), hfsWorkers (0 to 16) and previewsWorker can also be
 # set per core in the platform store (per-core rows, recent second factor),
 # read when the service restarts on the host (a restart of the workers keeps
@@ -1783,8 +1783,30 @@ cluster:
   previewsWorker: true
   ca:
     path: /etc/pryv/ca                            # cluster CA private key + cert (back this up!)
+    # Lifetime in days (1 to 3650) of the node certificates this core signs
+    # as the CA holder (each core's Raft identity). Read on the CA holder
+    # only. Every core renews its own certificate once a third of its
+    # lifetime has passed (with a new key, through the CA holder's
+    # POST /system/admin/cores/cert); rqlited loads the renewed files without
+    # a restart. A CA holder unreachable for 2/3 of this lifetime lets the
+    # certificates of the other cores expire. Every core needs the openssl
+    # command (keys and certificate requests). Before rolling back to a
+    # release that renews nothing, set 365 and reissue the certificates
+    # (SINGLE-TO-MULTIPLE.md, "Rollback").
+    nodeCertDays: 30
+    # The CA holder's URL, where this core renews its node certificate.
+    # Written by `bin/master.js --bootstrap` at the join; tried first, then
+    # the core-info rows marked `caHolder: true`. Its host and port must be
+    # those of the CA holder's `core.url`, `dnsLess.publicUrl` or
+    # `<core.id>.<dns.domain>` (a renewal is signed for that host; another
+    # name is refused). After moving the CA to another core, change or
+    # remove it on the cores joined through the former holder.
+    url: null
   tokens:
-    path: /var/lib/pryv/bootstrap-tokens.json     # one-time join-token store
+    # One-time join-token store. On the CA holder, the node certificate
+    # ledger (node-certs.json: certificates issued, removed cores) is kept
+    # in the same directory: back both up with the CA directory.
+    path: /var/lib/pryv/bootstrap-tokens.json
   # A TLS certificate whose validity window does not contain the local clock
   # (with this tolerance on notBefore) is not materialized from PlatformDB nor
   # hot-swapped into the workers, and is reported at boot. 0 disables.

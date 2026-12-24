@@ -184,6 +184,8 @@ if (cluster.isPrimary) {
       } else {
         // The options from this core's configuration (shared with bin/keys.js,
         // which starts the rqlited of a core that is not running).
+        // A node certificate renewal cut between its renames is finished first: rqlited cannot start on a mismatched pair.
+        require('../components/business/src/bootstrap/nodeCertRenewer.ts').repairBeforeStart({ config, warn });
         await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(config, log, warn));
       }
     } else {
@@ -642,6 +644,9 @@ if (cluster.isPrimary) {
         error
       }
     });
+
+    // Renewal of this core's node certificate (Raft TLS): at boot, then twice a day (business/src/bootstrap/nodeCertRenewer.ts).
+    require('../components/business/src/bootstrap/nodeCertRenewer.ts').startFromConfig({ config, log, warn, error });
 
     // Start TCP pub/sub broker in master (workers connect as clients)
     const tcpPubsub = require('../components/messages/src/tcp_pubsub.ts');

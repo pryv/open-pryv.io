@@ -164,7 +164,9 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
       ['system.users.delete', () => coreRequest.delete('/system/users/syau-nobody').set('authorization', adminKey)],
       ['system.delegation.invite', () => coreRequest.post('/system/delegation/invite').set('authorization', adminKey).send({ relId: 'syau-rel', capabilityUrl: 'https://syau-capability-secret' })],
       ['system.delegation.createAccount', () => coreRequest.post('/system/delegation/create-account').set('authorization', adminKey).send({ relId: 'syau-rel', password: 'syau-password-secret' })],
-      ['system.cores.ack', () => coreRequest.post('/system/admin/cores/ack').send({ coreId: 'syau-core', token: 'syau-join-secret' })]
+      ['system.cores.ack', () => coreRequest.post('/system/admin/cores/ack').send({ coreId: 'syau-core', token: 'syau-join-secret' })],
+      ['system.cores.join', () => coreRequest.post('/system/admin/cores/join').send({ v: 1, coreId: 'syau-core', tokenId: 'syau-join-secret' })],
+      ['system.cores.cert', () => coreRequest.post('/system/admin/cores/cert').send({ v: 1, coreId: 'syau-core', sig: 'syau-join-secret' })]
     ];
     // No username in clear either (the names the calls give).
     const secrets = ['syau-secret@example.com', 'syau-invitation-secret', 'syau-unique@example.com', 'syau-update@example.com', 'syau-capability-secret', 'syau-password-secret', 'syau-join-secret', 'Syau_X!', 'syau-nobody'];
@@ -172,7 +174,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
       const since = now();
       // A record names the method: the handler was reached (a gate refusal records nothing).
       const res = await call();
-      if (methodId === 'system.cores.ack') {
+      if (methodId === 'system.cores.ack' || methodId === 'system.cores.join' || methodId === 'system.cores.cert') {
         // Anyone can call it: its refusal is a log line, never a stored record.
         assert.ok(res.status >= 400, 'refused: ' + res.status);
         await new Promise((resolve) => setTimeout(resolve, 200));

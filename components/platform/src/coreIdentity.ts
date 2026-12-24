@@ -25,6 +25,20 @@ export function isValidCoreId (id: unknown): id is string {
   return typeof id === 'string' && CORE_ID_PATTERN.test(id);
 }
 
+/**
+ * Names the embedded DNS answers itself before any core id or username:
+ * cluster discovery (`lsc`, the IPs of every core) and the service hosts
+ * every core serves (`reg`, `access`, `mfa`). No core may take one: its
+ * records would be the platform's.
+ */
+export const DNS_SERVICE_NAMES: readonly string[] = Object.freeze(['reg', 'access', 'mfa', 'lsc']);
+
+/** Why `id` cannot name a core because the DNS layer answers that name itself, or null. */
+export function reservedCoreIdProblem (id: string): string | null {
+  if (!DNS_SERVICE_NAMES.includes(id.toLowerCase())) return null;
+  return `"${id}" is a name the platform's DNS answers itself (${DNS_SERVICE_NAMES.join(', ')}): it cannot be a core id`;
+}
+
 /** Why `id` is not a valid core id, or null when it is. */
 export function coreIdProblem (id: unknown): string | null {
   if (isValidCoreId(id)) return null;

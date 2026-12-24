@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import type { SecretsInput } from './resolveContext.ts';
 const require = createRequire(import.meta.url);
 /**
  * Bootstrap CLI orchestration, decoupled from arg parsing and config
@@ -26,9 +27,13 @@ const ClusterCA = require('./ClusterCA.ts').default;
 const Bundle = require('./Bundle.ts');
 const BundleEncryption = require('./BundleEncryption.ts');
 const TokenStore = require('./TokenStore.ts').default;
+const NodeCertLedger = require('./NodeCertLedger.ts').default;
 const DnsRegistration = require('./DnsRegistration.ts');
-const { sha256Fingerprint } = require('./applyBundle.ts');
-const { coreIdProblem, peerUrlProblem } = require('platform/src/coreIdentity.ts');
+const { createKeyAndRequest, checkRequest } = require('./NodeKey.ts');
+const { sha256Fingerprint, renewalsText, RENEWALS_FILE_NAME } = require('./applyBundle.ts');
+const { platformSecretsOf } = require('./resolveContext.ts');
+const { writeFileAtomic } = require('./fileLock.ts');
+const { coreIdProblem, peerUrlProblem, reservedCoreIdProblem } = require('platform/src/coreIdentity.ts');
 
 // PlatformDB handle: passed through to DnsRegistration; read here only for
 // the existing-core check and the rollback snapshot.
@@ -44,14 +49,35 @@ type PlatformRows = {
 
 const LSC_SUBDOMAIN = 'lsc';
 
-/** Printed by `revoke-token`: what revoking does and does not undo. */
+/**
+ * Printed by `revoke-token` when it revoked the unused token of a bundle of
+ * the earlier form (version 7 or below, issued by an earlier release): what
+ * revoking does and does not undo.
+ */
 const REVOKE_WARNING =
-  'WARNING: revoking stops the ack and (with --ip) removes the pre-registration. ' +
-  'It does NOT invalidate what the bundle carries: the platform admin key, the other ' +
+  'WARNING: a bundle of the earlier form (version 7 or below, issued by an earlier release) was revoked: ' +
+  'revoking stops its ack and (with --ip) removes the pre-registration. ' +
+  'It does NOT invalidate what that bundle carries: the platform admin key, the other ' +
   'platform secrets and a cluster node certificate valid for a year. If the bundle and ' +
   'its passphrase may have been read, or were delivered to a host you no longer trust, ' +
   'follow "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md (rotate the ' +
   'platform secrets, re-issue the cluster CA and node certificates).';
+
+/** Printed by `revoke-token` when it revoked the unused token of a version 8 bundle and no token of the core was used. */
+const REVOKE_BACKOUT =
+  'Back-out complete: the revoked bundle carried no platform secret and no node key, and its join token is ' +
+  'revoked: it is worth nothing now (delete it anyway).';
+
+/** Printed by `revoke-token` when a token of the core was already used. */
+const REVOKE_USED =
+  'WARNING: a join token of this core id was already used: the core that used it may hold a node certificate ' +
+  'signed by the cluster CA and the platform secrets. Revoking does not undo a join. To take that core out of ' +
+  'the cluster (no renewal of its certificate, its Raft node, its rows and DNS entries), run ' +
+  '`bin/bootstrap.js remove-core <coreId>` on this core; if its host is not under your control, also follow ' +
+  '"If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md (rotate the platform secrets).';
+
+/** Printed by `revoke-token` when the core id has no unused token and none was used. */
+const REVOKE_NONE = 'No unused join token of this core id was found: nothing to revoke.';
 
 interface NewCoreOpts {
   platformDB: PlatformDBLike;
@@ -59,26 +85,7 @@ interface NewCoreOpts {
   tokensPath: string;
   dnsDomain?: string | null;
   ackUrlBase: string;
-  secrets: {
-    adminAccessKey: string;
-    filesReadTokenSecret: string;
-    /** `auth.keyRoot` of the issuing core. */
-    keyRoot?: string | null;
-    letsEncryptAtRestKey?: string | null;
-    piiHmacKey?: string | null;
-    /** `cluster.peerKey` and `cluster.peerAuth` of the issuing core. */
-    peer?: { peerKey: string; peerAuth: string } | null;
-    /** `storages.engines.rqlite.auth` of the issuing core. */
-    rqliteAuth?: { username: string; password: string; enforce: boolean } | null;
-    /** `accountErasure.ledger.hmacKey` of the issuing core. */
-    ledgerHmacKey?: string | null;
-    /** `auth.keyRootPrevious` of the issuing core (bundle v7). */
-    keyRootPrevious?: string | null;
-    /** `services.mfa.methods.totp.secretsKey` of the issuing core (bundle v7). */
-    totpSecretsKey?: string | null;
-    /** `account.autoDeletion.transfer.identitySecretsKey` of the issuing core (bundle v7). */
-    transferIdentitySecretsKey?: string | null;
-  };
+  secrets: SecretsInput;
   /** `joinAddresses`: the issuing core's Raft address(es), sent to a joiner without DNS discovery. */
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] | null };
   coreId: string;
@@ -94,6 +101,12 @@ interface NewCoreOpts {
   /** Whether an account holds a name: a new core id under it is refused. */
   isNameHeldByAccount?: (name: string) => Promise<boolean>;
   /**
+   * Add a core id to which accounts are still assigned although it has no
+   * core-info row (left so by `remove-core --force`): they are routed to the
+   * new core. Without it, refused.
+   */
+  keepAccounts?: boolean;
+  /**
    * The CA certificate this core's rqlited trusts
    * (`storages.engines.rqlite.tls.caFile`): the cluster CA of `caDir` must be
    * that one. Null: not compared (this core has no Raft TLS).
@@ -103,6 +116,10 @@ interface NewCoreOpts {
 
 interface InitCaHolderOpts {
   caDir: string;
+  /** `cluster.ca.nodeCertDays`: lifetime of this core's node certificate (default 30). */
+  nodeCertDays?: number;
+  /** `cluster.tokens.path`: run as root, the CA directory is handed to the owner of its directory (see `handCaToServerUser`). */
+  tokensPath?: string | null;
   tlsDir: string;
   coreId: string;
   ip?: string | null;
@@ -114,6 +131,7 @@ interface InitCaHolderOpts {
 interface TlsPaths { caFile: string; certFile: string; keyFile: string }
 
 const ACK_PATH = '/system/admin/cores/ack';
+const JOIN_PATH = '/system/admin/cores/join';
 const TLS_FILE_NAMES = { ca: 'ca.crt', cert: 'node.crt', key: 'node.key' };
 const OVERRIDE_HEADER_PREFIX =
   '# Generated/updated by `bin/bootstrap.js init-ca-holder` on ';
@@ -121,43 +139,40 @@ const OVERRIDE_HEADER_SUFFIX =
   '.\n# Other keys (if any) are preserved across re-runs.\n\n';
 
 /**
- * Issue a bootstrap bundle for a new core. Pre-registers the core in
- * PlatformDB + DNS, mints a one-time join token, generates a node cert
- * signed by the cluster CA, encrypts everything with a generated passphrase
- * and writes the armored payload to `outPath`.
+ * Issue a bootstrap bundle (version 8, a request ticket) for a new core.
+ * Pre-registers the core in PlatformDB + DNS, mints a single-use join token
+ * (its entry fixes the names the node certificate will carry), encrypts the
+ * bundle with a generated passphrase and writes the armored payload to
+ * `outPath`. The bundle carries no platform secret and no node key: the new
+ * core generates its key and gets its certificate and the platform secrets
+ * from this core's join route (`POST /system/admin/cores/join`), which reads
+ * them from this core's configuration at that moment.
  *
- * Refuses an invalid core id or url, a core that does not hold the cluster CA
+ * Refuses an invalid core id or url, a core id the DNS answers itself
+ * (`reservedCoreIdProblem`), a new core id to which accounts are still
+ * assigned (unless `keepAccounts`), a core that does not hold the cluster CA
  * (`issuingCaProblem`: no CA in `caDir`, or not the CA this core's rqlited
- * trusts; the CA is created by `init-ca-holder` only), a core id that
- * already has a core-info row unless `replace` is set, and a new core id
- * that an account holds as its name. `replace` revokes the earlier
- * unconsumed tokens for that id (not given back on a rollback). The node
- * cert fingerprint is recorded with the token, so the ack must present it.
+ * trusts; the CA is created by `init-ca-holder` only), platform secrets the
+ * joining core would refuse, a core id that already has a core-info row
+ * unless `replace` is set, and a new core id that an account holds as its
+ * name. `replace` revokes the earlier unused tokens for that id (not given
+ * back on a rollback). Run as root, hands the CA directory to the server's
+ * user (`handCaToServerUser`): its join route signs with it.
  *
  * On any failure once the token is minted, rolls back: revokes the token it
  * minted and restores the previous rows (or unregisters a new core). A
  * rollback failure is swallowed; the original error is thrown.
  *
- * Returns the bundle path, the generated passphrase, the token expiry and the
- * ack URL.
+ * Returns the bundle path, the generated passphrase, the token expiry, the
+ * join URL and the uid the CA directory was handed to (null when unchanged).
  *
  * @param opts.platformDB
  * @param opts.caDir
  * @param opts.tokensPath
  * @param opts.dnsDomain
- * @param opts.ackUrlBase             - e.g. 'https://core-a.ex.com'
- * @param opts.secrets
- * @param opts.secrets.adminAccessKey
- * @param opts.secrets.filesReadTokenSecret
- * @param [opts.secrets.keyRoot=null] - propagated to bundle.platformSecrets.auth.keyRoot when set
- * @param [opts.secrets.letsEncryptAtRestKey=null] - propagated to bundle.platformSecrets.letsEncrypt.atRestKey when set
- * @param [opts.secrets.piiHmacKey=null] - propagated to bundle.platformSecrets.platform.piiHmacKey when set
- * @param [opts.secrets.peer=null] - propagated to bundle.platformSecrets.cluster when set
- * @param [opts.secrets.rqliteAuth=null] - propagated to bundle.platformSecrets.rqlite.auth when set
- * @param [opts.secrets.ledgerHmacKey=null] - propagated to bundle.platformSecrets.accountErasure.ledger.hmacKey when set
- * @param [opts.secrets.keyRootPrevious=null] - propagated to bundle.platformSecrets.auth.keyRootPrevious when set with keyRoot (v7)
- * @param [opts.secrets.totpSecretsKey=null] - propagated to bundle.platformSecrets.mfa.totpSecretsKey when set (v7)
- * @param [opts.secrets.transferIdentitySecretsKey=null] - propagated to bundle.platformSecrets.account.transferIdentitySecretsKey when set (v7)
+ * @param opts.ackUrlBase             - this core's URL, e.g. 'https://core-a.ex.com' (the join URL is under it)
+ * @param opts.secrets                - this core's platform secrets: checked as a joining core checks
+ *                                      them (they go into the join grant, never into the bundle)
  * @param opts.rqlite
  * @param opts.rqlite.raftPort
  * @param opts.rqlite.httpPort
@@ -178,13 +193,16 @@ async function newCore (opts: NewCoreOpts) {
   const {
     platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase,
     secrets, rqlite, coreId, ip, url = null, hosting = null, outPath, ttlMs,
-    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null
+    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null, keepAccounts = false
   } = opts;
+  if (ttlMs != null && !(Number.isInteger(ttlMs) && ttlMs > 0)) {
+    throw new Error('new-core: ttlMs must be a positive integer');
+  }
   const rows = platformDB as PlatformRows;
 
   // The id becomes a DNS label and a certificate name; the url receives the
   // admin key from the other cores. Refuse before anything is written.
-  const idProblem = coreIdProblem(coreId);
+  const idProblem = coreIdProblem(coreId) ?? reservedCoreIdProblem(coreId);
   if (idProblem != null) throw new Error('new-core: ' + idProblem);
   if (url != null) {
     const urlProblem = peerUrlProblem(url, { allowInsecure: allowInsecurePeerUrl });
@@ -198,12 +216,16 @@ async function newCore (opts: NewCoreOpts) {
       'Raft address to join the platform\'s cluster through. Set core.ip on this core (the address the other cores reach ' +
       'its Raft port on, see SINGLE-TO-MULTIPLE.md), restart it, and issue the bundle again.');
   }
-  // The node certificate must be signed by the platform's cluster CA: the
-  // other cores' Raft TLS refuses any other, after the ack spent the token.
-  // new-core never creates a CA (`init-ca-holder` does, on the CA holder).
+  // The node certificate will be signed here, at the join, by the platform's
+  // cluster CA: the other cores' Raft TLS refuses any other. new-core never
+  // creates a CA (`init-ca-holder` does, on the CA holder).
   const ca = new ClusterCA({ dir: caDir });
   const caProblem = issuingCaProblem(ca, trustedCaFile);
   if (caProblem != null) throw new Error('new-core: ' + caProblem);
+  // The join grant carries these at the join: refuse now what the joining core would refuse then.
+  Bundle.validatePlatformSecrets(platformSecretsOf(secrets), {
+    version: Bundle.SECRETS_VERSION, context: 'new-core: this core\'s platform secrets are not usable by a joining core', where: 'platformSecrets'
+  });
 
   // An existing row is a live or already issued core: overwriting it would
   // repoint its records, and a rollback would delete them.
@@ -217,75 +239,44 @@ async function newCore (opts: NewCoreOpts) {
   if (previousInfo == null && isNameHeldByAccount != null && await isNameHeldByAccount(coreId)) {
     throw new Error(`new-core: an account holds the name "${coreId}"; choose another core id`);
   }
+  // Accounts still assigned to an id with no row (remove-core --force): a new
+  // core under it would get their routing without their data.
+  const assigned = previousInfo == null ? await accountsAssignedTo(platformDB, coreId) : null;
+  if (assigned != null && assigned > 0 && !keepAccounts) {
+    throw new Error(`new-core: ${assigned} account(s) are still assigned to core id "${coreId}", which has no core-info row (removed with remove-core --force): ` +
+      'a new core under this id would receive their requests without their data. Choose another core id; or, when the new ' +
+      'core holds their data (the same host, or a restore of it), pass --keep-accounts.');
+  }
   const snapshot = previousInfo == null
     ? null
     : { info: previousInfo, record: await rows.getDnsRecord(coreId), lsc: await rows.getDnsRecord(LSC_SUBDOMAIN) };
 
-  // 1. Node cert signed by the cluster CA (checked above).
-  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
-  const { certPem, keyPem } = ca.issueNodeCert({ coreId, ip, hostname });
+  // The API process signs with the CA at the join: run as root, hand it to the server's user.
+  const caHandedTo = handCaToServerUser({ caDir, tokensPath });
 
-  // 2. One-time join token, bound to the node cert's fingerprint. Its hash is
-  //    persisted to tokensPath; the raw token goes into the bundle only,
-  //    never logged.
+  // 1. Single-use join token. Its entry (derived keys, never the token's
+  //    secret) fixes the names of the node certificate; the token goes into
+  //    the bundle only, never logged.
+  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
   const tokenStore = new TokenStore({ path: tokensPath });
   if (replace) tokenStore.revokeByCoreId(coreId);
-  const certFingerprint = sha256Fingerprint(certPem);
-  const minted = tokenStore.mint(ttlMs != null ? { coreId, ttlMs, certFingerprint } : { coreId, certFingerprint });
+  const minted = tokenStore.mintJoin(ttlMs != null ? { coreId, san: { ip, hostname }, ttlMs } : { coreId, san: { ip, hostname } });
 
-  // 3. Pre-register in PlatformDB + DNS. Past this point we own rollback.
+  // 2. Pre-register in PlatformDB + DNS. Past this point we own rollback.
   let registered = false;
   try {
     registered = true;
     await DnsRegistration.registerNewCore({ platformDB, coreId, ip, url, hosting, replacedIp: typeof previousInfo?.ip === 'string' ? previousInfo.ip : null });
 
-    const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
-    const platformSecrets: {
-      auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
-      letsEncrypt?: { atRestKey: string };
-      platform?: { piiHmacKey: string };
-      cluster?: { peerKey: string; peerAuth: string };
-      rqlite?: { auth: { username: string; password: string; enforce: boolean } };
-      accountErasure?: { ledger: { hmacKey: string } };
-      mfa?: { totpSecretsKey: string };
-      account?: { transferIdentitySecretsKey: string };
-    } = {
-      auth: {
-        adminAccessKey: secrets.adminAccessKey,
-        filesReadTokenSecret: secrets.filesReadTokenSecret
-      }
-    };
-    if (secrets.keyRoot != null) platformSecrets.auth.keyRoot = secrets.keyRoot;
-    if (secrets.letsEncryptAtRestKey != null) {
-      platformSecrets.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
-    }
-    if (secrets.piiHmacKey != null) {
-      platformSecrets.platform = { piiHmacKey: secrets.piiHmacKey };
-    }
-    if (secrets.peer != null) {
-      platformSecrets.cluster = { peerKey: secrets.peer.peerKey, peerAuth: secrets.peer.peerAuth };
-    }
-    if (secrets.rqliteAuth != null) {
-      platformSecrets.rqlite = { auth: { ...secrets.rqliteAuth } };
-    }
-    if (secrets.ledgerHmacKey != null) {
-      platformSecrets.accountErasure = { ledger: { hmacKey: secrets.ledgerHmacKey } };
-    }
-    // Bundle v7 (stamped only when one of these is present).
-    if (secrets.keyRootPrevious != null && secrets.keyRoot != null) platformSecrets.auth.keyRootPrevious = secrets.keyRootPrevious;
-    if (secrets.totpSecretsKey != null) platformSecrets.mfa = { totpSecretsKey: secrets.totpSecretsKey };
-    if (secrets.transferIdentitySecretsKey != null) {
-      platformSecrets.account = { transferIdentitySecretsKey: secrets.transferIdentitySecretsKey };
-    }
-    const bundle = Bundle.assemble({
+    const joinUrl = ackUrlBase.replace(/\/+$/, '') + JOIN_PATH;
+    const bundle = Bundle.assembleRequest({
       cluster: {
         domain: dnsDomain || '',
-        ackUrl,
+        joinUrl,
         joinToken: minted.token,
         caCertPem: ca.getCACertPem()
       },
-      node: { id: coreId, ip, hosting, url, certPem, keyPem },
-      platformSecrets,
+      node: { id: coreId, ip, hosting, url },
       rqlite: { raftPort: rqlite.raftPort, httpPort: rqlite.httpPort, joinAddresses: rqlite.joinAddresses ?? null }
     });
 
@@ -294,11 +285,15 @@ async function newCore (opts: NewCoreOpts) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, armored, { mode: 0o600 });
 
+    // A core taken out with remove-core: its join (the first use of this new token) lifts that, logged by the join route.
+    const removedAt = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }).get(coreId)?.denied?.at ?? null;
     return {
       outPath,
       passphrase,
       expiresAt: minted.expiresAt,
-      ackUrl
+      joinUrl,
+      caHandedTo,
+      removedAt
     };
   } catch (err) {
     if (registered) {
@@ -310,9 +305,146 @@ async function newCore (opts: NewCoreOpts) {
         }
       } catch (_) { /* swallow rollback failure: surface the original error */ }
     }
-    try { tokenStore.revoke(minted.token); } catch (_) { /* same */ }
+    try { tokenStore.revokeJoin(minted.tokenId); } catch (_) { /* same */ }
     throw err;
   }
+}
+
+/** Lifetime of a reissue token: the core it is for is down already, its operator at hand. */
+const REISSUE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * `bin/bootstrap.js reissue-cert <coreId>`, on the CA holder: a way back for a
+ * core already joined whose node certificate can no longer be renewed
+ * (expired: down past its end, or the CA holder unreachable that long; or a
+ * renewal refused). Mints a one-hour token of kind `reissue` (the names of
+ * the certificate fixed now, as `new-core` fixes them: its row's IP, and
+ * `<id>.<dns.domain>`) and writes it, with the join URL, to `outPath` (a new
+ * file, 0600). On the core, `bin/bootstrap.js request-cert --token-file
+ * <file>` uses it through the join route, which answers a certificate only
+ * (no platform secret). The file is in clear: alone, it obtains a node
+ * certificate for that core id until it is used or expires (`revoke-token
+ * <coreId>` cancels it). Refused for a core without a core-info row, a core the node
+ * certificate ledger denies, and on a core that does not hold the cluster CA.
+ *
+ * @param opts.platformDB
+ * @param opts.caDir
+ * @param opts.tokensPath
+ * @param opts.dnsDomain
+ * @param opts.ackUrlBase - this core's URL (the join URL is under it)
+ * @param opts.coreId
+ * @param opts.outPath
+ * @param [opts.ttlMs=1 h]
+ * @param [opts.trustedCaFile=null] - see `NewCoreOpts`
+ */
+async function reissueCert ({ platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase, coreId, outPath, ttlMs = REISSUE_TTL_MS, trustedCaFile = null }: {
+  platformDB: PlatformDBLike; caDir: string; tokensPath: string; dnsDomain?: string | null; ackUrlBase: string; coreId: string; outPath: string; ttlMs?: number; trustedCaFile?: string | null
+}) {
+  requireOpts({ platformDB, caDir, tokensPath, ackUrlBase, coreId, outPath }, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'coreId', 'outPath']);
+  if (!(Number.isInteger(ttlMs) && ttlMs > 0)) throw new Error('reissue-cert: ttlMs must be a positive integer');
+  const idProblem = coreIdProblem(coreId);
+  if (idProblem != null) throw new Error('reissue-cert: ' + idProblem);
+  const caProblem = issuingCaProblem(new ClusterCA({ dir: caDir }), trustedCaFile);
+  if (caProblem != null) throw new Error('reissue-cert: ' + caProblem);
+  const row = await (platformDB as PlatformRows).getCoreInfo(coreId);
+  if (row == null) throw new Error(`reissue-cert: core "${coreId}" has no core-info row: a core not joined yet gets a bundle (new-core)`);
+  const ledger = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) });
+  if (ledger.get(coreId)?.denied != null) throw new Error(`reissue-cert: core "${coreId}" was removed from the cluster: no certificate is issued for it`);
+  handCaToServerUser({ caDir, tokensPath });
+  const ip = typeof row.ip === 'string' && row.ip.length > 0 ? row.ip : null;
+  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
+  const minted = new TokenStore({ path: tokensPath }).mintJoin({ coreId, san: { ip, hostname }, ttlMs, kind: 'reissue' });
+  const joinUrl = ackUrlBase.replace(/\/+$/, '') + JOIN_PATH;
+  const ticket = { version: 1, kind: 'reissue', coreId, joinUrl, joinToken: minted.token, expiresAt: minted.expiresAt };
+  // A new file (0600), never written through an existing one or a link at that path: it is a credential until used.
+  writeFileAtomic(outPath, JSON.stringify(ticket, null, 2) + '\n', 0o600);
+  return { outPath, joinUrl, expiresAt: minted.expiresAt };
+}
+
+type OwnerStat = { uid: number; gid: number; nlink?: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
+
+/** The files of the cluster CA directory the server reads (`ClusterCA`: the key and the certificate); nothing else is handed over. */
+const CA_DIR_FILES = ['ca.key', 'ca.crt'] as const;
+
+/**
+ * On the CA holder, the API process reads the cluster CA at each join (its
+ * join route signs the node certificates). `bin/bootstrap.js` may run as root
+ * (in the Docker image, a `docker exec` without `-u node`), which leaves the
+ * CA directory to root (0700): run as root, this hands the CA directory and
+ * its `ca.key` and `ca.crt` (by name, nothing else in it) to the owner of the join-token store's directory
+ * (the server's user; the token store hands its own file to that owner the
+ * same way). Nothing is done when not run as root, when that directory is
+ * root's or does not exist, or when everything already belongs to its owner.
+ *
+ * Once handed over, the server's user can write in the CA directory, and
+ * this runs as root at every `new-core`: each file is opened without
+ * following a link (and without blocking on a FIFO), checked on the open
+ * descriptor (a regular file with one name only: a hard link to a file
+ * elsewhere is left as it is) and handed over by that descriptor, never by
+ * its path. Symbolic links are left as they are, never followed.
+ * Returns the uid handed to, or null when nothing changed.
+ *
+ * @param deps - injectable for tests: `uid` (this process's), `lstat`, `chown` (the directory), `fstat`, `fchown` (its files)
+ */
+function handCaToServerUser ({ caDir, tokensPath }: { caDir: string; tokensPath: string | null | undefined },
+  {
+    uid = typeof process.getuid === 'function' ? process.getuid() : null,
+    lstat = fs.lstatSync as (p: string) => OwnerStat,
+    chown = fs.chownSync as (p: string, uid: number, gid: number) => void,
+    fstat = fs.fstatSync as (fd: number) => OwnerStat,
+    fchown = fs.fchownSync as (fd: number, uid: number, gid: number) => void
+  }: {
+    uid?: number | null;
+    lstat?: (p: string) => OwnerStat;
+    chown?: (p: string, uid: number, gid: number) => void;
+    fstat?: (fd: number) => OwnerStat;
+    fchown?: (fd: number, uid: number, gid: number) => void;
+  } = {}): number | null {
+  if (uid !== 0 || !tokensPath) return null;
+  let owner: OwnerStat;
+  let caStat: OwnerStat;
+  try {
+    owner = lstat(path.dirname(path.resolve(tokensPath)));
+    caStat = lstat(caDir);
+  } catch {
+    return null;
+  }
+  if (owner.uid === 0 || !owner.isDirectory() || !caStat.isDirectory()) return null;
+  let changed = false;
+  // The directory by path: its parent is root's (e.g. /etc/pryv).
+  if (caStat.uid !== owner.uid || caStat.gid !== owner.gid) {
+    chown(caDir, owner.uid, owner.gid);
+    changed = true;
+  }
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  // By name only: a file the server's user moved in under another name is never handed over.
+  for (const name of CA_DIR_FILES) {
+    const file = path.join(caDir, name);
+    // A first look by path (nothing else is opened), then the decision on the open descriptor.
+    let first: OwnerStat;
+    try {
+      first = lstat(file);
+    } catch {
+      continue; // absent
+    }
+    if (!first.isFile()) continue;
+    let fd: number;
+    try {
+      fd = fs.openSync(file, openFlags);
+    } catch {
+      continue; // swapped for a link meanwhile (ELOOP), or gone
+    }
+    try {
+      const st = fstat(fd);
+      if (!st.isFile() || st.nlink !== 1) continue;
+      if (st.uid === owner.uid && st.gid === owner.gid) continue;
+      fchown(fd, owner.uid, owner.gid);
+      changed = true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return changed ? owner.uid : null;
 }
 
 /**
@@ -381,11 +513,26 @@ function listTokens ({ tokensPath }: { tokensPath: string }) {
   return new TokenStore({ path: tokensPath }).listActive();
 }
 
+/** What `revoke-token` found, one or more of: */
+type RevokeCase =
+  /** unused tokens of version 8 bundles revoked, none of the core used: those bundles are worth nothing now */
+  | 'back-out'
+  /** an unused token of a bundle of the earlier form revoked: that bundle's secrets and node identity stay valid */
+  | 'earlier-bundle'
+  /** a token of the core was used: revoking does not undo a join */
+  | 'used'
+  /** nothing to revoke, nothing used */
+  | 'none';
+
 /**
- * Revoke the unconsumed tokens for `coreId`. When `platformDB` and `ip` are
- * given, also undoes the DNS + PlatformDB pre-registration (see
- * `DnsRegistration.unregisterNewCore`). Nothing the bundle carries is
- * invalidated; `warning` says so for the operator.
+ * Revoke the unused tokens for `coreId` (expired ones included). When
+ * `platformDB` and `ip` are given, also undoes the DNS + PlatformDB
+ * pre-registration (see `DnsRegistration.unregisterNewCore`).
+ * `cases` says what this undid, `warning` says it for the operator: for a
+ * version 8 bundle whose token was not used, revoking is the whole back-out
+ * (the bundle carries no secret and no key); for a bundle of the earlier
+ * form, nothing it carries is invalidated; when a token of the core was
+ * already used, revoking does not undo that join.
  *
  * @param opts.tokensPath
  * @param opts.coreId
@@ -396,13 +543,358 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
   if (!tokensPath) throw new Error('revokeToken: tokensPath is required');
   if (!coreId) throw new Error('revokeToken: coreId is required');
 
-  const tokensRevoked = new TokenStore({ path: tokensPath }).revokeByCoreId(coreId);
+  const tokenStore = new TokenStore({ path: tokensPath });
+  const { usage, count: tokensRevoked } = tokenStore.revokeByCoreIdWithUsage(coreId);
 
   let unregister = null;
   if (platformDB != null && ip != null) {
     unregister = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip });
   }
-  return { tokensRevoked, unregister, warning: REVOKE_WARNING };
+  const cases: RevokeCase[] = [];
+  const used = usage.join.used + usage.ack.used > 0;
+  if (usage.join.unused + usage.join.expired > 0 && !used) cases.push('back-out');
+  if (usage.ack.unused + usage.ack.expired > 0) cases.push('earlier-bundle');
+  if (used) cases.push('used');
+  if (cases.length === 0) cases.push('none');
+  const text: Record<RevokeCase, string> = { 'back-out': REVOKE_BACKOUT, 'earlier-bundle': REVOKE_WARNING, used: REVOKE_USED, none: REVOKE_NONE };
+  return { tokensRevoked, unregister, cases, warning: cases.map((c) => text[c]).join('\n\n') };
+}
+
+/** The trail act of `bin/bootstrap.js remove-core` (audit/src/apiMethods/adminOps.ts). */
+const REMOVE_CORE_ACT = 'admin.cli.cores.removed';
+
+type RaftStep =
+  /** removed from the Raft configuration now (`wasLeader`: a new leader is elected) */
+  | { status: 'removed'; wasVoter: boolean; votersAfter: number; wasLeader: boolean }
+  /** not in the Raft configuration (never joined, or removed before) */
+  | { status: 'absent' }
+  /**
+   * not done: this core's rqlite or the leader could not be reached, or
+   * refused; `leader`: the leader's node id when `/nodes` named it, and
+   * `notForwarded` when this core's rqlite answered with a redirect to it
+   * instead of passing the removal on
+   */
+  | { status: 'failed'; error: string; leader?: string | null; notForwarded?: boolean };
+
+type RowsStep =
+  | { status: 'done'; coreInfoDeleted: boolean; perCoreDeleted: boolean; ips: string[]; lscIpsAfter: string[] }
+  /** nothing touched: no row, certificate, token or Raft node of that id is known (a DNS record of that name is not a core's) */
+  | { status: 'not-a-core' }
+  | { status: 'failed'; error: string };
+
+type TokensStep =
+  | { status: 'done'; revoked: number; closed: number; alreadyClosed: number; used: number }
+  | { status: 'failed'; error: string };
+
+interface RemoveCoreOpts {
+  platformDB: PlatformDBLike;
+  caDir: string;
+  tokensPath: string;
+  coreId: string;
+  /** An IP of the core to take out of `lsc` besides the one of its core-info row (e.g. its row is gone already). */
+  ip?: string | null;
+  /** This core's id: a core does not remove itself. */
+  ownCoreId?: string | null;
+  /** See `NewCoreOpts`. */
+  trustedCaFile?: string | null;
+  /** This core's rqlite HTTP API (it passes the removal to the leader). */
+  rqliteBaseUrl: string;
+  /** `Authorization` header for it (`storages.engines.rqlite.auth`); null: none. */
+  authHeader?: string | null;
+  /** Remove it although accounts are still assigned to it. */
+  force?: boolean;
+  fetchImpl?: typeof fetch;
+  now?: number;
+}
+
+/**
+ * `bin/bootstrap.js remove-core <coreId> [--ip <ip>]`, on the CA holder: take
+ * a core out of the cluster, whether it joined or not. In this order:
+ *
+ * 1. the node certificate ledger denies it: no renewal, no reissue, no join
+ *    answered again (the deny is lifted only by a new join with a token
+ *    minted after it, from a bundle of a later `new-core`; the ledger
+ *    checks the token's time, so a join in flight now cannot lift it);
+ * 2. its unused join tokens are revoked and its used ones closed
+ *    (`TokenStore.closeByCoreId`): a request that used a token is never
+ *    answered again; a failure is reported (`tokens.status: 'failed'`);
+ * 3. its Raft node is removed through this core's rqlite HTTP API (which,
+ *    on a follower, passes it to the leader); not done when it
+ *    cannot be reached, refuses or redirects (`raft.status: 'failed'`, the
+ *    report names the leader and the removal to ask its rqlite for);
+ * 4. its core-info row, its own A record and its IP in `lsc` are removed
+ *    (`DnsRegistration.unregisterNewCore` with `evenIfJoined`), only for a
+ *    core known to the platform (its row, the ledger, the token store or
+ *    Raft knows the id): the DNS record of a name that is no core's is
+ *    never touched (`rows.status: 'not-a-core'`). The ledger keeps that the
+ *    id was a core, with its IPs (`NodeCertLedger.noteRemoved`), before the
+ *    rows are touched: a run cut after the row is deleted is finished by the
+ *    next one.
+ *
+ * Refused before anything is done: a core id outside the grammar or one the
+ * DNS answers itself (`lsc`, `reg`, `access`, `mfa`), this core's own id, a
+ * core that does not hold the cluster CA, and a core to which accounts are
+ * still assigned (unless `force`: their rows stay). Idempotent: run again
+ * (or for a core that never joined), every step says what it found. Names
+ * the other cores that hold the CA (`otherCaHolders`): their own ledger does
+ * not know this removal.
+ *
+ * Does not undo what the core holds: the platform secrets it received, and
+ * its node certificate until its end (`certNotAfter`, at most
+ * `cluster.ca.nodeCertDays` for a certificate of this release), with which
+ * it can still open Raft connections to a core that admits it: `removeCoreReport`.
+ */
+async function removeCore (opts: RemoveCoreOpts) {
+  requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'coreId', 'rqliteBaseUrl']);
+  const { platformDB, caDir, tokensPath, coreId, ip = null, ownCoreId = null, trustedCaFile = null, rqliteBaseUrl, authHeader = null, force = false, fetchImpl = fetch, now = Date.now() } = opts;
+  const idProblem = coreIdProblem(coreId) ?? reservedCoreIdProblem(coreId);
+  if (idProblem != null) throw new Error('remove-core: ' + idProblem);
+  if (ownCoreId != null && coreId === ownCoreId) {
+    throw new Error(`remove-core: "${coreId}" is this core: run remove-core on the CA holder for another core`);
+  }
+  if (ip != null && require('node:net').isIP(ip) === 0) throw new Error(`remove-core: --ip ${JSON.stringify(ip)} is not an IP address`);
+  // The ledger and the tokens live beside the CA: elsewhere, a deny would be written where nothing reads it.
+  const caProblem = issuingCaProblem(new ClusterCA({ dir: caDir }), trustedCaFile);
+  if (caProblem != null) throw new Error('remove-core: ' + caProblem);
+  const rows = platformDB as PlatformRows & { getAllCoreInfos?: () => Promise<Row[]> };
+  const accounts = await accountsAssignedTo(platformDB, coreId);
+  if (accounts != null && accounts > 0 && !force) {
+    throw new Error(`remove-core: ${accounts} account(s) are assigned to core "${coreId}": once it is removed they cannot be reached. ` +
+      'Move or delete them first, or pass --force (for a core no longer trusted: its accounts\' data is on its host).');
+  }
+  const rowBefore = await rows.getCoreInfo(coreId);
+  // Another core that holds the CA signs with it and keeps its own ledger: it does not know this removal.
+  const otherCaHolders = typeof rows.getAllCoreInfos === 'function'
+    ? (await rows.getAllCoreInfos()).filter((r) => r?.caHolder === true && typeof r.id === 'string' && r.id !== coreId && r.id !== ownCoreId).map((r) => r.id as string)
+    : [];
+
+  // 1. No certificate for it any more.
+  const ledger = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) });
+  const ledgerBefore = ledger.get(coreId);
+  const denied = ledger.deny(coreId, { now });
+  const certs: Array<{ fingerprint: string; serial: string; notAfter: number }> = (ledger.get(coreId)?.certs ?? []).filter((c: { notAfter: number }) => c.notAfter > now);
+
+  // 2. Its tokens: unused ones revoked, used ones closed. A failure here is
+  //    reported (the deny is written): the record says what was done.
+  let tokens: TokensStep;
+  try {
+    const closed = new TokenStore({ path: tokensPath }).closeByCoreId(coreId, { now });
+    tokens = { status: 'done', revoked: closed.revoked, closed: closed.closed, alreadyClosed: closed.alreadyClosed, used: closed.usage.join.used + closed.usage.ack.used };
+  } catch (err) {
+    tokens = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+
+  // 3. Its Raft node.
+  const raft = await removeRaftNode({ rqliteBaseUrl, coreId, authHeader, fetchImpl });
+
+  // A core known to this platform: its row, the ledger (a certificate, or an
+  // earlier run of remove-core that found it a core), the token store or Raft
+  // knows the id. Only then are the DNS records of that name the core's.
+  const tokensKnow = tokens.status === 'done' && tokens.revoked + tokens.closed + tokens.alreadyClosed + tokens.used > 0;
+  const removedBefore = ledgerBefore?.removed ?? null;
+  const ledgerKnows = ledgerBefore != null && (ledgerBefore.certs.length > 0 || ledgerBefore.root != null || removedBefore != null);
+  const known = rowBefore != null || ledgerKnows || tokensKnow || raft.status === 'removed';
+
+  // 4. Its rows and DNS entries; the IPs an earlier run found are taken out of `lsc` too.
+  const rowIp = typeof rowBefore?.ip === 'string' && rowBefore.ip.length > 0 ? rowBefore.ip : null;
+  const ips = [...new Set([rowIp, ip, ...(removedBefore?.ips ?? [])].filter((x): x is string => x != null))];
+  let rowsStep: RowsStep;
+  if (!known) {
+    rowsStep = { status: 'not-a-core' };
+  } else {
+    try {
+      // Written before the rows are touched: a run cut after the row is
+      // deleted leaves the next one what it needs to finish (DNS, lsc).
+      ledger.noteRemoved(coreId, ips);
+      let out = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip: ips[0] ?? null, evenIfJoined: true });
+      const coreInfoDeleted = out.coreInfoDeleted;
+      const perCoreDeleted = out.perCoreDeleted;
+      for (const other of ips.slice(1)) out = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip: other, evenIfJoined: true });
+      rowsStep = { status: 'done', coreInfoDeleted, perCoreDeleted, ips, lscIpsAfter: out.lscIpsAfter };
+    } catch (err) {
+      rowsStep = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  // The certificate it holds: the ledger's (this release), or the date its row reported (any release).
+  const reported = typeof rowBefore?.nodeCertNotAfter === 'number' && Number.isFinite(rowBefore.nodeCertNotAfter) ? rowBefore.nodeCertNotAfter as number : null;
+  const notAfters = [...certs.map((c) => c.notAfter), ...(reported != null && reported > now ? [reported] : [])];
+  const certNotAfter = notAfters.length > 0 ? Math.max(...notAfters) : null;
+  const joinedEver = rowBefore != null && joined(rowBefore);
+  return {
+    coreId,
+    alreadyRemoved: denied.already,
+    deniedAt: denied.at,
+    found: known,
+    joined: joinedEver,
+    accounts,
+    tokens,
+    raft,
+    rows: rowsStep,
+    certs: certs.map((c) => ({ fingerprint: c.fingerprint, serial: c.serial, notAfter: c.notAfter })),
+    certNotAfter,
+    otherCaHolders,
+    complete: tokens.status === 'done' && raft.status !== 'failed' && rowsStep.status !== 'failed'
+  };
+}
+
+/**
+ * How many accounts the platform assigns to `coreId` (`getAllUserCores`), or
+ * null when the platform store cannot say (an engine without it).
+ */
+async function accountsAssignedTo (platformDB: PlatformDBLike, coreId: string): Promise<number | null> {
+  const rows = platformDB as { getAllUserCores?: () => Promise<Array<{ username: string; coreId: string }>> };
+  if (typeof rows.getAllUserCores !== 'function') return null;
+  return (await rows.getAllUserCores()).filter((m) => m.coreId === coreId).length;
+}
+
+type RemoveCoreResult = Awaited<ReturnType<typeof removeCore>>;
+
+/** Whether a core-info row records a joined core (`coreAvailability.joined`, read without importing the admin module). */
+function joined (row: Row): boolean {
+  return typeof row.release === 'string' && row.release !== '';
+}
+
+/**
+ * Remove `coreId` from the Raft configuration through the rqlite HTTP API at
+ * `rqliteBaseUrl` (this core's: on a follower, rqlite passes the removal to
+ * the leader, as it answers a request without `redirect` in its query; the
+ * api-server test cluster-join-mtls-seq.test.js shows it). Absent from
+ * `/nodes`: nothing to do. Redirects are
+ * not followed (the leader's HTTP address is its own loopback): a redirect is
+ * reported as not forwarded, with the leader's node id when `/nodes` names
+ * it. Never throws: a failure is `status: 'failed'`.
+ */
+async function removeRaftNode ({ rqliteBaseUrl, coreId, authHeader = null, fetchImpl = fetch }: { rqliteBaseUrl: string; coreId: string; authHeader?: string | null; fetchImpl?: typeof fetch }): Promise<RaftStep> {
+  const base = rqliteBaseUrl.replace(/\/$/, '');
+  let leader: string | null = null;
+  try {
+    const res = await fetchImpl(`${base}/nodes?nonvoters`, { headers: rqliteHeaders(authHeader), redirect: 'manual' });
+    if (res.status === 401) {
+      return { status: 'failed', error: `${base}/nodes: HTTP 401, the rqlite HTTP API refused the credentials (${authHeader != null ? 'check' : 'set'} storages.engines.rqlite.auth on this core)` };
+    }
+    if (!res.ok) return { status: 'failed', error: `${base}/nodes: HTTP ${res.status}` };
+    const nodes = nodesById(await res.json());
+    leader = Object.entries(nodes).find(([, n]) => n.leader === true)?.[0] ?? null;
+    const target = nodes[coreId];
+    if (target == null) return { status: 'absent' };
+    const wasVoter = target.voter === true;
+    const votersAfter = Object.entries(nodes).filter(([id, n]) => id !== coreId && n.voter === true).length;
+    const del = await fetchImpl(`${base}/remove`, {
+      method: 'DELETE',
+      headers: rqliteHeaders(authHeader, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ id: coreId }),
+      redirect: 'manual'
+    });
+    if (del.status >= 300 && del.status < 400) {
+      return { status: 'failed', error: `${base}/remove: HTTP ${del.status}, a redirect to the Raft leader: this core's rqlite did not pass the removal on`, leader, notForwarded: true };
+    }
+    if (!del.ok) return { status: 'failed', error: `${base}/remove: HTTP ${del.status} (the leader may be unreachable)`, leader };
+    return { status: 'removed', wasVoter, votersAfter, wasLeader: target.leader === true };
+  } catch (err) {
+    return { status: 'failed', error: `${base}: ${err instanceof Error ? err.message : String(err)}`, leader };
+  }
+}
+
+/** `/nodes` of rqlite, keyed by node id: the object form, or the list form (`[{ id, ... }]`, `{ nodes: [...] }`). */
+function nodesById (body: unknown): Record<string, NodeInfo> {
+  const list = Array.isArray(body) ? body : Array.isArray((body as { nodes?: unknown })?.nodes) ? (body as { nodes: unknown[] }).nodes : null;
+  if (list == null) return (body != null && typeof body === 'object' ? body : {}) as Record<string, NodeInfo>;
+  const out: Record<string, NodeInfo> = {};
+  for (const n of list as Array<NodeInfo & { id?: unknown }>) if (typeof n?.id === 'string') out[n.id] = n;
+  return out;
+}
+
+/** The platform-trail record of a `remove-core` run: the core id and what each step did (no secret, no address). */
+function removeCoreRecord (result: RemoveCoreResult) {
+  return {
+    target: { coreId: result.coreId },
+    result: {
+      deniedAt: result.deniedAt,
+      alreadyRemoved: result.alreadyRemoved,
+      ...(result.tokens.status === 'done'
+        ? { tokensRevoked: result.tokens.revoked, joinTokensClosed: result.tokens.closed }
+        : { tokens: 'failed' }),
+      raft: result.raft.status,
+      rows: result.rows.status === 'done'
+        ? { coreInfoDeleted: result.rows.coreInfoDeleted, perCoreDeleted: result.rows.perCoreDeleted }
+        : result.rows.status,
+      certNotAfter: result.certNotAfter,
+      certFingerprints: result.certs.map((c) => c.fingerprint),
+      ...(result.accounts != null && result.accounts > 0 ? { accountsAssigned: result.accounts } : {})
+    }
+  };
+}
+
+/** What `remove-core` says to the operator: each step, then what it does not undo. */
+function removeCoreReport (result: RemoveCoreResult): string[] {
+  const id = result.coreId;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const lines: string[] = [];
+  const tokens = result.tokens;
+  if (!result.found && result.alreadyRemoved) lines.push(`Core "${id}" was removed already (${at(result.deniedAt)}): nothing else found to remove.`);
+  else if (!result.found) {
+    lines.push(`Core "${id}" was not found (no row, no Raft node, no token, no certificate): it is denied from now on all the same; ` +
+      `no platform row or DNS record of that name was touched${tokens.status === 'failed' || result.raft.status === 'failed' ? ' (a step below could not be done: run again)' : ''}.`);
+  }
+  lines.push('  certificates : ' + (result.alreadyRemoved
+    ? `denied since ${at(result.deniedAt)} (no renewal, no reissue)`
+    : 'denied from now on (no renewal, no reissue; a new join from a bundle of a later new-core lifts it)'));
+  if (tokens.status === 'done') {
+    lines.push(`  join tokens  : ${tokens.revoked} unused revoked, ${tokens.closed} used closed` +
+      (tokens.alreadyClosed > 0 ? `, ${tokens.alreadyClosed} closed before` : ''));
+  } else {
+    lines.push(`  join tokens  : NOT DONE (${tokens.error}): its tokens may still be usable. Run again: node bin/bootstrap.js remove-core ${id}`);
+  }
+  const raft = result.raft;
+  if (raft.status === 'removed') {
+    lines.push(`  Raft         : removed (${raft.wasVoter ? 'a voter' : 'a non-voter'}; ${raft.votersAfter} voter(s) left)` +
+      (raft.wasLeader ? '; it was the leader: the others elect a new one' : ''));
+    if (raft.wasVoter && raft.votersAfter === 2) lines.push('                 two voters left: either one down stops the cluster; add a third voter (see SINGLE-TO-MULTIPLE.md)');
+  } else if (raft.status === 'absent') {
+    lines.push('  Raft         : not in the Raft configuration (nothing to remove)');
+  } else if (raft.notForwarded === true) {
+    lines.push(`  Raft         : NOT DONE (${raft.error}). On the host of the Raft leader${raft.leader != null ? ` ("${raft.leader}")` : ''}, ask its own rqlite HTTP API ` +
+      `to remove the node: DELETE /remove with the body {"id":"${id}"} (with its storages.engines.rqlite.auth credentials); then run here again: node bin/bootstrap.js remove-core ${id}`);
+  } else {
+    lines.push(`  Raft         : NOT DONE (${raft.error}). Once this core's rqlite and the leader${raft.leader != null ? ` ("${raft.leader}")` : ''} answer, run again: node bin/bootstrap.js remove-core ${id}` +
+      `; or, on the leader's host, ask its rqlite HTTP API: DELETE /remove with the body {"id":"${id}"}`);
+  }
+  const rows = result.rows;
+  if (rows.status === 'done') {
+    lines.push(`  platform rows: core-info ${rows.coreInfoDeleted ? 'removed' : 'none'}, DNS ${id} ${rows.perCoreDeleted ? 'removed' : 'none'}, lsc [${rows.lscIpsAfter.join(',')}]` +
+      (rows.ips.length === 0 ? ' (no IP known: pass --ip <ip> to take it out of lsc)' : ''));
+  } else if (rows.status === 'not-a-core') {
+    lines.push(`  platform rows: none touched ("${id}" is not a core known to this platform)`);
+  } else {
+    lines.push(`  platform rows: NOT DONE (${rows.error}). Run again: node bin/bootstrap.js remove-core ${id}`);
+  }
+  if (result.accounts == null) {
+    lines.push('  accounts     : not checked (this platform store cannot list the accounts of a core)');
+  } else if (result.accounts > 0) {
+    lines.push(`  accounts     : ${result.accounts} still assigned to "${id}" (removed with --force): they cannot be reached. Their routing rows ` +
+      'and unique fields (user name, e-mail) stay: those names cannot be registered again, and a later new-core with this id ' +
+      'is refused unless --keep-accounts (for a host that holds their data). No command removes the rows of a core that is gone ' +
+      '(bin/reconcile-user-cores.js handles only the core it runs on).');
+  }
+  for (const other of result.otherCaHolders) {
+    lines.push(`  CA holder    : core "${other}" also holds the cluster CA and keeps its own ledger: it does not know this removal. ` +
+      `Run remove-core ${id} there too (one CA holder at a time is the supported layout).`);
+  }
+  if (!result.found) return lines;
+  lines.push('');
+  lines.push('Not undone by this command:');
+  if (result.joined || (tokens.status === 'done' ? tokens.used > 0 : true)) {
+    lines.push(`  - The host of "${id}" received the platform secrets (the admin key among them). Unless it is wiped under your ` +
+      'control, rotate them: "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.');
+  }
+  lines.push(result.certNotAfter != null
+    ? `  - Its node certificate stays valid until ${at(result.certNotAfter)}: until then it can open Raft connections to a core that ` +
+      'admits it (stop it, firewall its address on the Raft port). It is not renewed.'
+    : '  - A node certificate it may hold stays valid until its end (not known here: issued by an earlier release, up to a year; ' +
+      'at most cluster.ca.nodeCertDays for this release): stop it, firewall its address on the Raft port. It is not renewed.');
+  lines.push(`  - Its per-core configuration rows: node bin/platform-config.js core prune ${id}.`);
+  return lines;
 }
 
 /**
@@ -410,7 +902,10 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  * joining cores' rqlited peers.
  *
  * Idempotent. Ensures the cluster CA; when ca.crt, node.crt and node.key are
- * not all in `tlsDir`, mints a node cert for `coreId` and writes the three;
+ * not all in `tlsDir`, mints a node cert for `coreId` and writes the three
+ * (with `tokensPath`, signed through the node certificate ledger beside it:
+ * that certificate is the core's live root, which its renewals descend from;
+ * `ledgerKept` names the ledger when a new CA was created over it);
  * when `writeConfig` is true, merges a `storages.engines.rqlite.tls.*` block
  * into `overridePath` unless it already matches. A re-run leaves existing
  * files as they are.
@@ -421,18 +916,20 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  * is what this helper enforces.
  *
  * @param opts.caDir - cluster CA dir (`ClusterCA` ensures this).
+ * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 30)
+ * @param [opts.tokensPath=null] - `cluster.tokens.path`: the node certificate ledger is beside it; run as root, the CA directory is handed to the owner of its directory
  * @param opts.tlsDir - where ca.crt / node.crt / node.key go.
  * @param opts.coreId - this core's identifier.
  * @param [opts.ip=null] - IP SAN for the node cert (for direct-IP peers).
  * @param [opts.hostname=null] - extra DNS SAN (e.g. `<id>.<domain>`).
  * @param [opts.writeConfig=true] - merge `storages.engines.rqlite.tls.*` into overridePath.
  * @param [opts.overridePath=null] - path to override-config.yml; required when writeConfig is true.
- * @returns `{ caCreated, tlsCreated, configUpdated, tlsPaths }`
+ * @returns `{ caCreated, caHandedTo, tlsCreated, configUpdated, tlsPaths, ledgerKept }`
  */
 async function initCaHolder (opts: InitCaHolderOpts) {
   requireOpts(opts, ['caDir', 'tlsDir', 'coreId']);
   const {
-    caDir, tlsDir, coreId,
+    caDir, nodeCertDays, tokensPath = null, tlsDir, coreId,
     ip = null, hostname = null,
     writeConfig = true, overridePath = null
   } = opts;
@@ -440,23 +937,38 @@ async function initCaHolder (opts: InitCaHolderOpts) {
     throw new Error('initCaHolder: overridePath is required when writeConfig is true');
   }
 
-  const ca = new ClusterCA({ dir: caDir });
+  const ca = new ClusterCA(nodeCertDays != null ? { dir: caDir, nodeValidityDays: nodeCertDays } : { dir: caDir });
   const ensured = ca.ensure();
+  // The API process signs with the CA at each join: run as root, hand it to the server's user.
+  const caHandedTo = handCaToServerUser({ caDir, tokensPath });
 
   const caFile = path.join(tlsDir, TLS_FILE_NAMES.ca);
   const certFile = path.join(tlsDir, TLS_FILE_NAMES.cert);
   const keyFile = path.join(tlsDir, TLS_FILE_NAMES.key);
   const tlsPaths = { caFile, certFile, keyFile };
 
-  // Idempotency: if all three files exist, treat the TLS half as already done.
+  // Idempotency: if all three files exist, treat the TLS half as already done
+  // (their renewal is the master's: business/src/bootstrap/nodeCertRenewer.ts).
   const tlsAlreadyPresent = fs.existsSync(caFile) && fs.existsSync(certFile) && fs.existsSync(keyFile);
+  // The node certificate ledger beside the token store: the CA holder's own
+  // certificate is recorded there as its live root (else, after a CA
+  // rotation or a lost TLS directory, its renewals would be refused as a
+  // second certificate from outside the ledger). Not created with its
+  // directory (run as root, it would be root's): without one, the ledger is
+  // empty and its first renewal is accepted as an unknown root.
+  const ledgerPath = tokensPath && fs.existsSync(path.dirname(path.resolve(tokensPath))) ? NodeCertLedger.pathFor(tokensPath) : null;
+  const ledgerExisted = ledgerPath != null && fs.existsSync(ledgerPath);
   let tlsCreated = false;
   if (!tlsAlreadyPresent) {
+    const { certPem, keyPem } = ledgerPath != null
+      ? issueHolderCert({ ca, ledgerPath, coreId, ip, hostname })
+      : ca.issueNodeCert({ coreId, ip, hostname });
     fs.mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
-    const { certPem, keyPem } = ca.issueNodeCert({ coreId, ip, hostname });
     fs.writeFileSync(caFile, ca.getCACertPem(), { mode: 0o644 });
     fs.writeFileSync(certFile, certPem, { mode: 0o644 });
     fs.writeFileSync(keyFile, keyPem, { mode: 0o600 });
+    // The key was generated on this core: its renewer keeps it until the certificate is due.
+    fs.writeFileSync(path.join(tlsDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: true, chain: [sha256Fingerprint(certPem)] }), { mode: 0o644 });
     tlsCreated = true;
   }
 
@@ -467,10 +979,32 @@ async function initCaHolder (opts: InitCaHolderOpts) {
 
   return {
     caCreated: ensured.created,
+    caHandedTo,
     tlsCreated,
     configUpdated,
-    tlsPaths
+    tlsPaths,
+    // A new CA over an existing ledger (a CA rotation): its removals still apply, every other core joins again.
+    ledgerKept: ensured.created && ledgerExisted ? ledgerPath : null
   };
+}
+
+/**
+ * The CA holder's own node certificate, for a key generated here, signed
+ * through the node certificate ledger (`kind: 'holder'`): it becomes the live
+ * root of `coreId`. Refused (thrown) when the ledger denies that core id.
+ */
+function issueHolderCert ({ ca, ledgerPath, coreId, ip, hostname }: { ca: InstanceType<typeof ClusterCA>; ledgerPath: string; coreId: string; ip: string | null; hostname: string | null }): { certPem: string; keyPem: string } {
+  const { keyPem, csrPem } = createKeyAndRequest({ coreId });
+  const check = checkRequest(csrPem, { coreId });
+  if (!check.ok) throw new Error(`initCaHolder: certificate request refused (${check.reason}): ${check.message}`);
+  const issued = new NodeCertLedger({ path: ledgerPath }).issue({ coreId, kind: 'holder', parent: null, keyHash: check.keyHash },
+    () => ca.signCsr({ csrPem, coreId, ip, hostname }));
+  if (!issued.ok) {
+    throw new Error(`init-ca-holder: the node certificate ledger ${ledgerPath} refuses core "${coreId}" (${issued.reason}: ` +
+      'it was removed from the cluster with remove-core); nothing written to the TLS directory (the cluster CA is kept, ' +
+      'created by this run when there was none)');
+  }
+  return { certPem: issued.cert.certPem, keyPem };
 }
 
 /**
@@ -534,6 +1068,7 @@ const MAX_PROMOTE_LAG = 50;
 interface NodeInfo {
   voter?: boolean;
   reachable?: boolean;
+  leader?: boolean;
   api_addr?: string;
 }
 
@@ -654,4 +1189,9 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
   }
 }
 
-export { ACK_PATH, TLS_FILE_NAMES, REVOKE_WARNING, newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex };
+export {
+  ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE, REMOVE_CORE_ACT,
+  newCore, reissueCert, listTokens, revokeToken, removeCore, removeCoreRecord, removeCoreReport, removeRaftNode,
+  initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
+};
+export type { RevokeCase, RemoveCoreResult };

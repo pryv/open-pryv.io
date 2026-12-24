@@ -9,6 +9,8 @@ import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { withInProcessMail } from '../methods/helpers/mailing.ts';
+import { clientIp } from 'middleware/src/clientIp.ts';
+import * as coreJoinBudget from './coreJoinBudget.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -47,8 +49,9 @@ function isFieldMap (v: unknown): boolean {
  * methods/helpers/adminAudit.ts `adminRoute`): set by the handler, read once
  * the answer is sent. Never a secret, a body or a value of a unique field.
  */
-function setAdminAct (res: Response, act: { target?: Record<string, string | undefined>; diff?: Record<string, unknown>; targetUserId?: string; targetAction?: string }): void {
+function setAdminAct (res: Response, act: { target?: Record<string, string | undefined>; diff?: Record<string, unknown>; result?: Record<string, unknown>; targetUserId?: string; targetAction?: string }): void {
   const next: Record<string, unknown> = Object.assign({}, res.locals.adminAct);
+  if (act.result != null) next.result = Object.assign({}, next.result, act.result);
   if (act.target != null) {
     const target: Record<string, string> = {};
     for (const [k, v] of Object.entries(act.target)) if (v != null) target[k] = v;
@@ -509,6 +512,149 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       logger.error('cores/ack handler failed: ' + errMessage(err));
+      next(err);
+    }
+  });
+  // --------------------- join by certificate request ----------------- //
+  // POST /system/admin/cores/join, on the CA holder: a joining core sends a
+  // certificate request for the key it generated, authenticated by the MAC of
+  // its one-time join token (never the admin key: the gate lets it through,
+  // see system-permissions.ts); it gets its node certificate and the platform
+  // secrets back, sealed to its ephemeral key and the token
+  // (business/src/bootstrap/joinHandler.ts). Refusals share one 401 body and
+  // are logged, not stored; an accepted join is recorded with its core id and
+  // the certificate's fingerprint and serial (`replay: true` for the same
+  // request answered again, `liftedRemovalAt` for a new join of a core
+  // removed with `remove-core`). An address past its budget of refusals
+  // (coreJoinBudget.ts) is answered 429 unread.
+  expressApp.post(Paths.System + '/admin/cores/join', contentType.json, setMethodId('system.cores.join'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
+    try {
+      const ip = clientIp(req);
+      const retryAfter = await coreJoinBudget.joinRefusalsSpent(ip);
+      if (retryAfter != null) {
+        // Answered here, not through the error middleware: neither stored nor logged per request.
+        res.set('Retry-After', String(retryAfter));
+        res.status(429).json({ error: { id: 'too-many-attempts', message: `Too many refused join requests from this address; retry in ${retryAfter} s.`, data: { retryAfterSeconds: retryAfter } } });
+        return;
+      }
+      const { TokenStore, NodeCertLedger, ClusterCA, joinHandler, resolveContext, cliOps } = require('business/src/bootstrap/index.ts');
+      const tokensPath = config.get('cluster:tokens:path');
+      if (!tokensPath) {
+        throw new Error('cluster.tokens.path is not configured');
+      }
+      const caDir = config.get('cluster:ca:path') || resolveContext.DEFAULT_CA_DIR;
+      const ca = new ClusterCA({ dir: caDir });
+      const handle = joinHandler.makeHandler({
+        tokenStore: new TokenStore({ path: tokensPath }),
+        platformDB: require('storages').platformDB,
+        ca,
+        ledger: new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }),
+        // The CA must be the one this core's rqlited trusts (when it has Raft TLS).
+        caProblem: () => {
+          const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
+          const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
+          return cliOps.issuingCaProblem(ca, caFile);
+        },
+        grantContext: () => {
+          const ctx = resolveContext.resolveContext(config, {});
+          return {
+            platformSecrets: resolveContext.platformSecretsOf(ctx.secrets),
+            nodeCertDays: ctx.nodeCertDays,
+            caUrl: ctx.ackUrlBase.replace(/\/+$/, ''),
+            rqlite: ctx.rqlite
+          };
+        },
+        log: (msg: string) => logger.warn(msg),
+        logDebug: (msg: string) => logger.debug(msg),
+        logIssued: (msg: string) => logger.info(msg)
+      });
+      // The address the budget keys on is the one logged and recorded on the token (`http.trustedProxies` applied).
+      const result = await handle({ body: req.body, ip });
+      if (result.statusCode === 400 || result.statusCode === 401) await coreJoinBudget.countJoinRefusal(ip);
+      if (result.issued != null) {
+        // Recorded without a subject (the token is the credential, never recorded). The core id is
+        // set only once the join is accepted: an internal error (recorded by the error middleware)
+        // never stores a value an unauthenticated caller chose.
+        setAdminAct(res, {
+          target: { coreId: shortText(req.body?.coreId) },
+          result: {
+            certFingerprint: result.issued.fingerprint,
+            certSerial: result.issued.serial,
+            ...(result.issued.replay ? { replay: true } : {}),
+            ...(result.issued.reissue ? { reissue: true } : {}),
+            // A new join of a core removed with `bin/bootstrap.js remove-core`: the removal's time.
+            ...(result.issued.removedAt != null ? { liftedRemovalAt: result.issued.removedAt } : {})
+          }
+        });
+      }
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      // The core id only when the request's MAC verified (set by the handler), never the body's value.
+      const verifiedCoreId = err != null && typeof err === 'object' ? (err as { joinCoreId?: unknown }).joinCoreId : undefined;
+      logger.error('cores/join handler failed' + (typeof verifiedCoreId === 'string' ? ` for coreId ${JSON.stringify(verifiedCoreId)}` : '') + ': ' + errMessage(err));
+      next(err);
+    }
+  });
+  // --------------------- node certificate renewal ----------------- //
+  // POST /system/admin/cores/cert, on the CA holder: a core renews its node
+  // certificate (Raft TLS) for a new key, the request signed with its current
+  // node key (its own credential, never the admin key: the gate lets it
+  // through, see system-permissions.ts; business/src/bootstrap/certRenewHandler.ts).
+  // Refusals share one 401 body and are logged, not stored; they count in the
+  // same per-address budget as the join route's (coreJoinBudget.ts). A
+  // certificate of no cluster CA this core trusts is refused (401, logged at
+  // debug level) before anything else, so a 503 is only ever answered to a
+  // member of this cluster. A renewal is recorded with its core id and the
+  // fingerprints and serial (`repeated: true` for the certificate already
+  // issued for that key, answered again).
+  expressApp.post(Paths.System + '/admin/cores/cert', contentType.json, setMethodId('system.cores.cert'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
+    try {
+      const ip = clientIp(req);
+      const retryAfter = await coreJoinBudget.joinRefusalsSpent(ip);
+      if (retryAfter != null) {
+        res.set('Retry-After', String(retryAfter));
+        res.status(429).json({ error: { id: 'too-many-attempts', message: `Too many refused requests from this address; retry in ${retryAfter} s.`, data: { retryAfterSeconds: retryAfter } } });
+        return;
+      }
+      const { NodeCertLedger, ClusterCA, certRenewHandler, nodeCertRenewer, resolveContext, cliOps } = require('business/src/bootstrap/index.ts');
+      const tokensPath = config.get('cluster:tokens:path') || resolveContext.DEFAULT_TOKENS_PATH;
+      const caDir = config.get('cluster:ca:path') || resolveContext.DEFAULT_CA_DIR;
+      const ca = new ClusterCA({ dir: caDir });
+      const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
+      const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
+      const handle = certRenewHandler.makeHandler({
+        platformDB: require('storages').platformDB,
+        ca,
+        ledger: new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }),
+        caProblem: () => cliOps.issuingCaProblem(ca, caFile),
+        // Only a certificate of this cluster gets past the first checks (a core without Raft TLS has none).
+        trustedCa: () => nodeCertRenewer.trustedCaPem(caFile),
+        renewContext: () => ({
+          nodeCertDays: nodeCertRenewer.nodeCertDaysOf(config),
+          caHosts: nodeCertRenewer.renewalCaHosts(config)
+        }),
+        log: (msg: string) => logger.warn(msg),
+        logDebug: (msg: string) => logger.debug(msg),
+        logFork: (msg: string) => logger.error(msg),
+        logIssued: (msg: string) => logger.info(msg)
+      });
+      const result = await handle({ body: req.body, ip });
+      if (result.statusCode === 400 || result.statusCode === 401) await coreJoinBudget.countJoinRefusal(ip);
+      if (result.issued != null) {
+        // Recorded without a subject (the node key is the credential). The core id only once the renewal is accepted.
+        setAdminAct(res, {
+          target: { coreId: shortText(req.body?.coreId) },
+          result: {
+            certFingerprint: result.issued.fingerprint,
+            certSerial: result.issued.serial,
+            renewedFingerprint: result.issued.parent,
+            ...(result.issued.repeated ? { repeated: true } : {})
+          }
+        });
+      }
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      logger.error('cores/cert handler failed: ' + errMessage(err));
       next(err);
     }
   });

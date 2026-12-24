@@ -105,4 +105,31 @@ storages:
       }
     }
   });
+
+  it('[BTCF4] bootstrap.js: every command refuses a bad --config before the configuration loads, and takes --config <file> and --config=<file>', () => {
+    const commands = [
+      ['new-core', '--id', 'core-x', '--ip', '203.0.113.9'],
+      ['reissue-cert', 'core-x'],
+      ['request-cert', '--token-file', missing],
+      ['remove-core', 'core-x'],
+      ['init-ca-holder'],
+      ['list-tokens'],
+      ['applied-index']
+    ];
+    for (const args of commands) {
+      refused('bootstrap.js', [...args, '--config', missing], 1, /--config: file not found: .*no-such-file\.yml/);
+      refused('bootstrap.js', [...args, '--config=' + missing], 1, /--config: file not found: .*no-such-file\.yml/);
+      refused('bootstrap.js', [...args, '--config='], 1, /--config requires a file/);
+      refused('bootstrap.js', [...args, '--config', hostConfig, '--config=' + hostConfig], 1, /--config: given 2 times/);
+      refused('bootstrap.js', args, 1, /--config: file not found: .*\(the environment's config\)/, { config: missing });
+    }
+    // The file is read: remove-core stops at the platform engine it names.
+    for (const flag of [['--config', hostConfig], ['--config=' + hostConfig]]) {
+      const res = runTool('bootstrap.js', ['remove-core', 'core-x', ...flag]);
+      const what = 'bootstrap.js remove-core ' + flag.join(' ') + ': ';
+      assert.strictEqual(res.status, 1, what + res.stdout + res.stderr);
+      assert.doesNotMatch(res.stderr, /not an option/, what + res.stderr);
+      assert.match(res.stderr, /Unknown storage engine "btcfnoengine"/, what + res.stderr);
+    }
+  });
 });

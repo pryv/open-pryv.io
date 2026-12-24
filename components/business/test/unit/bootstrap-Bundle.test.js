@@ -38,6 +38,64 @@ function validInput (overrides = {}) {
 }
 
 describe('[BUNDLE] Bundle assembly & validation', () => {
+  describe('[BV8] version 8: a request ticket', () => {
+    const JoinGrant = require('../../src/bootstrap/JoinGrant.ts');
+    const BundleEncryption = require('../../src/bootstrap/BundleEncryption.ts');
+    const CA = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+    const requestInput = (overrides = {}) => ({
+      cluster: { domain: 'mc.example.com', joinUrl: 'https://core-a.mc.example.com/system/admin/cores/join', joinToken: JoinGrant.newJoinToken().token, caCertPem: CA },
+      node: { id: 'core-b', ip: '203.0.113.7', hosting: 'us-east-1', url: null },
+      rqlite: { raftPort: 4002, httpPort: 4001 },
+      ...overrides
+    });
+
+    it('[BV81] assembleRequest: version 8, the join URL, token, CA and identity; no secret, no certificate, no key; survives encryption and validation', () => {
+      const b = Bundle.assembleRequest(requestInput());
+      assert.equal(b.version, 8);
+      assert.equal(Bundle.isRequestBundle(b), true);
+      assert.deepEqual(Object.keys(b).sort(), ['cluster', 'issuedAt', 'node', 'rqlite', 'version']);
+      assert.deepEqual(Object.keys(b.cluster).sort(), ['ca', 'domain', 'joinToken', 'joinUrl']);
+      assert.deepEqual(Object.keys(b.node).sort(), ['hosting', 'id', 'ip', 'url']);
+      const back = Bundle.validate(BundleEncryption.decrypt(BundleEncryption.encrypt(b, 'pass-0123456789'), 'pass-0123456789'));
+      assert.deepEqual(back, b);
+      assert.equal(Bundle.isRequestBundle(Bundle.assemble(validInput())), false);
+      const dnsless = Bundle.assembleRequest(requestInput({ cluster: { ...requestInput().cluster, domain: '' }, rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: ['10.0.0.5:4002'] } }));
+      assert.deepEqual(Bundle.validate(dnsless).rqlite.joinAddresses, ['10.0.0.5:4002']);
+    });
+
+    it('[BV82] a version 8 bundle carrying a secret, a node certificate or key, or an ack URL is refused', () => {
+      const b = Bundle.assembleRequest(requestInput());
+      const variants = [
+        [{ ...b, platformSecrets: validInput().platformSecrets }, /carries no platform secret/],
+        [{ ...b, node: { ...b.node, keyPem: validInput().node.keyPem } }, /carries no node certificate or key/],
+        [{ ...b, node: { ...b.node, certPem: validInput().node.certPem } }, /carries no node certificate or key/],
+        [{ ...b, cluster: { ...b.cluster, ackUrl: 'https://core-a.mc.example.com/system/admin/cores/ack' } }, /has no ack URL/]
+      ];
+      for (const [bad, re] of variants) assert.throws(() => Bundle.validate(bad), re);
+    });
+
+    it('[BV83] a malformed version 8 bundle is refused: token, join URL, CA, core id, missing fields; version 9 unknown', () => {
+      const b = Bundle.assembleRequest(requestInput());
+      const variants = [
+        [{ ...b, cluster: { ...b.cluster, joinToken: '0123456789abcdef0123456789abcdef' } }, /cluster\.joinToken is not a join token/],
+        [{ ...b, cluster: { ...b.cluster, joinUrl: 'ftp://core-a.example.com/x' } }, /cluster\.joinUrl must be an http\(s\) URL/],
+        [{ ...b, cluster: { ...b.cluster, joinUrl: 'https://u:p@core-a.example.com/x' } }, /without credentials/],
+        [{ ...b, cluster: { ...b.cluster, ca: { certPem: 'nope' } } }, /cluster\.ca\.certPem must be a PEM certificate/],
+        [{ ...b, node: { ...b.node, id: 'Core_B' } }, /node\.id is not a core id/],
+        [{ ...b, rqlite: { raftPort: 4002 } }, /bundle\.rqlite\.httpPort is required/],
+        [{ ...b, rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: ['x'] } }, /rqlite\.joinAddresses must be a list/]
+      ];
+      for (const key of ['issuedAt', 'cluster', 'node', 'rqlite']) {
+        const missing = { ...b };
+        delete missing[key];
+        variants.push([missing, new RegExp(`bundle\\.${key} is required`)]);
+      }
+      for (const [bad, re] of variants) assert.throws(() => Bundle.validate(bad), re, JSON.stringify(bad).slice(0, 80));
+      assert.throws(() => Bundle.validate({ ...b, version: 9 }), /unsupported version 9 \(this binary understands versions 1\.\.8\)/);
+      assert.throws(() => Bundle.assembleRequest(requestInput({ node: { id: 'core-b' }, cluster: { ...requestInput().cluster, joinToken: 'short' } })), /not a join token/);
+    });
+  });
+
   describe('assemble()', () => {
     it('produces a bundle with the lowest version that carries it (6 without a field of 7) and a current issuedAt', () => {
       const before = Date.now();
@@ -409,7 +467,8 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
     };
 
     it('[KRC9] stamps the lowest sufficient version: 7 with any of the three fields, 6 without; a v6 bundle still validates', () => {
-      assert.equal(Bundle.BUNDLE_VERSION, 7);
+      assert.equal(Bundle.BUNDLE_VERSION, 8);
+      assert.equal(Bundle.SECRETS_VERSION, 7);
       assert.equal(withV7({}).version, 6, 'none of the three: 6, a joiner of the release before still joins');
       for (const fields of [{ previous: true }, { totp: true }, { identity: true }, { previous: true, totp: true, identity: true }]) {
         const b = withV7(fields);
@@ -426,10 +485,12 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const stamped6 = withV7({ totp: true });
       stamped6.version = 6;
       assert.throws(() => Bundle.validate(stamped6), /a version 6 bundle carries a field of version 7/);
-      // a version this binary does not know
+      // a bundle of the earlier form stamped 8 (a request ticket carries no secret), a version this binary does not know
       const v8 = withV7({});
       v8.version = 8;
-      assert.throws(() => Bundle.validate(v8), /unsupported version 8/);
+      assert.throws(() => Bundle.validate(v8), /a version 8 bundle carries no platform secret/);
+      v8.version = 9;
+      assert.throws(() => Bundle.validate(v8), /unsupported version 9/);
     });
 
     it('[KRC9a] refuses malformed fields of version 7, with no value in the message', () => {
@@ -467,6 +528,33 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       assert.equal(b.version, 7);
       assert.equal(Bundle.validate(b), b);
       assert.equal(b.platformSecrets.mfa.totpSecretsKey, urlSafe);
+    });
+  });
+
+  describe('[BVPS] validatePlatformSecrets (a bundle\'s, or a join grant\'s)', () => {
+    const secrets = () => structuredClone(validInput().platformSecrets);
+
+    it('[BVPS1] accepts the secrets of a bundle and returns them; names its caller and the field in each refusal', () => {
+      const s = secrets();
+      s.cluster = { peerKey: 'peer-key-0123456789abcdef0123', peerAuth: 'signed' };
+      assert.equal(Bundle.validatePlatformSecrets(s), s);
+      const opts = { version: 7, context: 'join grant', where: 'platformSecrets' };
+      assert.throws(() => Bundle.validatePlatformSecrets({}, opts), /^Error: join grant: platformSecrets\.auth is required$/);
+      const noFiles = secrets();
+      delete noFiles.auth.filesReadTokenSecret;
+      assert.throws(() => Bundle.validatePlatformSecrets(noFiles, opts), /join grant: platformSecrets\.auth\.filesReadTokenSecret is required/);
+      const badPeer = secrets();
+      badPeer.cluster = { peerKey: 'k', peerAuth: 'other' };
+      assert.throws(() => Bundle.validatePlatformSecrets(badPeer, opts), /join grant: platformSecrets\.cluster\.peerAuth must be one of/);
+      assert.throws(() => Bundle.validatePlatformSecrets(null), /Bundle\.validate: bundle\.platformSecrets is not an object/);
+    });
+
+    it('[BVPS2] refuses a field of a version above the one given, and a version this binary does not know', () => {
+      const s = secrets();
+      s.mfa = { totpSecretsKey: Buffer.alloc(32, 1).toString('base64') };
+      assert.equal(Bundle.validatePlatformSecrets(s, { version: 7 }), s);
+      assert.throws(() => Bundle.validatePlatformSecrets(s, { version: 6 }), /a version 6 bundle carries a field of version 7/);
+      assert.throws(() => Bundle.validatePlatformSecrets(secrets(), { version: Bundle.BUNDLE_VERSION + 1 }), /unsupported secrets version/);
     });
   });
 });

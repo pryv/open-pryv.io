@@ -34,6 +34,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
     const ctx = resolveContext(configOf({}), {});
     assert.deepEqual(ctx, {
       caDir: DEFAULT_CA_DIR,
+      nodeCertDays: 30,
       tokensPath: DEFAULT_TOKENS_PATH,
       dnsDomain: null,
       ackUrlBase: 'https://core-a.example.com',
@@ -53,6 +54,39 @@ describe('[BRCX] bootstrap resolveContext', () => {
       rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null },
       trustedCaFile: null
     });
+  });
+
+  it('[BRCXP] platformSecretsOf: the two required secrets, then each optional one only when set (keyRootPrevious with keyRoot only); a bundle accepts the result', () => {
+    const { platformSecretsOf } = require('../../src/bootstrap/resolveContext.ts');
+    const { validatePlatformSecrets } = require('../../src/bootstrap/Bundle.ts');
+    const minimal = platformSecretsOf(resolveContext(configOf({}), {}).secrets);
+    assert.deepEqual(minimal, { auth: { adminAccessKey: BASE['auth:adminAccessKey'], filesReadTokenSecret: BASE['auth:filesReadTokenSecret'] } });
+    const key32 = Buffer.alloc(32, 7).toString('base64');
+    const full = platformSecretsOf({
+      adminAccessKey: 'a',
+      filesReadTokenSecret: 'f',
+      keyRoot: 'root',
+      keyRootPrevious: 'prev',
+      letsEncryptAtRestKey: 'le',
+      piiHmacKey: 'pii',
+      peer: { peerKey: 'pk', peerAuth: 'signed' },
+      rqliteAuth: { username: 'u', password: 'p', enforce: true },
+      ledgerHmacKey: 'lk',
+      totpSecretsKey: key32,
+      transferIdentitySecretsKey: key32
+    });
+    assert.deepEqual(full, {
+      auth: { adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRoot: 'root', keyRootPrevious: 'prev' },
+      letsEncrypt: { atRestKey: 'le' },
+      platform: { piiHmacKey: 'pii' },
+      cluster: { peerKey: 'pk', peerAuth: 'signed' },
+      rqlite: { auth: { username: 'u', password: 'p', enforce: true } },
+      accountErasure: { ledger: { hmacKey: 'lk' } },
+      mfa: { totpSecretsKey: key32 },
+      account: { transferIdentitySecretsKey: key32 }
+    });
+    assert.equal(validatePlatformSecrets(full, { version: 7 }), full);
+    assert.equal(platformSecretsOf({ adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRootPrevious: 'prev' }).auth.keyRootPrevious, undefined);
   });
 
   it('[BRCXA] the CA this core\'s rqlited trusts: storages.engines.rqlite.tls.caFile, null without Raft TLS', () => {
@@ -198,5 +232,13 @@ describe('[BRCX] bootstrap resolveContext', () => {
 
     assert.equal(httpPortFromUrl('https://rqlite.internal'), 443);
     assert.equal(httpPortFromUrl('not a url'), null);
+  });
+
+  it('[BRCX8] the node certificate lifetime: cluster.ca.nodeCertDays, 30 when unset, refused when unusable', () => {
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': 365 }), {}).nodeCertDays, 365);
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': '90' }), {}).nodeCertDays, 90);
+    for (const bad of [0, -1, 3651, 1.5, 'thirty', true]) {
+      assert.throws(() => resolveContext(configOf({ 'cluster:ca:nodeCertDays': bad }), {}), /cluster\.ca\.nodeCertDays must be a whole number of days from 1 to 3650/, String(bad));
+    }
   });
 });

@@ -1256,6 +1256,24 @@ describe('[RGMC] register: multi-core', function () {
       assert.strictEqual(coreBInfo.url, buildCoreUrl(CORE_B));
     });
 
+    it('[MCNC1] lists each core\'s node certificate end of validity and whether it holds the cluster CA (null / false when the row does not say)', async function () {
+      const notAfter = Date.now() + 30 * 24 * 3600 * 1000;
+      await seedCore('core-mcnc', { nodeCertNotAfter: notAfter, caHolder: true, caUrl: 'https://core-mcnc.example.org' });
+      try {
+        const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
+        assert.strictEqual(res.status, 200);
+        const listed = res.body.cores.find(c => c.id === 'core-mcnc');
+        assert.strictEqual(listed.nodeCertNotAfter, notAfter);
+        assert.strictEqual(listed.caHolder, true);
+        const coreBInfo = res.body.cores.find(c => c.id === CORE_B);
+        assert.strictEqual(coreBInfo.nodeCertNotAfter, null);
+        assert.strictEqual(coreBInfo.caHolder, false);
+      } finally {
+        const db = getPlatformDB();
+        if (typeof db.deleteCoreInfo === 'function') await db.deleteCoreInfo('core-mcnc');
+      }
+    });
+
     it('[DLAC1] lists a core that joined moments ago (no dns.domain, not in this core\'s URL cache yet) with its URL, never this core\'s', async function () {
       config.injectTestConfig({ dnsLess: { isActive: false }, core: { id: CORE_A, ip: '10.0.0.1', hosting: 'us-east-1', available: true } });
       try {
