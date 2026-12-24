@@ -384,16 +384,16 @@ describe('[RMCORE] remove-core', function () {
     assert.doesNotMatch(issuedLogs.pop(), /removed on/);
   });
 
-  it('[RMCR7] the ledger: deny keeps the date of the first deny; a first join after it reports the lifted deny, a renewal or a join of a core never denied reports none', () => {
+  it('[RMCR7] the ledger: deny keeps the date of the first deny (and the latest); a first join after it reports the lifted deny, a renewal or a join of a core never denied reports none', () => {
     assert.deepEqual(ledger.deny('core-b', { now }), { at: now, already: false });
     assert.deepEqual(ledger.deny('core-b', { now: now + 5 }), { at: now, already: true });
-    assert.deepEqual(ledger.get('core-b').denied, { at: now });
+    assert.deepEqual(ledger.get('core-b').denied, { at: now, last: now + 5 });
     const keyHash = NodeKey.checkRequest(csrPem, { coreId: 'core-b' }).keyHash;
     const sign = () => ca.signCsr({ csrPem, coreId: 'core-b', ip: null, hostname: null, days: 30 });
-    const joined = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, tokenIssuedAt: now + 1, now: now + 2 }, sign);
+    const joined = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, tokenIssuedAt: now + 6, now: now + 7 }, sign);
     assert.equal(joined.ok, true);
     assert.deepEqual(joined.liftedDeny, { at: now });
-    const again = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, now: now + 3 }, sign);
+    const again = ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, now: now + 8 }, sign);
     assert.equal(again.ok, true);
     assert.equal('liftedDeny' in again, false);
   });

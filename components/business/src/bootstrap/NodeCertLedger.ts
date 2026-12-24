@@ -87,7 +87,8 @@ export interface LedgerCert {
 
 export interface LedgerCore {
   certs: LedgerCert[];
-  denied: { at: number } | null;
+  /** `at`: the first deny (reported); `last`: the latest one (a join lifts the deny only with a token minted after it). */
+  denied: { at: number; last?: number } | null;
   /** The live root: the certificate of the last join or reissue (or the first certificate renewed from outside the ledger). */
   root?: string | null;
 }
@@ -168,7 +169,7 @@ class NodeCertLedger {
       const data = this._load();
       prune(data, now);
       const core = data.cores[coreId] ?? { certs: [], denied: null, root: null };
-      if (core.denied != null && !(kind === 'join' && tokenMintedAfter(tokenIssuedAt, core.denied.at))) return { ok: false, reason: 'denied' } as const;
+      if (core.denied != null && !(kind === 'join' && tokenMintedAfter(tokenIssuedAt, core.denied.last ?? core.denied.at))) return { ok: false, reason: 'denied' } as const;
       // The root the new certificate descends from: null for a join or a reissue (its own).
       let root: string | null = null;
       if (parent != null) {
@@ -207,8 +208,9 @@ class NodeCertLedger {
 
   /**
    * Stop signing for `coreId` (renewals, reissues and join replays refused
-   * until a join). Idempotent: a core denied already keeps the date of its
-   * first deny (`already: true`). Returns that date.
+   * until a join with a token minted after the latest deny). Idempotent: a
+   * core denied already keeps the date of its first deny (`already: true`,
+   * the date returned) and records this one as the latest.
    */
   deny (coreId: string, { now = Date.now() }: { now?: number } = {}): { at: number; already: boolean } {
     if (!coreId) throw new Error('NodeCertLedger.deny: coreId is required');
@@ -217,6 +219,7 @@ class NodeCertLedger {
       prune(data, now);
       const core = data.cores[coreId] ?? { certs: [], denied: null };
       if (core.denied != null) {
+        core.denied = { at: core.denied.at, last: Math.max(now, core.denied.last ?? core.denied.at) };
         data.cores[coreId] = core;
         this._save(data);
         return { at: core.denied.at, already: true };
