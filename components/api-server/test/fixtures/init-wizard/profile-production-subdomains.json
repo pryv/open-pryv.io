@@ -11,6 +11,7 @@
     "data/cluster/tls/ca.crt",
     "data/cluster/tls/node.crt",
     "data/cluster/tls/node.key",
+    "data/cluster/tls/renewals.json",
     "pryv-config.yml",
     "run-pryv.sh"
   ],
