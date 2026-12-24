@@ -23,6 +23,7 @@ bin/              Entry points and admin CLIs
   backup.js         Engine-agnostic backup + restore (JSONL + gzip; full + incremental chain)
   migrate.js        Schema migration runner (status / up)
   dns-records.js    Persistent DNS record admin
+  certificates.js   Let's Encrypt rows of the platform store: under which at-rest key each opens (status), removal for a fresh issuance (drop)
   migrate-platform.js  Move platform data between rqlite and postgresql
   check-config.js / config-to-env.js  Validate a config / convert it to an env file
   integrity-check.js Per-user integrity verification + platform DB check (--platform)

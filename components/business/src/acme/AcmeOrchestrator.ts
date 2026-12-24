@@ -37,9 +37,12 @@ const { deriveHostnames } = require('./deriveHostnames.ts');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('./certUtils.ts');
 
 /** A row of the platform store under neither at-rest key (CertRenewer's `AtRestKeyError`, logged once there). */
-function isAtRestKeyError (err: unknown): boolean {
+type AtRestKeyErrorLike = Error & { row?: string; kind?: string; fix?: string };
+function isAtRestKeyError (err: unknown): err is AtRestKeyErrorLike {
   return err instanceof Error && err.name === 'AtRestKeyError';
 }
+/** How often, at most, such a row is reported again (CertRenewer reports it in full once). */
+const DEFAULT_AT_REST_REMINDER_MS = 3600 * 1000;
 
 const DAY_MS = 24 * 3600 * 1000;
 const DEFAULT_RENEW_INTERVAL_MS = DAY_MS;
@@ -58,6 +61,8 @@ type CertRenewerLike = {
   getCertificate: (hostname: string) => Promise<{ expiresAt: number; [k: string]: unknown } | null>;
   /** Brings the stored CA account in line with the configuration (contact) without creating one. */
   reconcileAccount?: () => Promise<unknown>;
+  /** Seals again under the key in effect every row still under `letsEncrypt.atRestKeyPrevious` (the renewer core). */
+  resealPreviousRows?: () => Promise<unknown>;
 };
 type FileMaterializerLike = {
   checkOnce: () => Promise<{ rotated: boolean; reason?: string; [k: string]: unknown }>;
@@ -77,6 +82,7 @@ interface AcmeOrchestratorOpts {
   renewIntervalMs?: number;
   initialRetryIntervalMs?: number;
   materializeIntervalMs?: number;
+  atRestReminderMs?: number;
   log?: LogLine;
 }
 
@@ -89,6 +95,9 @@ class AcmeOrchestrator {
   #renewIntervalMs: number;
   #initialRetryIntervalMs: number;
   #materializeIntervalMs: number;
+  #atRestReminderMs: number;
+  /** When each row under neither at-rest key was last reported, by side (`materialize`, `renew`) and row. */
+  #atRestReported = new Map<string, number>();
   #dnsWriter: DnsWriterLike;
   #http01Store: Http01StoreLike | undefined;
   #log: LogLine;
@@ -114,6 +123,7 @@ class AcmeOrchestrator {
    * @param [opts.renewIntervalMs=DAY_MS] - renew cadence once a cert is stored
    * @param [opts.initialRetryIntervalMs=60_000] - renew cadence while no cert is stored
    * @param [opts.materializeIntervalMs=60_000]
+   * @param [opts.atRestReminderMs=3_600_000] - a row under neither at-rest key is reported again at most this often (per side: materialize, renew)
    * @param [opts.log]              - default: console.log with an `[acme] ` prefix
    */
   constructor ({
@@ -123,6 +133,7 @@ class AcmeOrchestrator {
     renewIntervalMs = DEFAULT_RENEW_INTERVAL_MS,
     initialRetryIntervalMs = DEFAULT_INITIAL_RETRY_INTERVAL_MS,
     materializeIntervalMs = DEFAULT_MATERIALIZE_INTERVAL_MS,
+    atRestReminderMs = DEFAULT_AT_REST_REMINDER_MS,
     log
   }: AcmeOrchestratorOpts = {} as AcmeOrchestratorOpts) {
     if (hostSpec == null) throw new Error('AcmeOrchestrator: hostSpec is required');
@@ -137,6 +148,7 @@ class AcmeOrchestrator {
     this.#renewIntervalMs = renewIntervalMs;
     this.#initialRetryIntervalMs = initialRetryIntervalMs;
     this.#materializeIntervalMs = materializeIntervalMs;
+    this.#atRestReminderMs = atRestReminderMs;
     this.#dnsWriter = dnsWriter;
     this.#http01Store = http01Store;
     this.#log = log || ((msg: string) => console.log('[acme] ' + msg));
@@ -188,13 +200,32 @@ class AcmeOrchestrator {
       // (either because issuance just succeeded or because a previous boot
       // already obtained one).
       this.#armRenewTimer(this.#initialRetryIntervalMs);
-      // The CA account first (its contact follows letsEncrypt.email), through
-      // the single-flight: a forced renew waits for it, a tick skips.
-      const first = typeof this.#certRenewer.reconcileAccount === 'function'
-        ? this.#withInFlight(() => this.#reconcileAccount()).then(() => this.triggerRenewCheck())
+      // The rows still under the previous at-rest key, then the CA account
+      // (its contact follows letsEncrypt.email), through the single-flight:
+      // a forced renew waits for them, a tick skips.
+      const prepare = typeof this.#certRenewer.resealPreviousRows === 'function' || typeof this.#certRenewer.reconcileAccount === 'function';
+      const first = prepare
+        ? this.#withInFlight(() => this.#prepareRows()).then(() => this.triggerRenewCheck())
         : this.triggerRenewCheck();
       first.catch(err => this.#logRenewError('initial renew', err));
     }
+  }
+
+  /**
+   * At the start of the renewer: every row still sealed under
+   * `letsEncrypt.atRestKeyPrevious` sealed again under the key in effect,
+   * whatever this core serves (a row of another hostname, the account of
+   * another directory), then the CA account brought in line.
+   */
+  async #prepareRows () {
+    if (typeof this.#certRenewer.resealPreviousRows === 'function') {
+      try {
+        await this.#certRenewer.resealPreviousRows();
+      } catch (err) {
+        this.#log('could not seal the rows under letsEncrypt.atRestKeyPrevious again (tried again at the next start): ' + (err instanceof Error ? err.message : String(err)));
+      }
+    }
+    if (typeof this.#certRenewer.reconcileAccount === 'function') await this.#reconcileAccount();
   }
 
   async #reconcileAccount () {
@@ -226,8 +257,11 @@ class AcmeOrchestrator {
   // A follower core whose tick falls while the platform DB leader restarts
   // gets no answer (`503 leader not found`): expected, and the next tick heals it.
   #logMaterializeError (phase: string, err: unknown) {
-    // A row under neither at-rest key: the renewer logged the fix once; not again at every tick.
-    if (isAtRestKeyError(err)) return;
+    // A row under neither at-rest key: logged with the fix once; not again at every tick.
+    if (isAtRestKeyError(err)) {
+      this.#remindAtRestKey('materialize', phase, err);
+      return;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     if (isPlatformNoAnswer(err) || /\(503\).*leader not found/i.test(msg)) {
       this.#log(`${phase}: platform DB leader unavailable (restarting?), retrying on the next tick`);
@@ -241,7 +275,10 @@ class AcmeOrchestrator {
   // operator doesn't have to grep through acme-client's terse "Could not
   // validate authorization" with no context.
   #logRenewError (phase: string, err: unknown) {
-    if (isAtRestKeyError(err)) return;
+    if (isAtRestKeyError(err)) {
+      this.#remindAtRestKey('renew', phase, err);
+      return;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const banner = '─'.repeat(60);
     this.#log(banner);
@@ -271,6 +308,29 @@ class AcmeOrchestrator {
     if (process.env.DEBUG) {
       this.#log(err instanceof Error && err.stack ? err.stack : '(no stack available)');
     }
+  }
+
+  /**
+   * A row under neither at-rest key. CertRenewer logs it in full, with the
+   * fix, the first time; this repeats a short line naming the row and the
+   * fix at most once per `atRestReminderMs` for each side, so that a core
+   * that no longer renews (or writes no certificate to its disk) does not go
+   * silent: once a day on the renewer's daily check, once an hour while the
+   * checks run every minute.
+   */
+  #remindAtRestKey (side: 'materialize' | 'renew', phase: string, err: AtRestKeyErrorLike) {
+    const tag = side + '|' + (err.row ?? '');
+    const now = Date.now();
+    const last = this.#atRestReported.get(tag);
+    if (last != null && now - last < this.#atRestReminderMs) return;
+    this.#atRestReported.set(tag, now);
+    if (last == null) return;
+    const host = this.#hostSpec.commonName;
+    const effect = side === 'renew'
+      ? `no certificate is issued nor renewed for ${host}`
+      : `the certificate of ${host} is not written to this core's disk`;
+    this.#log(`ERROR: ${phase}: the ${err.kind ?? 'platform store'} row ${err.row ?? '(unknown)'} still opens neither under letsEncrypt.atRestKey ` +
+      `nor under letsEncrypt.atRestKeyPrevious: ${effect}. Fix: ${err.fix ?? 'see `node bin/certificates.js status`'}.`);
   }
 
   /**

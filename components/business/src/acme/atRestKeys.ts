@@ -27,6 +27,33 @@ export function certificateRow (hostname: string): string {
   return 'tls-cert/' + hostname;
 }
 
+type RowsStore = { deleteCertificate (hostname: string): Promise<unknown>; deletePlatformKv (key: string): Promise<unknown> };
+
+/**
+ * Removes the certificate rows of `hostnames`, in order, then (`account`) the
+ * ACME account row; stops at the first removal that fails. Says what was
+ * removed either way, so that a stopped run is recorded as far as it went
+ * (`error`: why it stopped).
+ */
+export async function removeCertificateRows (db: RowsStore, hostnames: string[], account: boolean): Promise<{ rows: string[]; hostnames: string[]; account: boolean; error: Error | null }> {
+  const removed = { rows: [] as string[], hostnames: [] as string[], account: false, error: null as Error | null };
+  try {
+    for (const hostname of hostnames) {
+      await db.deleteCertificate(hostname);
+      removed.rows.push(certificateRow(hostname));
+      removed.hostnames.push(hostname);
+    }
+    if (account) {
+      await db.deletePlatformKv(ACME_ACCOUNT_ROW);
+      removed.rows.push(ACME_ACCOUNT_ROW);
+      removed.account = true;
+    }
+  } catch (err) {
+    removed.error = err instanceof Error ? err : new Error(String(err));
+  }
+  return removed;
+}
+
 type Getter = (key: string) => unknown;
 
 function isUnset (value: unknown): boolean {

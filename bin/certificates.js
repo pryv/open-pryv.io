@@ -38,13 +38,28 @@ Commands:
            with --account a new ACME account too): after an exposure of the
            at-rest key (the private keys were readable with it), or when a row
            opens under neither key and that key is lost. Refused without --yes
-           (exit code 2, nothing removed; the rows are listed). Every core keeps
-           serving the certificate on its disk until the new one is issued. The
-           removal is recorded in this core's platform trail
+           (exit code 2, nothing removed; the rows are listed). A core keeps
+           serving the certificate already on its disk until the new one is
+           issued. The removal is recorded in this core's platform trail
            (admin.cli.certificates.delete: the row keys and hostnames, never a
-           key); run the tool as the OS user the server runs as, or it is
-           refused before anything is removed. Exit code 3 when the rows are
-           removed but the record could not be written.
+           key; what was removed when a removal stops part way, exit code 1);
+           run the tool as the OS user the server runs as, or it is refused
+           before anything is removed. Exit code 3 when the rows are removed
+           but the record could not be written.
+           After an exposure, removing the rows is not the whole response: the
+           former ACME account stays active at the CA and the former
+           certificates stay valid until they expire. This tool neither
+           deactivates the account nor revokes a certificate. Revoke the
+           former certificates first, with an ACME client of your own and the
+           certificate files still on a core's disk (fullchain.pem and
+           privkey.pem under letsEncrypt.tlsDir: copy them aside, the new
+           issuance replaces them). --account removes the only stored copy of
+           the account key (a backup of the platform store taken before, with
+           the former at-rest key, still holds it). No command of this release
+           exports that key or deactivates the account, before or after the
+           removal: the former account stays usable by whoever holds its key
+           for as long as the CA keeps its authorizations valid. See "After an
+           exposure" in SINGLE-TO-MULTIPLE.md.
 
 Flags:
   --yes             (drop) remove the rows
@@ -154,7 +169,7 @@ async function statusCommand (config, db, args) {
 
 async function dropCommand (config, db, args) {
   const hostnames = (await db.listCertificates()).map((c) => c.hostname).sort();
-  const { ACME_ACCOUNT_ROW, certificateRow } = require('../components/business/src/acme/atRestKeys.ts');
+  const { ACME_ACCOUNT_ROW, certificateRow, removeCertificateRows } = require('../components/business/src/acme/atRestKeys.ts');
   const account = args.account && (await db.getAcmeAccount()) != null;
   const rows = [...hostnames.map(certificateRow), ...(account ? [ACME_ACCOUNT_ROW] : [])];
   if (rows.length === 0) {
@@ -173,16 +188,25 @@ async function dropCommand (config, db, args) {
       plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
     return EXIT_REFUSED;
   }
-  for (const hostname of hostnames) await db.deleteCertificate(hostname);
-  if (account) await db.deletePlatformKv(ACME_ACCOUNT_ROW);
-  console.log('Removed: ' + rows.join(', ') + '.');
-  console.log('The certRenewer core issues a new certificate' + (account ? ' (with a new ACME account)' : '') + ' at its next renew check: within a ' +
-    'minute when the removed row did not open there, else at its next daily check; at once with `POST /system/admin/certs/force-renew` ' +
-    'or a restart of that core. Until then every core serves the certificate on its disk.');
-  if (plan == null) return 0;
+  const removed = await removeCertificateRows(db, hostnames, account);
+  if (removed.error != null) {
+    console.error('The removal stopped: ' + (removed.error.message || removed.error) + '. ' +
+      (removed.rows.length > 0 ? 'Removed before it stopped: ' + removed.rows.join(', ') + '.' : 'Nothing was removed.') + ' Run `drop` again for the rest.');
+  } else {
+    console.log('Removed: ' + rows.join(', ') + '.');
+  }
+  if (removed.rows.length > 0) {
+    console.log('The certRenewer core issues a new certificate' + (removed.account ? ' (with a new ACME account)' : '') + ' at its next renew check: within a ' +
+      'minute when the removed row did not open there, else at its next daily check; at once with `POST /system/admin/certs/force-renew` ' +
+      'or a restart of that core. Until then a core serves the certificate already on its disk (a core started without one serves ' +
+      'its placeholder certificate).');
+  }
+  const failed = removed.error != null ? 1 : 0;
+  if (plan == null || removed.rows.length === 0) return failed;
   try {
-    await shellTrail.writeShellRecord(plan, 'certificates-cli', { target: { rows, hostnames, account } });
-    return 0;
+    // What was removed, also when the removal stopped part way.
+    await shellTrail.writeShellRecord(plan, 'certificates-cli', { target: { rows: removed.rows, hostnames: removed.hostnames, account: removed.account } });
+    return failed;
   } catch (err) {
     console.error('certificates: the platform-trail record of the removal was not written: ' + ((err && err.message) || err));
     return EXIT_RECORD_MISSING;

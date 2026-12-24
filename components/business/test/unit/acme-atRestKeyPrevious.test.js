@@ -20,7 +20,7 @@ const crypto = require('node:crypto');
 const AtRestEncryption = require('../../src/acme/AtRestEncryption.ts');
 const { CertRenewer, AT_REST_PURPOSE, atRestRowsReport } = require('../../src/acme/CertRenewer.ts');
 const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
-const { atRestKeyPreviousProblems, atRestKeyPreviousOf, decodeAtRestKey } = require('../../src/acme/atRestKeys.ts');
+const { atRestKeyPreviousProblems, atRestKeyPreviousOf, decodeAtRestKey, removeCertificateRows } = require('../../src/acme/atRestKeys.ts');
 const { createMasterAcmeStart } = require('../../src/acme/masterAcme.ts');
 
 const PROD = 'https://acme-v02.api.letsencrypt.org/directory';
@@ -73,8 +73,32 @@ function makeDB ({ conditional = false } = {}) {
   return db;
 }
 
-function storeCert (db, host, keyPem) {
-  db._kv.set('tls-cert/' + host, JSON.stringify({ certPem: 'CERT-' + host, chainPem: '', keyPem, issuedAt: 1, expiresAt: 2 }));
+function storeCert (db, host, keyPem, expiresAt = 2) {
+  db._kv.set('tls-cert/' + host, JSON.stringify({ certPem: 'CERT-' + host, chainPem: '', keyPem, issuedAt: 1, expiresAt }));
+}
+
+/** A renewer orchestrator over `certRenewer`, started and stopped around `run`; its log lines go to `lines`. */
+async function withOrchestrator ({ certRenewer, commonName, lines, isRenewer = true, atRestReminderMs, intervalMs = 3600000, waitMs = 50 }, run) {
+  const orchestrator = new AcmeOrchestrator({
+    hostSpec: { commonName, altNames: [], challenge: 'dns-01' },
+    certRenewer,
+    fileMaterializer: { checkOnce: () => certRenewer.getCertificate(commonName).then(() => ({ rotated: false, reason: 'unchanged' })) },
+    dnsWriter: {},
+    isRenewer,
+    renewIntervalMs: intervalMs,
+    initialRetryIntervalMs: intervalMs,
+    materializeIntervalMs: intervalMs,
+    ...(atRestReminderMs != null ? { atRestReminderMs } : {}),
+    log: (l) => lines.push(l)
+  });
+  orchestrator.start();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    await orchestrator.whenIdle();
+    await run?.(orchestrator);
+  } finally {
+    orchestrator.stop();
+  }
 }
 
 describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key', () => {
@@ -89,7 +113,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     const db = makeDB();
     storeCert(db, 'a.test', v2(TLS_PEM, previous, 'tls-cert:a.test'));
     const lines = [];
-    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, log: (l) => lines.push(l) });
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, log: (l) => lines.push(l) });
     const cert = await renewer.getCertificate('a.test');
     assert.equal(cert.keyPem, TLS_PEM);
     assert.equal(cert.certPem, 'CERT-a.test', 'the rest of the row as it was');
@@ -115,7 +139,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
       directories: { [STAGING]: { accountKey: v2('STAGING-KEY', previous, 'acme-account:' + STAGING), accountUrl: 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/2', email: null } }
     }));
     const lines = [];
-    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, directoryUrl: PROD, log: (l) => lines.push(l) });
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, directoryUrl: PROD, log: (l) => lines.push(l) });
     assert.equal((await renewer.getCertificate('b.test')).keyPem, TLS_PEM);
     const cert = JSON.parse(db._kv.get('tls-cert/b.test'));
     assert.equal(AtRestEncryption.envelopeVersion(cert.keyPem), 2, 'written in the current version');
@@ -140,10 +164,16 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     const reader = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: false, log: (l) => lines.push(l) });
     assert.equal((await reader.getCertificate('c.test')).keyPem, TLS_PEM);
     assert.equal((await reader.getCertificate('c.test')).keyPem, TLS_PEM);
+    assert.deepEqual(await reader.resealPreviousRows(), [], 'nor at start');
     assert.deepEqual(db._calls, [], 'nothing written');
     assert.equal(JSON.parse(db._kv.get('tls-cert/c.test')).keyPem, envelope);
     assert.equal(lines.length, 1);
     assert.match(lines[0], /tls-cert\/c\.test opens under letsEncrypt\.atRestKeyPrevious only: the certRenewer core rewrites it/);
+    // without the option: a core that only reads (a call site that forgets it writes nothing)
+    const unsaid = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, log: () => {} });
+    assert.equal((await unsaid.getCertificate('c.test')).keyPem, TLS_PEM);
+    assert.deepEqual(await unsaid.resealPreviousRows(), []);
+    assert.deepEqual(db._calls, [], 'nothing written without writer: true');
   });
 
   it('[ARKP4] a row under neither key: an error naming the row and the fix, logged once per row (not at every read); nothing removed', async () => {
@@ -151,14 +181,14 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     storeCert(db, 'd.test', v2(TLS_PEM, other, 'tls-cert:d.test'));
     db._kv.set('tls-acme-account', JSON.stringify({ accountKey: v2(ACCOUNT_PEM, other, 'acme-account'), accountUrl: 'https://acme-v02.api.letsencrypt.org/acme/acct/9', email: null }));
     const lines = [];
-    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, directoryUrl: PROD, log: (l) => lines.push(l) });
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, directoryUrl: PROD, log: (l) => lines.push(l) });
     for (let i = 0; i < 3; i++) {
       await assert.rejects(renewer.getCertificate('d.test'), (err) => err.name === 'AtRestKeyError' && err.row === 'tls-cert/d.test');
     }
     await assert.rejects(renewer.ensureAccount(), (err) => err.name === 'AtRestKeyError' && err.row === 'tls-acme-account');
     await assert.rejects(renewer.ensureAccount(), (err) => err.name === 'AtRestKeyError');
     assert.equal(lines.length, 2, lines.join('\n'));
-    assert.match(lines[0], /^\[acme\] ERROR: the certificate row tls-cert\/d\.test of the platform store opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: .*not renewed.*set letsEncrypt\.atRestKeyPrevious to the key it was sealed under.*node bin\/certificates\.js drop --yes`.*Nothing is removed automatically/);
+    assert.match(lines[0], /^\[acme\] ERROR: the certificate row tls-cert\/d\.test of the platform store opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: .*not renewed.*set letsEncrypt\.atRestKeyPrevious to the key it was sealed under.*node bin\/certificates\.js drop --yes` \(with --account too when .*status` shows the ACME account row under neither key\).*Nothing is removed automatically/);
     assert.match(lines[1], /the ACME account row tls-acme-account .*No certificate is issued while it stays.*drop --yes --account/);
     assert.ok(db._kv.has('tls-cert/d.test') && db._kv.has('tls-acme-account'), 'nothing removed');
     assert.deepEqual(db._calls, [], 'nothing written');
@@ -193,7 +223,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     const db = makeDB({ conditional: true });
     storeCert(db, 'i.test', v2(TLS_PEM, previous, 'tls-cert:i.test'));
     const lines = [];
-    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, log: (l) => lines.push(l) });
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, log: (l) => lines.push(l) });
     assert.equal((await renewer.getCertificate('i.test')).keyPem, TLS_PEM);
     assert.deepEqual(db._calls, ['replacePlatformKvIfValue']);
     assert.equal(opensUnder(JSON.parse(db._kv.get('tls-cert/i.test')).keyPem, current, 'tls-cert:i.test'), TLS_PEM);
@@ -216,7 +246,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     let fail = true;
     const setCertificate = db.setCertificate;
     db.setCertificate = async (host, cert) => { if (fail) throw new Error('leader not found'); return setCertificate(host, cert); };
-    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, log: (l) => lines.push(l) });
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, log: (l) => lines.push(l) });
     assert.equal((await renewer.getCertificate('k.test')).keyPem, TLS_PEM);
     assert.equal((await renewer.getCertificate('k.test')).keyPem, TLS_PEM);
     assert.equal(lines.length, 1);
@@ -246,7 +276,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     const lines = [];
     const db = makeDB();
     storeCert(db, 'p.test', v2(TLS_PEM, other, 'tls-cert:p.test'));
-    const certRenewer = new CertRenewer({ platformDB: db, atRestKey: current, log: (l) => lines.push(l) });
+    const certRenewer = new CertRenewer({ platformDB: db, atRestKey: current, writer: true, log: (l) => lines.push(l) });
     const orchestrator = new AcmeOrchestrator({
       hostSpec: { commonName: 'p.test', altNames: [], challenge: 'dns-01' },
       certRenewer,
@@ -269,6 +299,144 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     const errors = lines.filter((l) => /ERROR|error/.test(l));
     assert.equal(errors.length, 1, errors.join('\n'));
     assert.match(errors[0], /tls-cert\/p\.test .*opens neither/);
+  });
+
+  const FAR = () => Date.now() + 60 * 24 * 3600 * 1000;
+
+  it('[ARKP10] at the start of the renewer, every certificate row under the previous key is sealed again, a row of another hostname (which nothing reads) included; not on another core', async () => {
+    const db = makeDB({ conditional: true });
+    storeCert(db, 'served.test', v2(TLS_PEM, previous, 'tls-cert:served.test'), FAR());
+    storeCert(db, 'former.test', v2('FORMER-' + TLS_PEM, previous, 'tls-cert:former.test'), FAR());
+    storeCert(db, 'kept.test', v2(TLS_PEM, current, 'tls-cert:kept.test'), FAR());
+    storeCert(db, 'lost.test', v2(TLS_PEM, other, 'tls-cert:lost.test'), FAR());
+    const readerLines = [];
+    const reader = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: false, log: (l) => readerLines.push(l) });
+    await withOrchestrator({ certRenewer: reader, commonName: 'served.test', lines: readerLines, isRenewer: false });
+    assert.deepEqual(db._calls, [], 'another core writes nothing');
+    const lines = [];
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, log: (l) => lines.push(l) });
+    await withOrchestrator({ certRenewer: renewer, commonName: 'served.test', lines });
+    assert.equal(opensUnder(JSON.parse(db._kv.get('tls-cert/former.test')).keyPem, current, 'tls-cert:former.test'), 'FORMER-' + TLS_PEM);
+    assert.equal(opensUnder(JSON.parse(db._kv.get('tls-cert/served.test')).keyPem, current, 'tls-cert:served.test'), TLS_PEM);
+    assert.equal(JSON.parse(db._kv.get('tls-cert/former.test')).certPem, 'CERT-former.test', 'the rest of the row as it was');
+    const rewritten = lines.filter((l) => /was sealed under letsEncrypt\.atRestKeyPrevious: rewritten under letsEncrypt\.atRestKey/.test(l));
+    assert.deepEqual(rewritten.map((l) => l.match(/tls-cert\/[a-z.]+/)[0]).sort(), ['tls-cert/former.test', 'tls-cert/served.test'], 'one line per row: ' + lines.join('\n'));
+    assert.ok(db._calls.includes('replacePlatformKvIfValue') && !db._calls.includes('setCertificate'), 'the conditional write: ' + db._calls.join(','));
+    assert.ok(!lines.some((l) => /lost\.test/.test(l)), 'a row under neither key that nothing serves is left to the report');
+    const report = await atRestRowsReport(db, { atRestKey: current, atRestKeyPrevious: previous });
+    assert.deepEqual(Object.fromEntries(report.map((r) => [r.row, r.state])),
+      { 'tls-cert/served.test': 'current', 'tls-cert/former.test': 'current', 'tls-cert/kept.test': 'current', 'tls-cert/lost.test': 'neither' });
+  });
+
+  it('[ARKP11] at the start of the renewer, the account row is sealed again although only another directory has an account (none is created); nothing is left under the previous key', async () => {
+    const db = makeDB({ conditional: true });
+    storeCert(db, 'acct.test', v2(TLS_PEM, current, 'tls-cert:acct.test'), FAR());
+    const stagingUrl = 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/7';
+    db._kv.set('tls-acme-account', JSON.stringify({
+      accountKey: v2('STAGING-TOP', previous, 'acme-account'),
+      accountUrl: stagingUrl,
+      email: null,
+      directories: { [STAGING]: { accountKey: v2('STAGING-KEY', previous, 'acme-account:' + STAGING), accountUrl: stagingUrl, email: null } }
+    }));
+    const lines = [];
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, directoryUrl: PROD, log: (l) => lines.push(l) });
+    await withOrchestrator({ certRenewer: renewer, commonName: 'acct.test', lines });
+    const row = JSON.parse(db._kv.get('tls-acme-account'));
+    assert.equal(opensUnder(row.accountKey, current, 'acme-account'), 'STAGING-TOP');
+    assert.equal(opensUnder(row.directories[STAGING].accountKey, current, 'acme-account:' + STAGING), 'STAGING-KEY');
+    assert.deepEqual(Object.keys(row.directories), [STAGING], 'no account created for the directory in use');
+    assert.equal(row.accountUrl, stagingUrl);
+    assert.equal(lines.filter((l) => /the ACME account row tls-acme-account held 2 key\(s\) sealed under letsEncrypt\.atRestKeyPrevious: rewritten/.test(l)).length, 1, lines.join('\n'));
+    assert.ok(db._calls.includes('replacePlatformKvIfValue') && !db._calls.includes('setAcmeAccount'), 'the conditional write: ' + db._calls.join(','));
+    assert.equal(await renewer.ensureAccount({ create: false }), null);
+    const report = await atRestRowsReport(db, { atRestKey: current, atRestKeyPrevious: previous });
+    assert.deepEqual(report.map((r) => r.state), ['current', 'current', 'current']);
+  });
+
+  it('[ARKP12] an account row removed between the read and the rewrite is not written back; a new account is written on the row read again', async () => {
+    const dropOnRead = (db) => {
+      const getPlatformKv = db.getPlatformKv;
+      let once = true;
+      db.getPlatformKv = async (key) => {
+        const raw = await getPlatformKv(key);
+        if (once && key === 'tls-acme-account') { once = false; db._kv.delete(key); }
+        return raw;
+      };
+    };
+    const db = makeDB({ conditional: true });
+    const entry = { accountKey: v2(ACCOUNT_PEM, previous, 'acme-account:' + PROD), accountUrl: 'https://acme-v02.api.letsencrypt.org/acme/acct/5', email: null };
+    db._kv.set('tls-acme-account', JSON.stringify({ ...entry, accountKey: v2(ACCOUNT_PEM, previous, 'acme-account'), directories: { [PROD]: entry } }));
+    dropOnRead(db);
+    const renewer = new CertRenewer({ platformDB: db, atRestKey: current, atRestKeyPrevious: previous, writer: true, directoryUrl: PROD, log: () => {} });
+    assert.equal(await renewer.ensureAccount({ create: false }), null, 'read again: the directory has no account any more');
+    assert.equal(db._kv.has('tls-acme-account'), false, 'not written back');
+    assert.ok(!db._calls.includes('setAcmeAccount'));
+
+    const db2 = makeDB({ conditional: true });
+    const stagingUrl = 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/8';
+    db2._kv.set('tls-acme-account', JSON.stringify({ accountKey: v2('OLD', current, 'acme-account'), accountUrl: stagingUrl, email: null, directories: { [STAGING]: { accountKey: v2('OLD', current, 'acme-account:' + STAGING), accountUrl: stagingUrl, email: null } } }));
+    dropOnRead(db2);
+    const acmeLib = {
+      crypto: { async createPrivateKey () { return ACCOUNT_PEM; } },
+      Client: class { async createAccount () { return { status: 'valid' }; } getAccountUrl () { return 'https://acme-v02.api.letsencrypt.org/acme/acct/6'; } }
+    };
+    const fresh = new CertRenewer({ platformDB: db2, atRestKey: current, writer: true, directoryUrl: PROD, acmeLib, log: () => {} });
+    assert.equal((await fresh.ensureAccount()).accountUrl, 'https://acme-v02.api.letsencrypt.org/acme/acct/6');
+    const row = JSON.parse(db2._kv.get('tls-acme-account'));
+    assert.deepEqual(Object.keys(row.directories), [PROD], 'the new account is kept, the removed entries stay removed');
+    assert.equal(opensUnder(row.directories[PROD].accountKey, current, 'acme-account:' + PROD), ACCOUNT_PEM);
+  });
+
+  it('[ARKP13] a renewer that cannot renew does not go silent: a short line naming the row and the fix, at most once per reminder period', async () => {
+    for (const [atRestReminderMs, expectReminder] of [[0, true], [undefined, false]]) {
+      const db = makeDB();
+      storeCert(db, 'q.test', v2(TLS_PEM, other, 'tls-cert:q.test'));
+      const lines = [];
+      const certRenewer = new CertRenewer({ platformDB: db, atRestKey: current, writer: true, log: (l) => lines.push(l) });
+      await withOrchestrator({ certRenewer, commonName: 'q.test', lines, atRestReminderMs, intervalMs: 20, waitMs: 150 });
+      const full = lines.filter((l) => /^\[acme\] ERROR: the certificate row tls-cert\/q\.test/.test(l));
+      assert.equal(full.length, 1, 'the full line once: ' + lines.join('\n'));
+      const reminders = lines.filter((l) => /still opens neither/.test(l));
+      if (!expectReminder) {
+        assert.deepEqual(reminders, [], 'none within the period');
+        continue;
+      }
+      const renew = reminders.find((l) => /^ERROR: renew tick: /.test(l));
+      assert.ok(renew != null, lines.join('\n'));
+      assert.match(renew, /the certificate row tls-cert\/q\.test still opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: no certificate is issued nor renewed for q\.test\. Fix: set letsEncrypt\.atRestKeyPrevious .*drop --yes` \(with --account too/);
+      assert.ok(reminders.some((l) => /materialize tick: .*not written to this core's disk/.test(l)), lines.join('\n'));
+      for (const key of [current, other]) assert.ok(!lines.join('\n').includes(key.toString('base64')));
+    }
+  });
+
+  it('[ARKP14] a removal that stops part way says what it removed, so that it is recorded as far as it went', async () => {
+    const stopped = await removeCertificateRows({
+      async deleteCertificate (h) { if (h === 'b.test') throw new Error('leader not found'); },
+      async deletePlatformKv () {}
+    }, ['a.test', 'b.test', 'c.test'], true);
+    assert.deepEqual({ ...stopped, error: stopped.error?.message }, { rows: ['tls-cert/a.test'], hostnames: ['a.test'], account: false, error: 'leader not found' });
+    const whole = await removeCertificateRows({ async deleteCertificate () {}, async deletePlatformKv () {} }, ['a.test'], true);
+    assert.deepEqual(whole, { rows: ['tls-cert/a.test', 'tls-acme-account'], hostnames: ['a.test'], account: true, error: null });
+  });
+
+  it('[ARKP15] a wrong key is told by the error code of the decryption, not by its message', () => {
+    const envelope = v2(TLS_PEM, other, 'tls-cert:x');
+    assert.throws(() => AtRestEncryption.decrypt(envelope, AtRestEncryption.deriveKey(current, AT_REST_PURPOSE), 'tls-cert:x'),
+      (err) => err.code === AtRestEncryption.AUTH_FAILED);
+    assert.throws(() => AtRestEncryption.decrypt(Buffer.from([9, ...crypto.randomBytes(40)]).toString('base64'), current),
+      (err) => err.code === undefined && /unsupported envelope version/.test(err.message));
+  });
+
+  it('[ARKP16] once the rows are removed, the renewer issues at its first check', async () => {
+    const renewed = [];
+    const lines = [];
+    const certRenewer = {
+      async getCertificate () { return null; },
+      async renew ({ hostname }) { renewed.push(hostname); return { hostname, expiresAt: Date.now() + 1e9 }; }
+    };
+    await withOrchestrator({ certRenewer, commonName: 'r.test', lines });
+    assert.deepEqual(renewed, ['r.test']);
+    assert.ok(lines.some((l) => /no cert for r\.test/.test(l)), lines.join('\n'));
   });
 
   describe('[ARKPC] the setting', () => {

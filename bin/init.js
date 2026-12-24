@@ -1688,6 +1688,14 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # cluster:
 # #   clockSkewSeconds: 30
 
+# # letsEncrypt.atRestKeyPrevious: SECRET, set only while letsEncrypt.atRestKey
+# # is changed: the former key (base64 of 32 bytes), the same on every core.
+# # The certRenewer core rewrites the rows still sealed under it; remove it
+# # once \`node bin/certificates.js status\` says so. Never an exposed key: see
+# # "Rotating letsEncrypt.atRestKey" in SINGLE-TO-MULTIPLE.md.
+# # letsEncrypt:
+# #   atRestKeyPrevious: ''
+
 # # storages.engines.rqlite.readyTimeoutMs — how long the master waits for
 # # the embedded rqlited's HTTP API at boot (default 30000 ms). Raise it if
 # # this node logs "rqlited did not become ready" and restarts on boot.

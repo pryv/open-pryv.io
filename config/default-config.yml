@@ -1959,7 +1959,8 @@ letsEncrypt:
   # open (`tls-acme-account`, `tls-cert/<hostname>`) is opened with it, and
   # rewritten under `atRestKey` by the `certRenewer` core (logged). Remove it
   # once `node bin/certificates.js status` shows every row under `atRestKey`.
-  # The procedure: "Rotating letsEncrypt.atRestKey" in SINGLE-TO-MULTIPLE.md.
+  # Never an exposed key: after an exposure, the rows are issued afresh. The
+  # procedure: "Rotating letsEncrypt.atRestKey" in SINGLE-TO-MULTIPLE.md.
   atRestKeyPrevious: ''
   renewBeforeDays: 30
   staging: false                                  # use Let's Encrypt staging (testing only; its own CA account)

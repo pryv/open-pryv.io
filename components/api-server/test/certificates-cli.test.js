@@ -66,6 +66,9 @@ describe('[CRTC] bin/certificates.js', function () {
     const help = runCli(['--help']);
     assert.strictEqual(help.status, 0);
     assert.match(help.stdout, /node bin\/certificates\.js drop --yes \[--account\]/);
+    // after an exposure: what the removal does not do, and the order
+    assert.match(help.stdout, /This tool neither\s+deactivates the account nor revokes a certificate\. Revoke the\s+former certificates first/);
+    assert.match(help.stdout, /--account removes the only stored copy of\s+the account key/);
     const wrong = runCli(['status', '--yes']);
     assert.strictEqual(wrong.status, 1);
     assert.match(wrong.stderr, /--yes does not go with 'status'/);
@@ -117,6 +120,93 @@ describe('[CRTC] bin/certificates.js', function () {
     const nothing = runCli(['drop', '--yes', '--account']);
     assert.strictEqual(nothing.status, 0);
     assert.match(nothing.stdout, /Nothing to remove/);
+  });
+
+  /** The platform store, every call counted by name (the engine itself: its private state stays its own). */
+  function counted (calls) {
+    return new Proxy(db, {
+      get (target, name) {
+        const value = target[name];
+        if (typeof value !== 'function') return value;
+        return (...args) => { calls.push(name); return value.apply(target, args); };
+      }
+    });
+  }
+  const PROD = 'https://acme-v02.api.letsencrypt.org/directory';
+  const STAGING = 'https://acme-staging-v02.api.letsencrypt.org/directory';
+  function opens (encoded, key, context) {
+    try { return AtRestEncryption.decrypt(encoded, AtRestEncryption.deriveKey(key, AT_REST_PURPOSE), context).toString('utf8'); } catch { return null; }
+  }
+
+  it('[CRTC5] on the real platform store, the renewer seals again every row under the previous key with the conditional write; status then says the previous key can go', async () => {
+    const { CertRenewer } = require('business/src/acme/CertRenewer.ts');
+    const served = 'crtc5-a-' + cuid.slug() + '.example.com';
+    const former = 'crtc5-b-' + cuid.slug() + '.example.com';
+    await storeCert(served, FORMER);
+    await storeCert(former, FORMER);
+    const stagingUrl = 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/55';
+    await db.setAcmeAccount({ accountKey: sealed('TOP', FORMER, 'acme-account'), accountUrl: stagingUrl, email: null, directories: { [STAGING]: { accountKey: sealed('STAGING', FORMER, 'acme-account:' + STAGING), accountUrl: stagingUrl, email: null } } });
+    const calls = [];
+    const lines = [];
+    const renewer = new CertRenewer({ platformDB: counted(calls), atRestKey: KEY, atRestKeyPrevious: FORMER, writer: true, directoryUrl: PROD, log: (l) => lines.push(l) });
+    const rewritten = await renewer.resealPreviousRows();
+    assert.deepEqual(rewritten.sort(), ['tls-acme-account', 'tls-cert/' + former, 'tls-cert/' + served].sort(), lines.join('\n'));
+    assert.equal(calls.filter((c) => c === 'replacePlatformKvIfValue').length, 3, calls.join(','));
+    assert.ok(!calls.includes('setCertificate') && !calls.includes('setAcmeAccount'), calls.join(','));
+    for (const host of [served, former]) {
+      const row = await db.getCertificate(host);
+      assert.equal(opens(row.keyPem, KEY, 'tls-cert:' + host), 'TLS-KEY');
+      assert.equal(row.certPem, 'CERT');
+    }
+    const account = await db.getAcmeAccount();
+    assert.equal(opens(account.accountKey, KEY, 'acme-account'), 'TOP');
+    assert.equal(opens(account.directories[STAGING].accountKey, KEY, 'acme-account:' + STAGING), 'STAGING');
+    assert.deepEqual(Object.keys(account.directories), [STAGING], 'no account created');
+    assert.deepEqual(await renewer.resealPreviousRows(), [], 'nothing left');
+    const status = runCli(['status'], { letsEncrypt__atRestKeyPrevious: FORMER.toString('base64') });
+    assert.strictEqual(status.status, 0, status.stdout + status.stderr);
+    assert.match(status.stdout, /4 under the key in effect, 0 under the previous key, 0 under neither, 0 unreadable/);
+    assert.match(status.stdout, /Nothing is left under letsEncrypt\.atRestKeyPrevious: it can be removed/);
+  });
+
+  it('[CRTC6] on the real platform store, a row changed between the read and the conditional write is kept as it is now', async () => {
+    const { CertRenewer } = require('business/src/acme/CertRenewer.ts');
+    const host = 'crtc6-' + cuid.slug() + '.example.com';
+    await storeCert(host, FORMER);
+    const renewal = { certPem: 'RENEWED', chainPem: '', keyPem: sealed('NEW-KEY', KEY, 'tls-cert:' + host), issuedAt: 3, expiresAt: 4 };
+    const calls = [];
+    const store = counted(calls);
+    const changing = new Proxy(store, {
+      get (target, name) {
+        if (name !== 'replacePlatformKvIfValue') return target[name];
+        // a renewal lands after the read, before the write: the engine's own comparison refuses the write
+        return async (key, expected, next) => { await db.setCertificate(host, renewal); return target.replacePlatformKvIfValue(key, expected, next); };
+      }
+    });
+    const lines = [];
+    const renewer = new CertRenewer({ platformDB: changing, atRestKey: KEY, atRestKeyPrevious: FORMER, writer: true, log: (l) => lines.push(l) });
+    assert.equal((await renewer.getCertificate(host)).keyPem, 'TLS-KEY', 'the row as read');
+    assert.ok(calls.includes('replacePlatformKvIfValue'));
+    assert.deepEqual(await db.getCertificate(host), renewal, 'the renewal is kept');
+    assert.ok(!lines.some((l) => /rewritten under/.test(l)), lines.join('\n'));
+
+    // the account row removed (`drop --account`) between the read and the rewrite: not written back
+    await db.setAcmeAccount({ accountKey: sealed('ACC', FORMER, 'acme-account:' + PROD), accountUrl: 'https://acme-v02.api.letsencrypt.org/acme/acct/66', email: null, directories: { [PROD]: { accountKey: sealed('ACC', FORMER, 'acme-account:' + PROD), accountUrl: 'https://acme-v02.api.letsencrypt.org/acme/acct/66', email: null } } });
+    let once = true;
+    const dropping = new Proxy(db, {
+      get (target, name) {
+        const value = target[name];
+        if (name !== 'getPlatformKv') return typeof value === 'function' ? value.bind(target) : value;
+        return async (key) => {
+          const raw = await target.getPlatformKv(key);
+          if (once && key === 'tls-acme-account') { once = false; await target.deletePlatformKv(key); }
+          return raw;
+        };
+      }
+    });
+    const accountRenewer = new CertRenewer({ platformDB: dropping, atRestKey: KEY, atRestKeyPrevious: FORMER, writer: true, directoryUrl: PROD, log: () => {} });
+    assert.equal(await accountRenewer.ensureAccount({ create: false }), null);
+    assert.equal(await db.getAcmeAccount(), null, 'not written back');
   });
 
   it('[CRTC4] a removal leaves a platform-trail record: the rows and hostnames, never a key', async function () {

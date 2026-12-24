@@ -38,11 +38,11 @@ type PlatformDB = {
   setAcmeAccount (acc: AccountRow): Promise<unknown>;
   getCertificate (hostname: string): Promise<StoredCert | null>;
   setCertificate (hostname: string, cert: StoredCert): Promise<unknown>;
-  listCertificates? (): Promise<unknown[]>;
+  listCertificates? (): Promise<Array<{ hostname: string }>>;
   getDnsRecord (name: string): Promise<{ txt?: string[]; [k: string]: unknown } | null>;
   setDnsRecord (name: string, record: Record<string, unknown>): Promise<unknown>;
   deleteDnsRecord (name: string): Promise<unknown>;
-  /** When both are there, a certificate row is rewritten only if unchanged since it was read (one conditional write). */
+  /** When both are there, a certificate row or the account row is rewritten only if unchanged since it was read (one conditional write). */
   getPlatformKv? (key: string): Promise<string | null>;
   replacePlatformKvIfValue? (key: string, expected: string, next: string | null): Promise<boolean>;
 };
@@ -55,7 +55,7 @@ function keyPairOf (raw: Buffer): KeyPair {
 }
 
 function isAuthFailure (err: unknown): boolean {
-  return err instanceof Error && /authentication failed/.test(err.message);
+  return err instanceof Error && (err as Error & { code?: unknown }).code === AtRestEncryption.AUTH_FAILED;
 }
 
 /**
@@ -81,17 +81,31 @@ function openEnvelope (encoded: string, context: string, current: KeyPair, previ
   return null;
 }
 
+/** What the operator does about a row of `kind` (`certificate`, `ACME account`) that opens under neither at-rest key. */
+function atRestFix (kind: string): string {
+  return 'set letsEncrypt.atRestKeyPrevious to the key it was sealed under (the former letsEncrypt.atRestKey), the same on every ' +
+    'core, and restart; if that key is lost or was exposed, remove the row with `node bin/certificates.js drop --yes' +
+    (kind === 'certificate'
+      ? '` (with --account too when `node bin/certificates.js status` shows the ACME account row under neither key)'
+      : ' --account`') +
+    ' so that the certRenewer core issues afresh';
+}
+
 /**
  * A row of the platform store that opens under neither at-rest key. Its
- * message names the row, never a value; the operator's fix is logged once
- * (see `CertRenewer`).
+ * message names the row, never a value; `fix` is the operator's fix, logged
+ * once in full (see `CertRenewer`).
  */
 class AtRestKeyError extends Error {
   row: string;
+  kind: string;
+  fix: string;
   constructor (kind: string, row: string) {
     super(`the ${kind} row ${row} opens neither under letsEncrypt.atRestKey nor under letsEncrypt.atRestKeyPrevious`);
     this.name = 'AtRestKeyError';
     this.row = row;
+    this.kind = kind;
+    this.fix = atRestFix(kind);
   }
 }
 
@@ -163,7 +177,7 @@ class CertRenewer {
    * @param opts.platformDB   - needs setAcmeAccount/getAcmeAccount/setCertificate/getCertificate
    * @param opts.atRestKey    - 32-byte symmetric key for encrypting private-key material (throws otherwise)
    * @param [opts.atRestKeyPrevious] - 32-byte key a row is tried with when `atRestKey` does not open it (the former key, during a rotation; throws when not 32 bytes)
-   * @param [opts.writer=true] - false on a core that only reads the rows: a row opened with the previous key is left for the writer to rewrite
+   * @param [opts.writer=false] - true on the core that writes the rows (the `certRenewer` core): a row opened with the previous key is rewritten there, and left for it elsewhere
    * @param [opts.email]      - ACME account contact; optional (none when absent)
    * @param [opts.directoryUrl] - default: LE production
    * @param [opts.acmeLib]    - default: require('acme-client'); injectable for tests
@@ -185,7 +199,7 @@ class CertRenewer {
     this.#platformDB = platformDB;
     this.#keys = keyPairOf(atRestKey);
     this.#previousKeys = atRestKeyPrevious != null && !atRestKeyPrevious.equals(atRestKey) ? keyPairOf(atRestKeyPrevious) : null;
-    this.#writer = writer !== false;
+    this.#writer = writer === true;
     this.#envelopeVersion = version;
     this.#email = email || null;
     this.#directoryUrl = directoryUrl || AcmeClient.DIRECTORY_PRODUCTION;
@@ -225,9 +239,7 @@ class CertRenewer {
       (kind === 'certificate'
         ? 'Its certificate is not written to disk on this core' + (this.#writer ? ', and not renewed,' : '') + ' while it stays.'
         : 'No certificate is issued while it stays.') +
-      ' Fix: set letsEncrypt.atRestKeyPrevious to the key it was sealed under (the former letsEncrypt.atRestKey), the same on every ' +
-      'core, and restart; if that key is lost or was exposed, remove the row with `node bin/certificates.js drop --yes' +
-      (kind === 'certificate' ? '' : ' --account') + '` so that the certRenewer core issues afresh. Nothing is removed automatically.');
+      ' Fix: ' + atRestFix(kind) + '. Nothing is removed automatically.');
     throw new AtRestKeyError(kind, row);
   }
 
@@ -264,6 +276,44 @@ class CertRenewer {
     return opened == null ? encoded : this.#encrypt(opened.plaintext, context);
   }
 
+  /** `row` with every envelope that opens under the previous key only sealed again under the key in effect (the entry of `except`, a directory URL, as it is). */
+  #resealedAccountRow (row: AccountRow, except: string | null = null): AccountRow {
+    const next: AccountRow = { ...row };
+    if (next.accountKey) next.accountKey = this.#resealed(next.accountKey, ACCOUNT_CONTEXT);
+    if (row.directories != null) {
+      next.directories = { ...row.directories };
+      for (const [url, entry] of Object.entries(row.directories)) {
+        if (url !== except && entry?.accountKey) next.directories[url] = { ...entry, accountKey: this.#resealed(entry.accountKey, directoryContext(url)) };
+      }
+    }
+    return next;
+  }
+
+  /**
+   * The account row, and its stored text (`raw`, null when there is no row)
+   * when the platform store has the conditional write; `raw` is undefined
+   * otherwise.
+   */
+  async #readAccountRow (): Promise<{ row: AccountRow | null; raw?: string | null }> {
+    const db = this.#platformDB;
+    if (typeof db.getPlatformKv === 'function' && typeof db.replacePlatformKvIfValue === 'function') {
+      const raw = await db.getPlatformKv(ACME_ACCOUNT_ROW);
+      return { row: raw == null ? null : JSON.parse(raw) as AccountRow, raw };
+    }
+    return { row: await db.getAcmeAccount() };
+  }
+
+  /**
+   * Writes `next` as the account row: when its stored text is known (`raw`),
+   * only if the row still holds it, in one conditional write (false when it
+   * changed or was removed meanwhile); otherwise as it is.
+   */
+  async #writeAccountRow (raw: string | null | undefined, next: AccountRow): Promise<boolean> {
+    if (typeof raw === 'string') return await this.#platformDB.replacePlatformKvIfValue!(ACME_ACCOUNT_ROW, raw, JSON.stringify(next));
+    await this.#platformDB.setAcmeAccount(next);
+    return true;
+  }
+
   /**
    * The stored account of this renewer's directory: its own entry, else the
    * top-level account of an earlier release when it was created on this
@@ -279,12 +329,14 @@ class CertRenewer {
   }
 
   /**
-   * Writes `account` as the entry of this renewer's directory. The top-level
-   * account (read by earlier releases) is set when the row has none, and
-   * follows the contact of the same account; it is rewritten in the current
-   * envelope when it is still in the first one.
+   * The account row with `account` as the entry of this renewer's directory.
+   * The top-level account (read by earlier releases) is set when the row has
+   * none, and follows the contact of the same account; it is rewritten in the
+   * current envelope when it is still in the first one. On a writer, the
+   * other envelopes of the row still under the previous key move with it
+   * (`resealed`: how many).
    */
-  async #storeAccount (row: AccountRow | null, account: AccountEntry): Promise<void> {
+  #nextAccountRow (row: AccountRow | null, account: AccountEntry): { next: AccountRow; resealed: number } {
     const entry = { accountKey: this.#encrypt(account.accountKey, directoryContext(this.#directoryUrl)), accountUrl: account.accountUrl, email: account.email };
     const top = { accountKey: this.#encrypt(account.accountKey, ACCOUNT_CONTEXT), accountUrl: account.accountUrl, email: account.email };
     let next: AccountRow;
@@ -298,19 +350,70 @@ class CertRenewer {
       next = { ...row };
     }
     next.directories = { ...(row?.directories ?? {}), [this.#directoryUrl]: entry };
-    // The other envelopes of the row still under the previous key (the
-    // top-level account, the other directories' accounts) move with it.
-    const underPrevious = this.#writer ? this.#accountEnvelopesUnderPrevious(row) : 0;
-    if (underPrevious > 0) {
-      if (next.accountKey) next.accountKey = this.#resealed(next.accountKey, ACCOUNT_CONTEXT);
-      for (const [url, other] of Object.entries(next.directories)) {
-        if (url !== this.#directoryUrl && other?.accountKey) next.directories[url] = { ...other, accountKey: this.#resealed(other.accountKey, directoryContext(url)) };
+    const resealed = this.#writer ? this.#accountEnvelopesUnderPrevious(row) : 0;
+    return { next: resealed > 0 ? this.#resealedAccountRow(next, this.#directoryUrl) : next, resealed };
+  }
+
+  /**
+   * Writes `account` as the entry of this renewer's directory (see
+   * `#nextAccountRow`), on the row as `read`. With the conditional write, only
+   * while the row is still what was read, so that a removal meanwhile
+   * (`bin/certificates.js drop --account`) is not undone: a new account
+   * (`fresh`) is then written on the row read again, so that it is kept;
+   * a rewrite of the stored account is not done (false).
+   */
+  async #storeAccount (read: { row: AccountRow | null; raw?: string | null }, account: AccountEntry, fresh: boolean): Promise<boolean> {
+    let { next, resealed } = this.#nextAccountRow(read.row, account);
+    if (!(await this.#writeAccountRow(read.raw, next))) {
+      if (!fresh) return false;
+      const again = await this.#readAccountRow();
+      ({ next, resealed } = this.#nextAccountRow(again.row, account));
+      if (!(await this.#writeAccountRow(again.raw, next))) {
+        throw new Error(`the ACME account row ${ACME_ACCOUNT_ROW} changed twice while the new account was written`);
       }
     }
-    await this.#platformDB.setAcmeAccount(next);
-    if (underPrevious > 0) {
-      this.#log(`[acme] the ACME account row ${ACME_ACCOUNT_ROW} held ${underPrevious} key(s) sealed under letsEncrypt.atRestKeyPrevious: rewritten under letsEncrypt.atRestKey`);
+    if (resealed > 0) {
+      this.#log(`[acme] the ACME account row ${ACME_ACCOUNT_ROW} held ${resealed} key(s) sealed under letsEncrypt.atRestKeyPrevious: rewritten under letsEncrypt.atRestKey`);
     }
+    return true;
+  }
+
+  /**
+   * On the writer, while `letsEncrypt.atRestKeyPrevious` is set: seals again
+   * under the key in effect every envelope that opens under the previous key
+   * only, whatever this core serves: every certificate row (a row of another
+   * hostname, which nothing reads, included) and every key of the account row
+   * (the accounts of directories not in use included; no account is created).
+   * Each row with the same conditional write as a rewrite at read, and one
+   * line per row rewritten. Run when the orchestrator starts on the
+   * certRenewer core, so that the rotation ends (`bin/certificates.js
+   * status`). A row that opens under neither key, or that this release does
+   * not read, is left as it is (`status` reports it). Returns the rows
+   * rewritten.
+   */
+  async resealPreviousRows (): Promise<string[]> {
+    if (!this.#writer || this.#previousKeys == null) return [];
+    const rewritten: string[] = [];
+    const db = this.#platformDB;
+    const listed = typeof db.listCertificates === 'function' ? await db.listCertificates() : [];
+    for (const { hostname } of listed) {
+      const stored = await db.getCertificate(hostname);
+      if (stored == null || typeof stored.keyPem !== 'string' || stored.keyPem === '') continue;
+      let opened: { plaintext: Buffer; previous: boolean } | null;
+      try {
+        opened = openEnvelope(stored.keyPem, certContext(hostname), this.#keys, this.#previousKeys);
+      } catch {
+        continue;
+      }
+      if (opened?.previous === true && await this.#certificateUnderPrevious(hostname, stored, opened.plaintext)) rewritten.push(certificateRow(hostname));
+    }
+    const read = await this.#readAccountRow();
+    const count = this.#accountEnvelopesUnderPrevious(read.row);
+    if (read.row != null && count > 0 && await this.#writeAccountRow(read.raw, this.#resealedAccountRow(read.row))) {
+      this.#log(`[acme] the ACME account row ${ACME_ACCOUNT_ROW} held ${count} key(s) sealed under letsEncrypt.atRestKeyPrevious: rewritten under letsEncrypt.atRestKey`);
+      rewritten.push(ACME_ACCOUNT_ROW);
+    }
+    return rewritten;
   }
 
   #encrypt (plaintext: string | Buffer, context: string): string {
@@ -332,12 +435,19 @@ class CertRenewer {
    * failed write is logged and the account still returned). On a writer, a
    * row holding a key sealed under `letsEncrypt.atRestKeyPrevious` is written
    * back under `letsEncrypt.atRestKey` the same way. A row that opens under
-   * neither key throws an `AtRestKeyError` (logged once).
+   * neither key throws an `AtRestKeyError` (logged once). A row that changes
+   * between the read and the write (removed with `bin/certificates.js drop
+   * --account`) is read again, once, rather than written back.
    *
    * @param [opts.create=true] - false: null when the directory has no account yet
    */
   async ensureAccount ({ create = true }: { create?: boolean } = {}): Promise<AccountEntry | null> {
-    const row = await this.#platformDB.getAcmeAccount();
+    return this.#ensureAccount(create, false);
+  }
+
+  async #ensureAccount (create: boolean, again: boolean): Promise<AccountEntry | null> {
+    const read = await this.#readAccountRow();
+    const row = read.row;
     const found = row ? this.#accountOf(row) : null;
     if (found != null) {
       let account = this.#decryptAccount(found.entry, found.context).account;
@@ -357,7 +467,10 @@ class CertRenewer {
       }
       if (rewrite) {
         try {
-          await this.#storeAccount(row, account);
+          if (!(await this.#storeAccount(read, account, false))) {
+            if (!again) return this.#ensureAccount(create, true);
+            this.#log(`[acme] the ACME account row ${ACME_ACCOUNT_ROW} changed while it was rewritten: left as it is now (rewritten at the next issuance)`);
+          }
         } catch (err) {
           this.#log('[acme] could not rewrite the ACME account (kept as is): ' + (err instanceof Error ? err.message : String(err)));
         }
@@ -372,7 +485,7 @@ class CertRenewer {
       acmeLib: this.#acmeLib
     });
     const account = { accountKey: fresh.accountKey, accountUrl: fresh.accountUrl, email: fresh.email };
-    await this.#storeAccount(row, account);
+    await this.#storeAccount(read, account, true);
     return account;
   }
 
@@ -483,22 +596,25 @@ class CertRenewer {
     };
   }
 
-  async #certificateUnderPrevious (hostname: string, stored: StoredCert, plaintext: Buffer): Promise<void> {
+  /** A certificate row that opened under the previous key: rewritten on the writer (true when it was), said once elsewhere. */
+  async #certificateUnderPrevious (hostname: string, stored: StoredCert, plaintext: Buffer): Promise<boolean> {
     const row = certificateRow(hostname);
     if (!this.#writer) {
       this.#logOnce(envelopeTag('previous', row, stored.keyPem), `[acme] the certificate row ${row} opens under letsEncrypt.atRestKeyPrevious only: ` +
         'the certRenewer core rewrites it under letsEncrypt.atRestKey (keep letsEncrypt.atRestKeyPrevious here until ' +
         '`node bin/certificates.js status` shows every row under the key in effect)');
-      return;
+      return false;
     }
     try {
       if (await this.#rewriteCertificate(hostname, stored, plaintext)) {
         this.#log(`[acme] the certificate row ${row} was sealed under letsEncrypt.atRestKeyPrevious: rewritten under letsEncrypt.atRestKey`);
+        return true;
       }
     } catch (err) {
       this.#logOnce(envelopeTag('not-rewritten', row, stored.keyPem), `[acme] the certificate row ${row} opens under letsEncrypt.atRestKeyPrevious ` +
         'only and could not be rewritten under letsEncrypt.atRestKey (tried again at the next read): ' + (err instanceof Error ? err.message : String(err)));
     }
+    return false;
   }
 
   /**

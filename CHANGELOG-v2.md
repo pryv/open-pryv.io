@@ -8,23 +8,31 @@
   32 bytes, the same on every core, different from it). While `letsEncrypt.atRestKey` is changed it holds the former
   key: a certificate row (`tls-cert/<hostname>`) or the ACME account row (`tls-acme-account`) of the platform store
   that the key in effect does not open is opened with it, and the core with `letsEncrypt.certRenewer: true` rewrites
-  it under the key in effect at once (logged once per row, never a value); the other cores read it until then. Before,
+  it under the key in effect at its start (every such row, whichever hostname or ACME directory it is for, logged once
+  per row, never a value); the other cores read it until then. Before,
   a new key left every core unable to read the rows and renewals stopped. The boot and `node bin/check-config.js`
   refuse a value that is not base64 of 32 bytes, equal to the key in effect, or not a real secret. The bootstrap
   bundle does not carry it: add no core during a rotation, or set it on the new core by hand before its start. Each core
   publishes its fingerprint with the other shared secrets (`GET /system/admin/cores`, `secretFingerprints`).
 - Changed: a row that opens under neither key is logged once per row, at the start of the core, as an error naming
   the row and the fix (set `letsEncrypt.atRestKeyPrevious` to the key it was sealed under, or remove the row), and no
-  longer every minute as a decryption failure. Nothing is removed automatically; such a row still stops its
-  certificate from being written to disk and renewed.
+  longer every minute as a decryption failure; a short reminder naming the row and the fix follows at most once an
+  hour while it stays (once a day on the renewer's daily check). Nothing is removed automatically; such a row still
+  stops its certificate from being written to disk and renewed.
 - New: `node bin/certificates.js status` says under which key each row opens (the key in effect, the previous key,
   neither, unreadable; exit 2 for neither or unreadable). `node bin/certificates.js drop --yes [--account]` removes
   every certificate row (and the ACME account row) so that the renewer issues afresh, with a new private key (and a
   new ACME account): after an exposure of the at-rest key, or when the former key is lost. Refused without `--yes`;
-  recorded in the platform trail as `admin.cli.certificates.delete` (the row keys and hostnames).
+  recorded in the platform trail as `admin.cli.certificates.delete` (the row keys and hostnames; what was removed
+  when a removal stops part way). It neither revokes the former certificates nor deactivates the former ACME
+  account at the CA: after an exposure both stay valid (the certificates until they expire), and `--account`
+  removes the only stored copy of the account key.
 - Docs: SINGLE-TO-MULTIPLE.md, "Rotating `letsEncrypt.atRestKey`" (both keys on every core, the `certRenewer` core
-  last, check the rewrites in its log and with `bin/certificates.js status`, then remove the previous key; after an
-  exposure, `drop` and a forced renewal); INSTALL.md, the Let's Encrypt settings.
+  last, check the rewrites in its log and with `bin/certificates.js status`, then remove the previous key) and "After
+  an exposure" (never the exposed key as the previous one; revoke the former certificates with an ACME client of
+  your own while their files are still on disk, then a new key, `drop --yes --account` and a forced renewal; the
+  former ACME account stays active at the CA, no command of this release deactivates it); INSTALL.md, the Let's
+  Encrypt settings.
 
 ### Configuration history: values masked when read
 

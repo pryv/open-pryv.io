@@ -87,9 +87,11 @@ storages:
     refused('keys.js', ['status', '--config', '--json'], 1, /--config requires a file/);
   });
 
-  it('[BTCF2] dns-records.js, which never checked --config, refuses a missing file too', () => {
+  it('[BTCF2] dns-records.js, which never checked --config, and certificates.js refuse a missing file too', () => {
     refused('dns-records.js', ['list', '--config', missing], 1, /--config: file not found/);
     refused('dns-records.js', ['list'], 1, /--config: file not found/, { config: missing });
+    refused('certificates.js', ['status', '--config', missing], 1, /--config: file not found/);
+    refused('certificates.js', ['drop', '--yes', '--config=' + missing], 1, /--config: file not found/);
   });
 
   it('[BTCF3] --config=<file> loads the file, as --config <file> does (its platform engine is the one refused)', () => {
