@@ -543,7 +543,9 @@ class MethodContext {
    * non-revoked key's readToken still short-circuits in checkDpopBinding).
    *
    * Fail-open when the platform store is unavailable (e.g. unit contexts): the
-   * revoke is a bounded-SLA control, not an availability gate.
+   * revoke is a bounded-SLA control, not an availability gate. A process that
+   * never read the revoked keys (started while the store did not answer)
+   * refuses instead: it has no last known set to keep.
    */
   async checkDpopKeyNotRevoked () {
     const boundJkt = (this.access as { clientData?: { dpop?: { jkt?: unknown } } } | null)?.clientData?.dpop?.jkt;
@@ -587,6 +589,8 @@ class MethodContext {
    * Fail-open when the platform store is unavailable (e.g. unit contexts): the
    * revoke is a bounded-SLA control, not an availability gate. Blocking every
    * oauth session during a platform hiccup would be worse than the ≤TTL window.
+   * A process that never read the revoked clients (started while the store
+   * did not answer) refuses instead: it has no last known set to keep.
    */
   async checkClientNotRevoked () {
     const access = this.access as { name?: unknown; created?: unknown; clientData?: { oauth?: { exchange?: { subjectClientId?: unknown; subjectCreated?: unknown } } } } | null;

@@ -87,6 +87,13 @@ describe('[MSHD] master shutdown sequence', function () {
     assert.equal(events.filter((e) => e.startsWith('exit:')).length, 1);
   });
 
+  it('[MSEC1] a shutdown asked with an exit code (a core that stops itself on a refusal) runs the same sequence and exits with it', async () => {
+    const { shutdown, events, exitedP } = setup();
+    shutdown.shutdown('key-root refusal', 1);
+    assert.equal(await exitedP, 1);
+    assert.ok(events.indexOf('exit:1') > events.indexOf('rqlite:exited'));
+  });
+
   it('[MSH2] the last worker exiting does not exit the master on its own', async () => {
     const { shutdown, events, exitedP } = setup({ workers: [5], rqliteStopMs: 400 });
     shutdown.shutdown('SIGTERM');

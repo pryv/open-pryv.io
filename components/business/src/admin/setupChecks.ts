@@ -45,6 +45,12 @@ export type SetupChecksInput = {
   keyRootDetail?: Pick<KeyRootStatus, 'previous' | 'change' | 'runsUnder'> | null;
   /** The purposes whose re-key of stored envelopes is open on this core (its row `key-root/envelopes/<coreId>`), by title. */
   envelopesRekeyOpen?: string[] | null;
+  /**
+   * When this core started while the platform store did not answer, its key
+   * root not checked since (`platformConfig/storeDownStart.ts`); null or not
+   * given: it did not, or it is checked.
+   */
+  storeDownStartSince?: number | null;
   now: number;
 };
 
@@ -247,6 +253,14 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
     const row = keyRootRowPart(input.keyRootRow);
     if (row != null) parts.push(row);
     parts.push(...keyRootChangeParts(input.keyRootDetail));
+  }
+  if (input.storeDownStartSince != null) {
+    parts.push({
+      status: 'blocking',
+      detail: `This core started on its boot cache while the platform store did not answer (${new Date(input.storeDownStartSince).toISOString()}): ` +
+        'its key root is not checked against the platform. It is checked the moment the store answers, and the core stops then ' +
+        'if its key root is not the platform\'s. Bring the platform store back (the other cores, or the external rqlited).'
+    });
   }
   for (const title of input.envelopesRekeyOpen ?? []) {
     parts.push({

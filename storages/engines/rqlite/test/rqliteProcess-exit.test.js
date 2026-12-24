@@ -199,6 +199,64 @@ describe('[RQEX] rqlited does not outlive its parent', function () {
     await stop(() => {});
   });
 
+  /** A fake rqlited of a node whose store is open and that has no leader: `/readyz` 503, `/readyz?noleader` 200, `/status` its pid. */
+  function noLeaderBin (name) {
+    const bin = path.join(dir, name);
+    fs.writeFileSync(bin, [
+      '#!/usr/bin/env node',
+      "const http = require('node:http');",
+      "const i = process.argv.indexOf('-http-addr');",
+      "const [host, port] = process.argv[i + 1].split(':');",
+      'http.createServer((req, res) => {',
+      "  if (req.url.startsWith('/readyz')) { res.writeHead(req.url.includes('noleader') ? 200 : 503); return res.end(); }",
+      "  res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ os: { pid: process.pid } }));",
+      '}).listen(Number(port), host);',
+      "process.on('SIGTERM', () => process.exit(0));",
+      ''
+    ].join('\n'));
+    fs.chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  /** A data dir with Raft state (`raft.db`), or without. */
+  function dataDirWith (name, raftState) {
+    const d = path.join(dir, name);
+    fs.mkdirSync(d, { recursive: true });
+    if (raftState) fs.writeFileSync(path.join(d, 'raft.db'), '');
+    return d;
+  }
+
+  it('[RQNL6] a start that may go on without a leader: only a node that holds Raft state and does not join; its pid still checked; an rqlited that exits is fatal', async () => {
+    const { start, stop } = require(SRC);
+    const bin = noLeaderBin('fake-rqlited-noleader');
+    const base = { coreId: 'rqnl6', binPath: bin, readyTimeoutMs: 800, bootstrapCluster: false, configuredJoinAddresses: null, log: () => {}, warn: () => {} };
+    // Raft state, no join: started without a leader
+    let httpPort = await freePort();
+    const ready = await start({ ...base, dataDir: dataDirWith('rqnl6-state', true), httpPort, raftPort: httpPort + 1, mayStartWithoutLeader: true });
+    assert.deepEqual(ready, { leader: false });
+    await stop(() => {});
+    // the same without the option: the readiness error
+    httpPort = await freePort();
+    await assert.rejects(start({ ...base, dataDir: dataDirWith('rqnl6-state-b', true), httpPort, raftPort: httpPort + 1 }), /did not become ready/);
+    await stop(() => {});
+    // no Raft state (a core that never was part of the platform): the readiness error
+    httpPort = await freePort();
+    await assert.rejects(start({ ...base, dataDir: dataDirWith('rqnl6-empty', false), httpPort, raftPort: httpPort + 1, mayStartWithoutLeader: true }), /did not become ready/);
+    await stop(() => {});
+    // a joining start (a non-voter with an empty Raft dir joins through discovery): the readiness error
+    httpPort = await freePort();
+    const joinDir = dataDirWith('rqnl6-join', false);
+    await assert.rejects(start({ ...base, dataDir: joinDir, httpPort, raftPort: httpPort + 1, dnsDomain: 'rqnl6.invalid', discoveryEnabled: true, nonVoter: true, mayStartWithoutLeader: true }), /did not become ready/);
+    assert.ok(fs.existsSync(path.join(joinDir, 'join-pending')), 'a joining start');
+    await stop(() => {});
+    // an rqlited that exits at start: fatal with the option
+    httpPort = await freePort();
+    const exits = path.join(dir, 'fake-rqlited-exits-rqnl6');
+    fs.writeFileSync(exits, '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(exits, 0o755);
+    await assert.rejects(start({ ...base, binPath: exits, dataDir: dataDirWith('rqnl6-exits', true), httpPort, raftPort: httpPort + 1, mayStartWithoutLeader: true }), /rqlited exited before becoming ready/);
+  });
+
   it('[RQE5] start() refuses, and stops its child, when /status never gives a pid while the child is alive', async () => {
     const { start } = require(SRC);
     const httpPort = await freePort();

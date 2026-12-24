@@ -14,6 +14,7 @@ import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
 import { isSealed, openWithAny, openingKeys, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
 import { readKeyRoot, readKeyRootPreviousForPlatformRows, deriveFromRoot } from '../keys/keyRoot.ts';
+import { keyPostureOf } from '../keys/keyPosture.ts';
 import { ProjectVersion } from 'middleware/src/project_version.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
@@ -80,6 +81,16 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   not a regular file of this process's user, not writable by anyone else
  *   (checked on the open descriptor, symbolic links refused, at most
  *   `MAX_FILE_BYTES` read).
+ * - `checked`, the mark of a checked start (`CheckedMark`): the master's
+ *   writes carry it only once its start was checked against the store
+ *   (`noteCheckedStart`, after the key-root check matched and the boot
+ *   completed), or, started without the store, the mark it read
+ *   (`carryCheckedMark`); a refusal of the key-root check removes it
+ *   (`revokeCheckedStart`). A master starts while the store does not answer
+ *   only on a file with the mark of this release and of the key settings in
+ *   effect (`storeDownStartRefusal`, `storeDownStart.ts`). So the `mac` now
+ *   also conditions such a start: the file's protection is the data
+ *   directory's permissions together with the key root.
  * - `platform.configStore.ignore: true`: nothing read, nothing written, the
  *   file removed by the master at its start. `platform.configStore.cacheFile:
  *   false`: no cache at all (the early keys' rows are then not applied on
@@ -100,6 +111,15 @@ const logger = getLogger('platform-config-cache');
 /** What this module reads and writes of the configuration (a boiler `Config`). */
 export type CacheConfig = LocalConfig & Pick<ScopedConfig, 'replaceScopeConfig'>;
 
+/**
+ * The mark of a checked start (`checked`): written by the master after a
+ * start whose key-root check matched the platform store and whose boot
+ * completed, with the key settings then in effect (`keys/keyPosture.ts`), the
+ * release and the time. A start while the store does not answer needs it
+ * (`storeDownStartRefusal`).
+ */
+export type CheckedMark = { posture: string; release: string; at: number };
+
 /** The file's content: the values by family, keys sorted. */
 export type BootCacheContent = {
   v: number;
@@ -109,6 +129,8 @@ export type BootCacheContent = {
   writtenAt: number;
   platform: Record<string, unknown>;
   core: Record<string, unknown>;
+  /** The mark of the last checked start (absent: none, or revoked). An earlier release ignores it. */
+  checked?: CheckedMark;
   mac: string;
 };
 
@@ -146,6 +168,14 @@ let checkDroppedKeys = new Set<string>();
 let refusedIds = new Set<string>();
 /** The file used at the start was signed under `auth.keyRootPrevious` (see `dropCacheOfFormerRoot`). */
 let usedUnderPrevious = false;
+/** The mark of the file used at the start (null: none, or not one). */
+let markRead: CheckedMark | null = null;
+/**
+ * The mark the master's writes of the file carry: none until its start was
+ * checked (`noteCheckedStart`), or the one read when it started while the
+ * store did not answer (`carryCheckedMark`); dropped by `revokeCheckedStart`.
+ */
+let markInEffect: CheckedMark | null = null;
 
 function emptyState (file: string | null): BootCacheState {
   return { path: file, present: false, rev: null, writtenAt: null, usedAtBoot: false, keys: { platform: [], core: [] }, dropped: [], waiting: [], problem: null };
@@ -440,6 +470,15 @@ function forgetProcessState (file: string | null): void {
   checkDroppedKeys = new Set();
   refusedIds = new Set();
   usedUnderPrevious = false;
+  markRead = null;
+}
+
+/** The mark of `content`, or null (absent, or not of the expected shape). */
+function markOf (content: { checked?: unknown }): CheckedMark | null {
+  const m = content.checked;
+  if (!isPlainObject(m) || typeof m.posture !== 'string' || !/^[0-9a-f]{64}$/.test(m.posture) ||
+    typeof m.release !== 'string' || typeof m.at !== 'number' || !Number.isFinite(m.at)) return null;
+  return { posture: m.posture, release: m.release, at: m.at };
 }
 
 /**
@@ -469,6 +508,7 @@ export function loadBootCache (config: CacheConfig, opts: { path?: string } = {}
     state.rev = content.rev;
     state.writtenAt = content.writtenAt;
     usedUnderPrevious = read.signedUnderPrevious === true;
+    markRead = markOf(content);
     const judged = judgeCache(config, content);
     state.dropped = judged.refused.map((r) => r.id);
     refusedIds = new Set(state.dropped);
@@ -610,7 +650,8 @@ function fsyncDir (dir: string): void {
 
 /** Writes `content` (its `mac` computed here) atomically, mode 600: a temporary file of a random name, synced, renamed, the directory synced. */
 function writeFile (file: string, key: Buffer, body: Omit<BootCacheContent, 'mac' | 'writtenAt'>): void {
-  const unsigned = { ...body, writtenAt: Date.now() };
+  const unsigned: Omit<BootCacheContent, 'mac'> = { ...body, writtenAt: Date.now() };
+  if (unsigned.checked === undefined) delete unsigned.checked;
   const content: BootCacheContent = { ...unsigned, mac: macOf(key, unsigned) };
   // A random name: a temporary file a killed process left behind never blocks the next write (`wx`).
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
@@ -658,11 +699,14 @@ export function sweepTemporaryFiles (config: Pick<LocalConfig, 'get' | 'getLocal
 }
 
 /**
- * Writes what this process's last load applied (the master, see `master.ts`).
- * Nothing under `ignore`, without a file or a key root; an unchanged content
- * is not rewritten. While the store holds no row and no revision (a store
- * never written, or reset), an existing file is removed (`removed`, warned
- * once): its values have no row behind them any more. A failure is a warning
+ * Writes what this process's last load applied (the master, see `master.ts`),
+ * with the mark of a checked start when this process holds one
+ * (`markInEffect`). Nothing under `ignore`, without a file or a key root; an
+ * unchanged content is not rewritten. While the store holds no row and no
+ * revision (a store never written, or reset), the file is written with no
+ * value at revision 0 (an existing file's values have no row behind them any
+ * more: warned once): a core of a platform that holds no configuration row
+ * can start while the store does not answer too. A failure is a warning
  * (once per process), never thrown.
  */
 export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): WriteResult {
@@ -672,19 +716,26 @@ export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): 
   const applied = appliedRows();
   if (applied == null) return 'nothing-to-cache';
   try {
-    if (applied.rev === 0 && applied.platform.length === 0 && applied.core.length === 0) {
-      if (!removeBootCache(config, file)) return 'nothing-to-cache';
-      if (!staleWarned) logger.warn(`[platform-config-cache] ${file} removed: the platform store holds no row nor revision (restored or reset), its values have no row behind them`);
-      staleWarned = true;
-      return 'removed';
-    }
     const key = macKey(config);
     if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
-    const body = { v: CACHE_VERSION, coreId: ownCoreId(config), release: releaseOf(), rev: applied.rev, platform: sortedValues(applied.platform, 'platform'), core: sortedValues(applied.core, 'core') };
+    const body = {
+      v: CACHE_VERSION,
+      coreId: ownCoreId(config),
+      release: releaseOf(),
+      rev: applied.rev,
+      platform: sortedValues(applied.platform, 'platform'),
+      core: sortedValues(applied.core, 'core'),
+      checked: markInEffect ?? undefined
+    };
     const existing = readCacheFile(config, file);
     if (existing != null && 'content' in existing && existing.signedUnderPrevious !== true) {
       const { mac, writtenAt, ...was } = existing.content;
       if (canonical(was) === canonical(body)) return 'unchanged';
+    }
+    if (applied.rev === 0 && applied.platform.length === 0 && applied.core.length === 0 && existing != null && 'content' in existing &&
+      (Object.keys(existing.content.platform).length > 0 || Object.keys(existing.content.core).length > 0) && !staleWarned) {
+      logger.warn(`[platform-config-cache] ${file} emptied: the platform store holds no row nor revision (restored or reset), its values have no row behind them`);
+      staleWarned = true;
     }
     writeFile(file, key, body);
     writeWarned = false;
@@ -728,7 +779,15 @@ export function rewriteBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>)
       return out;
     };
     const { content } = read;
-    writeFile(file, key, { v: CACHE_VERSION, coreId: content.coreId, release: releaseOf(), rev: content.rev, platform: keep('platform', content.platform), core: keep('core', content.core) });
+    writeFile(file, key, {
+      v: CACHE_VERSION,
+      coreId: content.coreId,
+      release: releaseOf(),
+      rev: content.rev,
+      platform: keep('platform', content.platform),
+      core: keep('core', content.core),
+      checked: markInEffect ?? undefined
+    });
     return 'written';
   } catch (err) {
     logger.warn(`[platform-config-cache] ${file} not written again without the values left out: ${(err as Error).message} (the workers that run no boot checks may use them until the platform store answers)`);
@@ -801,6 +860,10 @@ export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
   const { mac, writtenAt, ...body } = read.content;
   const values = { ...body[family] };
   delete values[key];
+  // The mark of a checked start is kept only when it did not change since the read (a refusal of the master's
+  // key-root check removes it meanwhile: never put back).
+  const again = readCacheFile(config, file);
+  if (again == null || 'problem' in again || canonical(again.content.checked ?? null) !== canonical(body.checked ?? null)) delete body.checked;
   writeFile(file, macK, { ...body, [family]: values });
   return { removed: true, problem: null };
 }
@@ -835,9 +898,103 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
   return { path: file, present: true, problem: null, rev: read.content.rev, writtenAt: read.content.writtenAt, release: read.content.release, entries };
 }
 
+/** The mark of the file this process read at its start (null: none, or the file was not used). */
+export function bootCacheMark (): CheckedMark | null {
+  return markRead == null ? null : { ...markRead };
+}
+
+function localReader (config: Pick<LocalConfig, 'get' | 'getLocal'>): { get: (p: string) => unknown } {
+  return { get: (p: string) => readLocal(config, p) };
+}
+
+/**
+ * Why this core cannot start while the platform store does not answer, or
+ * null when it can (`bin/master.js`, before the readiness wait): the rqlite
+ * platform engine, `platform.configStore.startWithoutStore` not false, a boot
+ * cache used at this start (every check of `readCacheFile` passed), signed
+ * under the configured root (not `auth.keyRootPrevious`: a first start under
+ * a new root needs the store), with the mark of a checked start of this
+ * release made with the key settings in effect now (`keys/keyPosture.ts`).
+ */
+export function storeDownStartRefusal (config: Pick<LocalConfig, 'get' | 'getLocal'>): string | null {
+  const engine = readLocal(config, 'storages:platform:engine') ?? 'rqlite';
+  if (engine !== 'rqlite') return `the platform engine is '${String(engine)}' (only the rqlite platform engine starts without its store)`;
+  const settings = configStoreSettings(config);
+  if (!settings.startWithoutStore) return 'platform.configStore.startWithoutStore is false';
+  if (settings.ignore) return 'this core ignores the platform store (platform.configStore.ignore)';
+  if (state.path == null) return 'the boot cache is off (platform.configStore.cacheFile: false, or no data directory)';
+  if (!state.present) return `there is no boot cache (${state.path})`;
+  if (!state.usedAtBoot || state.problem != null) return `the boot cache is not usable (${state.problem ?? 'not read'})`;
+  if (usedUnderPrevious) return 'the boot cache is signed under auth.keyRootPrevious: the first start under a new key root needs the platform store';
+  if (markRead == null) {
+    return 'no start of this core was checked against the platform store with this boot cache yet (each core needs one start ' +
+      'with the store after an upgrade, and after a start the key-root check refused)';
+  }
+  if (markRead.release !== releaseOf()) {
+    return `the last checked start was made by release ${markRead.release}, this is ${releaseOf()}: an upgrade or a rollback needs the platform store`;
+  }
+  const posture = keyPostureOf(localReader(config));
+  if (posture == null || posture !== markRead.posture) {
+    return 'the key settings changed since the last checked start (auth.keyRoot, auth.keyRootPrevious, auth.accessTokensKey, ' +
+      'the keys of the TOTP secrets, transfer identities or erasure ledger, core.id)';
+  }
+  return null;
+}
+
+/**
+ * The master's start was checked against the platform store (its key-root
+ * check matched, its boot completed): its writes of the file carry a fresh
+ * mark from now on, and the file is written now. Answers the write (or
+ * `failed` without a usable root).
+ */
+export function noteCheckedStart (config: Pick<LocalConfig, 'get' | 'getLocal'>, now: number = Date.now()): WriteResult {
+  const posture = keyPostureOf(localReader(config));
+  if (posture == null) return 'failed';
+  markInEffect = { posture, release: releaseOf(), at: now };
+  return writeBootCache(config);
+}
+
+/** The master started while the store did not answer (on the mark read): its writes of the file keep that mark. */
+export function carryCheckedMark (): void {
+  markInEffect = markRead == null ? null : { ...markRead };
+}
+
+/**
+ * A start or a re-check refused by the key-root check: the mark leaves the
+ * file (rewritten without it, same values, or removed when that fails), and
+ * this process's later writes carry none. Answers what was done. Never throws.
+ */
+export function revokeCheckedStart (config: Pick<LocalConfig, 'get' | 'getLocal'>): 'revoked' | 'removed' | 'none' {
+  markInEffect = null;
+  const file = cacheFilePath(config);
+  if (file == null) return 'none';
+  try {
+    const read = readCacheFile(config, file);
+    if (read == null) return 'none';
+    if ('problem' in read) {
+      // A file of another user is not touched; any other file that fails its checks has no usable mark.
+      return 'none';
+    }
+    if (read.content.checked === undefined) return 'none';
+    const key = macKey(config);
+    if (key == null || read.signedUnderPrevious === true) throw new Error('not signed again here');
+    const { mac, writtenAt, checked, ...body } = read.content;
+    writeFile(file, key, body);
+    return 'revoked';
+  } catch {
+    try {
+      return removeBootCache(config, file) ? 'removed' : 'none';
+    } catch (err) {
+      logger.error(`[platform-config-cache] ${file}: the mark of the last checked start could not be removed (${(err as Error).message}): remove the file`);
+      return 'none';
+    }
+  }
+}
+
 /** Tests only: forget the state of this process. */
 export function resetBootCacheStateForTests (): void {
   forgetProcessState(null);
+  markInEffect = null;
   writeWarned = false;
   staleWarned = false;
 }

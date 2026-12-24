@@ -16,6 +16,8 @@ import { cacheFileSettingProblem } from './cachePath.ts';
  *   platform.configStore.localOnly  PER-CORE  configuration keys the core always takes from its files ([])
  *   platform.configStore.cacheFile  PER-CORE  the boot cache: an absolute path, or false (cachePath.ts)
  *   platform.configStore.secrets    PER-CORE  false: no secret row applied, written through or cached here (true)
+ *   platform.configStore.startWithoutStore  PER-CORE  false: the master never starts on its boot cache
+ *                                    while the store does not answer, it waits for the store (true)
  *
  * - `secrets: false`: a core under a rule "no third-party credential outside
  *   this host's files": it applies no secret row (`notApplied: secrets-off`),
@@ -50,8 +52,11 @@ import { cacheFileSettingProblem } from './cachePath.ts';
 type ConfigReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
 export type ConfigStoreReport = { problems: Array<{ message: string; path: string[] }>; warnings: string[] };
-/** `secrets`: false when this core applies, writes and caches no secret row (`platform.configStore.secrets: false`). */
-export type ConfigStoreSettings = { ignore: boolean; localOnly: string[]; secrets: boolean };
+/**
+ * `secrets`: false when this core applies, writes and caches no secret row (`platform.configStore.secrets: false`).
+ * `startWithoutStore`: false when the master never starts on its boot cache while the store does not answer.
+ */
+export type ConfigStoreSettings = { ignore: boolean; localOnly: string[]; secrets: boolean; startWithoutStore: boolean };
 
 const MAX_LOCAL_ONLY = 200;
 
@@ -119,7 +124,17 @@ function resolve (config: ConfigReader): { settings: ConfigStoreSettings; report
       problem('platform.configStore.secrets', 'must be true or false');
     }
   }
-  return { settings: { ignore, localOnly, secrets }, report: { problems, warnings } };
+  // Fails closed: anything but true / unset keeps today's start, which needs the store.
+  const rawStart = readLocal(config, 'platform:configStore:startWithoutStore');
+  let startWithoutStore = true;
+  if (rawStart != null) {
+    if (rawStart === false || rawStart === 'false') startWithoutStore = false;
+    else if (rawStart !== true && rawStart !== 'true') {
+      startWithoutStore = false;
+      problem('platform.configStore.startWithoutStore', 'must be true or false');
+    }
+  }
+  return { settings: { ignore, localOnly, secrets, startWithoutStore }, report: { problems, warnings } };
 }
 
 /** Problems (the boot refuses them) and warnings of `platform.configStore`. */

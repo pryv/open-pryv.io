@@ -197,7 +197,13 @@ export interface PlatformIntegrityReport {
 }
 
 export interface PlatformDB {
-  init (): Promise<void>;
+  /**
+   * Creates what the engine needs. `opts.mayNotAnswer` (a process that may
+   * start while the platform store does not answer, see `storages.init`): an
+   * engine that can tell answers false instead of throwing when the store
+   * gave no answer within `opts.waitMs`.
+   */
+  init (opts?: { mayNotAnswer?: boolean; waitMs?: number }): Promise<boolean | void>;
 
   // --- Unique / indexed user fields --------------------------------
   setUserUniqueField (username: string, field: string, value: string): Promise<void>;

@@ -215,6 +215,56 @@ Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: li
 "Upgrading a multi-core platform to this release", "Removing a core", "Rolling back to a release before the join by
 certificate request"), `INSTALL.md` (prerequisites, "Cluster security", "Container user").
 
+### A core starts on its boot cache while the platform store does not answer
+
+- The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker
+  processes: a master restarted while the rqlite platform store gives no leader (the other cores out of reach) or
+  while an external rqlited does not answer starts on its boot cache once `storages.engines.rqlite.readyTimeoutMs`
+  is over (a start without the store therefore takes that long first), when the file is usable, signed under
+  `auth.keyRoot` (not `auth.keyRootPrevious`), and holds the mark of a start of this same release checked against
+  the store with the same key settings (`auth.keyRoot`, `auth.keyRootPrevious`, `auth.accessTokensKey`, the keys of
+  the TOTP secrets, transfer identities and erasure ledger, `core.id`). Otherwise the start needs the store, as
+  before, and the readiness error says why (`this core cannot start without the platform store: <reason>`).
+- The boot cache gains `checked` (the mark), written once a start whose key-root check matched has completed and
+  removed when the key-root check refuses a start. An earlier release ignores it. **After the upgrade, each core
+  needs one start with the store before it can start without it**, and so after a change of a key setting, an
+  upgrade or a rollback.
+- The boot cache is now written with no value at revision 0 when the platform store holds no configuration row
+  (it was removed): a core of a platform that holds none can start without the store too.
+- Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour with the time since the key root was
+  last checked), and the setup checks (`GET /system/setup/checks`, check `key-root`) show `blocking`. It skips the
+  schema migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the
+  setup step, the mail template seed and the DNS bootstrap; its workers serve no hosted site nor adapter route until
+  restarted; calls that need the store fail as during any outage.
+- The key root is checked every 5 seconds and at the first load of the store's configuration. On a match the core
+  completes what it deferred (its registration, the site and route checks, the DNS bootstrap) and restarts its
+  workers once. On a mismatch it logs `FATAL: key root: ... This core had started while the platform store did not
+  answer and served <time> without the check. Stopping.`, removes the mark, stops in order and exits with code 1.
+  No limit on the time spent unchecked.
+- When the store answers but the key root cannot be compared (a key-root row this release does not read), the core
+  goes on as a start with the store would, and no mark is written (nor by such a start with the store up). A check
+  that fails without a verdict is tried again with a growing pause and logged at least every hour. Until the check,
+  the master writes nothing to the store (its registration and core-info updates wait for the verdict).
+- While unchecked, every OAuth session and every DPoP-bound access is refused (503: the revoked clients and keys were
+  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check of a
+  worker of such a start serves the accounts of this core's own users index (by username) without the placement read
+  (which needs the store), until the store first answers that worker; any other name answers 503. Do not start a core
+  restored from an older copy while the store does not answer (INSTALL.md), and run `bin/reconcile-user-cores.js
+  --dry-run` after such a period.
+- New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
+  (wait for the store, then stop). A value that is not a boolean stops the boot. It governs the master's start
+  only: a worker restarted while the store does not answer starts without it on every core.
+- Out of scope: the PostgreSQL platform engine (its store is the base storage's database), a spawned rqlited that
+  holds no Raft state, joins, or exits at start.
+- Fixed: a worker process restarted while the platform store does not answer started no more (it failed in the
+  storages' start, then in the platform's registration): it now starts, its registration deferred and retried
+  every 5 seconds, without hosted sites nor adapter routes, and the master restarts the workers once the store
+  answers.
+- Fixed (fail open): a process that never read the revoked OAuth clients, the revoked DPoP keys or a client's status
+  (started while the platform store did not answer) accepted the tokens of a revoked or suspended client; it now
+  refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
+  set during a later outage, as before.
+
 ### Configuration history: values masked when read
 
 - Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
