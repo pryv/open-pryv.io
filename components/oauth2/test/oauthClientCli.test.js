@@ -1156,7 +1156,7 @@ describe('[OCLI] operator CLI: registry clients', () => {
       }
     });
 
-    it('[OCCF1] every command that checks its flags takes --config <file> (the core\'s configuration): bind, unbind, update and the others run with it; bare, it is refused', async () => {
+    it('[OCCF1] every command that checks its flags takes --config <file> or --config=<file> (the core\'s configuration): bind, unbind, update and the others run with it; bare, it is refused', async () => {
       const platform = fakePlatform();
       const cfg = ['--config', '/etc/pryv/core.yml'];
       assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.cfg', cfg))).error, null);
@@ -1188,6 +1188,11 @@ describe('[OCLI] operator CLI: registry clients', () => {
           const res = fn === cli.runRejectSubmission ? await capture(() => fn(platform, cli.parseArgs(argv))) : await run(fn, platform, argv);
           assert.doesNotMatch(res.error?.message ?? '', /--config/, argv[0]);
         }
+        // `--config=<file>`, the form boiler also reads, is the same flag.
+        assert.equal(cli.parseArgs(['update', 'Cli.cfg', '--config=/etc/pryv/core.yml']).flagsScalar.config, '/etc/pryv/core.yml');
+        r = await run(cli.runUpdate, platform, ['update', 'Cli.cfg', '--name', 'Configured again', '--config=/etc/pryv/core.yml']);
+        assert.equal(r.error, null, r.error?.message);
+        assert.equal((await getClient(platform, 'Cli.cfg')).clientName, 'Configured again');
         r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.cfg', '--config'])));
         assert.match(r.error?.message ?? '', /unbind: --config requires a value/);
       } finally {

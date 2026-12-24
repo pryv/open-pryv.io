@@ -83,7 +83,11 @@
   --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
   configuration. On 2.0.0-rc.112, give the file through the environment instead:
   `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
-  is now refused (exit 1) instead of being silently ignored.
+  is now refused (exit 1) instead of being silently ignored, by every command and in every form: `--config <file>`,
+  `--config=<file>` (now also accepted by the commands that check their flags) and the environment's `config`. Before,
+  `--config=<missing file>` passed the check and the commands that check no flag (`list`, `show`, `revoke`, `suspend`,
+  `validate`, `revoke-key`, ...) ran on the configuration found without it. `--config` given more than once, which
+  loaded no file at all, is refused too.
 
 ### Access usage counters: a batched call counted once
 
@@ -281,6 +285,12 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
 
+### Portal: platform portal 0.17.0
+
+- The default platform portal is 0.17.0 (https://pryv.github.io/app-web-platform-portal/0.17.0/): a UX pass over
+  the pages, the history of each core's settings with a Revert, and links to the recovery guide. Contract 1,
+  unchanged.
+
 ## 2.0.0-rc.112 - 2026-12-23
 
 ### Operator notices for this release
@@ -383,8 +393,10 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
   `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
   shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
-  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
-  value the same way. What a core applies is unchanged.
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none, and so is a list or an object whose
+  every leaf is empty, such as the `smtp.auth` block `{ user: '', pass: '' }` repeated in the core's own file);
+  `seed --with-secrets` skips an empty value the same way. What a core applies is unchanged; a credential typed into
+  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
