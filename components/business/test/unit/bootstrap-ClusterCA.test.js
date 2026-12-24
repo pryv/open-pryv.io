@@ -371,10 +371,10 @@ describe('[CLUSTERCA] ClusterCA', function () {
   });
 
   describe('[CLND] cluster.ca.nodeCertDays', () => {
-    it('[CLND1] unset is 365; a whole number of days from 1 to 3650 (or its digits); anything else is a problem', () => {
-      assert.equal(nodeCertDaysFromConfig(undefined), 365);
-      assert.equal(nodeCertDaysFromConfig(null), 365);
-      assert.equal(nodeCertDaysFromConfig(30), 30);
+    it('[CLND1] unset is 30; a whole number of days from 1 to 3650 (or its digits); anything else is a problem', () => {
+      assert.equal(nodeCertDaysFromConfig(undefined), 30);
+      assert.equal(nodeCertDaysFromConfig(null), 30);
+      assert.equal(nodeCertDaysFromConfig(365), 365);
       assert.equal(nodeCertDaysFromConfig('90'), 90);
       assert.equal(nodeCertDaysProblem(3650), null);
       assert.equal(nodeCertDaysProblem(1), null);

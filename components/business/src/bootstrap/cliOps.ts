@@ -27,8 +27,9 @@ const ClusterCA = require('./ClusterCA.ts').default;
 const Bundle = require('./Bundle.ts');
 const BundleEncryption = require('./BundleEncryption.ts');
 const TokenStore = require('./TokenStore.ts').default;
+const NodeCertLedger = require('./NodeCertLedger.ts').default;
 const DnsRegistration = require('./DnsRegistration.ts');
-const { sha256Fingerprint } = require('./applyBundle.ts');
+const { sha256Fingerprint, renewalsText, RENEWALS_FILE_NAME } = require('./applyBundle.ts');
 const { platformSecretsOf } = require('./resolveContext.ts');
 const { coreIdProblem, peerUrlProblem } = require('platform/src/coreIdentity.ts');
 
@@ -106,7 +107,7 @@ interface NewCoreOpts {
 
 interface InitCaHolderOpts {
   caDir: string;
-  /** `cluster.ca.nodeCertDays`: lifetime of this core's node certificate (default 365). */
+  /** `cluster.ca.nodeCertDays`: lifetime of this core's node certificate (default 30). */
   nodeCertDays?: number;
   /** `cluster.tokens.path`: run as root, the CA directory is handed to the owner of its directory (see `handCaToServerUser`). */
   tokensPath?: string | null;
@@ -285,6 +286,55 @@ async function newCore (opts: NewCoreOpts) {
     try { tokenStore.revokeJoin(minted.tokenId); } catch (_) { /* same */ }
     throw err;
   }
+}
+
+/** Lifetime of a reissue token: the core it is for is down already, its operator at hand. */
+const REISSUE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * `bin/bootstrap.js reissue-cert <coreId>`, on the CA holder: a way back for a
+ * core already joined whose node certificate can no longer be renewed
+ * (expired: down past its end, or the CA holder unreachable that long; or a
+ * renewal refused). Mints a one-hour token of kind `reissue` (the names of
+ * the certificate fixed now, as `new-core` fixes them: its row's IP, and
+ * `<id>.<dns.domain>`) and writes it, with the join URL, to `outPath` (0600).
+ * On the core, `bin/bootstrap.js request-cert --token-file <file>` uses it
+ * through the join route, which answers a certificate only (no platform
+ * secret). Refused for a core without a core-info row, a core the node
+ * certificate ledger denies, and on a core that does not hold the cluster CA.
+ *
+ * @param opts.platformDB
+ * @param opts.caDir
+ * @param opts.tokensPath
+ * @param opts.dnsDomain
+ * @param opts.ackUrlBase - this core's URL (the join URL is under it)
+ * @param opts.coreId
+ * @param opts.outPath
+ * @param [opts.ttlMs=1 h]
+ * @param [opts.trustedCaFile=null] - see `NewCoreOpts`
+ */
+async function reissueCert ({ platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase, coreId, outPath, ttlMs = REISSUE_TTL_MS, trustedCaFile = null }: {
+  platformDB: PlatformDBLike; caDir: string; tokensPath: string; dnsDomain?: string | null; ackUrlBase: string; coreId: string; outPath: string; ttlMs?: number; trustedCaFile?: string | null
+}) {
+  requireOpts({ platformDB, caDir, tokensPath, ackUrlBase, coreId, outPath }, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'coreId', 'outPath']);
+  if (!(Number.isInteger(ttlMs) && ttlMs > 0)) throw new Error('reissue-cert: ttlMs must be a positive integer');
+  const idProblem = coreIdProblem(coreId);
+  if (idProblem != null) throw new Error('reissue-cert: ' + idProblem);
+  const caProblem = issuingCaProblem(new ClusterCA({ dir: caDir }), trustedCaFile);
+  if (caProblem != null) throw new Error('reissue-cert: ' + caProblem);
+  const row = await (platformDB as PlatformRows).getCoreInfo(coreId);
+  if (row == null) throw new Error(`reissue-cert: core "${coreId}" has no core-info row: a core not joined yet gets a bundle (new-core)`);
+  const ledger = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) });
+  if (ledger.get(coreId)?.denied != null) throw new Error(`reissue-cert: core "${coreId}" was removed from the cluster: no certificate is issued for it`);
+  handCaToServerUser({ caDir, tokensPath });
+  const ip = typeof row.ip === 'string' && row.ip.length > 0 ? row.ip : null;
+  const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
+  const minted = new TokenStore({ path: tokensPath }).mintJoin({ coreId, san: { ip, hostname }, ttlMs, kind: 'reissue' });
+  const joinUrl = ackUrlBase.replace(/\/+$/, '') + JOIN_PATH;
+  const ticket = { version: 1, kind: 'reissue', coreId, joinUrl, joinToken: minted.token, expiresAt: minted.expiresAt };
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(ticket, null, 2) + '\n', { mode: 0o600 });
+  return { outPath, joinUrl, expiresAt: minted.expiresAt };
 }
 
 type OwnerStat = { uid: number; gid: number; nlink?: number; isFile: () => boolean; isDirectory: () => boolean; isSymbolicLink: () => boolean };
@@ -502,7 +552,7 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  * is what this helper enforces.
  *
  * @param opts.caDir - cluster CA dir (`ClusterCA` ensures this).
- * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 365)
+ * @param [opts.nodeCertDays] - node certificate lifetime (`cluster.ca.nodeCertDays`; default 30)
  * @param [opts.tokensPath=null] - `cluster.tokens.path`: run as root, the CA directory is handed to the owner of its directory
  * @param opts.tlsDir - where ca.crt / node.crt / node.key go.
  * @param opts.coreId - this core's identifier.
@@ -533,7 +583,8 @@ async function initCaHolder (opts: InitCaHolderOpts) {
   const keyFile = path.join(tlsDir, TLS_FILE_NAMES.key);
   const tlsPaths = { caFile, certFile, keyFile };
 
-  // Idempotency: if all three files exist, treat the TLS half as already done.
+  // Idempotency: if all three files exist, treat the TLS half as already done
+  // (their renewal is the master's: business/src/bootstrap/nodeCertRenewer.ts).
   const tlsAlreadyPresent = fs.existsSync(caFile) && fs.existsSync(certFile) && fs.existsSync(keyFile);
   let tlsCreated = false;
   if (!tlsAlreadyPresent) {
@@ -542,6 +593,8 @@ async function initCaHolder (opts: InitCaHolderOpts) {
     fs.writeFileSync(caFile, ca.getCACertPem(), { mode: 0o644 });
     fs.writeFileSync(certFile, certPem, { mode: 0o644 });
     fs.writeFileSync(keyFile, keyPem, { mode: 0o600 });
+    // The key was generated on this core: its renewer keeps it until the certificate is due.
+    fs.writeFileSync(path.join(tlsDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: true, chain: [sha256Fingerprint(certPem)] }), { mode: 0o644 });
     tlsCreated = true;
   }
 
@@ -742,6 +795,6 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
 
 export {
   ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE,
-  newCore, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
+  newCore, reissueCert, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
 };
 export type { RevokeCase };

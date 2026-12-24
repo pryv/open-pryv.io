@@ -61,18 +61,20 @@ export function withFileLock<T> (filePath: string, { lockTimeoutMs, staleLockMs,
 }
 
 /**
- * Write `content` to `filePath` atomically (temp file + rename), mode 0600.
+ * Write `content` to `filePath` atomically (temp file + rename), mode 0600
+ * (or `mode`). The file is new: its modification time is now.
  * The writer may run as root (e.g. `docker exec` into a container whose
  * server runs as an unprivileged user): the file is then handed to the owner
  * of its directory, so the server can still read and rewrite it.
  */
-export function writeFileAtomic (filePath: string, content: string): void {
+export function writeFileAtomic (filePath: string, content: string, mode: number = 0o600): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = filePath + '.tmp-' + process.pid + '-' + Date.now();
   // Exclusive create: never write through an entry already at the temp path
   // (a link planted in a directory another user can write to).
-  const fd = fs.openSync(tmp, 'wx', 0o600);
+  const fd = fs.openSync(tmp, 'wx', mode);
   try {
+    fs.fchmodSync(fd, mode);
     fs.writeSync(fd, content);
     if (process.getuid?.() === 0) {
       const dirStat = fs.statSync(path.dirname(filePath));

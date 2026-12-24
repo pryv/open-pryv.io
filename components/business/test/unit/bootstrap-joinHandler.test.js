@@ -319,7 +319,7 @@ describe('[JOINHD] join handler', function () {
     const first = await handler()({ body: joiner.request });
     assert.equal(first.statusCode, 200);
     const cert = new crypto.X509Certificate(JoinGrant.openGrant(first.body, joiner).certPem);
-    assert.deepEqual(first.issued, { fingerprint: cert.fingerprint256, serial: cert.serialNumber, replay: false });
+    assert.deepEqual(first.issued, { fingerprint: cert.fingerprint256, serial: cert.serialNumber, replay: false, reissue: false });
     const again = await handler()({ body: joiner.request });
     assert.equal(again.issued.replay, true);
     // The operator removes the core: the ledger denies it.
@@ -331,5 +331,42 @@ describe('[JOINHD] join handler', function () {
     assert.deepEqual(ledger.get('core-b').denied, { at: clock }, 'still denied');
     assert.equal(ledger.get('core-b').certs.length, 2, 'nothing more signed');
     assert.equal(tokenStore.getJoin(minted.tokenId).answers, 2, 'the refused replay is not counted');
+  });
+
+  describe('[JHRI] a reissue token (bin/bootstrap.js reissue-cert)', () => {
+    it('[JHRI1] answered with a certificate only: for the key, names from the token, no platform secret (none read), recorded as a reissue', async () => {
+      const minted = mint('core-b', { kind: 'reissue' });
+      const joiner = joinRequest(minted.token);
+      // Secrets a join would refuse: a reissue does not validate nor send them.
+      grantContext = () => ({ platformSecrets: { auth: { adminAccessKey: 'x' } }, nodeCertDays: 30, caUrl: 'u', rqlite: {} });
+      const res = await handler()({ body: joiner.request, ip: '203.0.113.9' });
+      assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+      const grant = JoinGrant.openGrant(res.body, joiner);
+      assert.deepEqual(Object.keys(grant).sort(), ['caCertPem', 'certPem', 'kind']);
+      assert.equal(grant.kind, 'reissue');
+      assert.equal(NodeKey.certMatchesKey(grant.certPem, keyPem), true);
+      const cert = new crypto.X509Certificate(grant.certPem);
+      assert.equal(cert.subjectAltName, 'DNS:core-b, DNS:core-b.mc.example.com, IP Address:10.0.0.7');
+      assert.equal(res.issued.reissue, true);
+      assert.equal(tokenStore.getJoin(minted.tokenId).consumedAt, clock, 'the token is used');
+      assert.equal(ledger.get('core-b').certs[0].fingerprint, cert.fingerprint256);
+      assert.match(logs[0], /reissue: certificate only/);
+    });
+
+    // Mutation caught: a reissue issued as a join (it would lift the deny).
+    it('[JHRI2] refused for a denied core, the token given back unused and the deny kept; a join token of that core is still served', async () => {
+      ledger.deny('core-b', { now: clock });
+      const minted = mint('core-b', { kind: 'reissue' });
+      const res = await handler()({ body: joinRequest(minted.token).request });
+      assert.equal(res.statusCode, 401);
+      assert.deepEqual(res.body, REFUSED);
+      assert.match(logs.pop(), /node certificate ledger: denied/);
+      assertUnused(minted.tokenId);
+      assert.notEqual(ledger.get('core-b').denied, null);
+      // The operator chose to add the core again (new-core): a join lifts the deny.
+      const join = mint();
+      assert.equal((await handler()({ body: joinRequest(join.token).request })).statusCode, 200);
+      assert.equal(ledger.get('core-b').denied, null);
+    });
   });
 });

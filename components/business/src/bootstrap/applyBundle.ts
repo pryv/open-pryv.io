@@ -76,6 +76,8 @@ interface ConfigSource {
   cluster: { domain?: string };
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
   platformSecrets: PlatformSecrets;
+  /** The CA holder's URL (a join grant's `caUrl`): `cluster.ca.url`, where this core renews its node certificate. */
+  caUrl?: string | null;
 }
 
 /** A bundle of versions 1 to 7 (the earlier form). */
@@ -221,7 +223,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   if (joinProblem != null) throw new Error(`applyBundle: ${joinProblem} Nothing written, the join token is unused.`);
   if (overrideText != null && !generatedOverride) {
     // A request bundle's secrets come with the grant: every key a grant may set is counted.
-    const source: ConfigSource = request != null ? { ...request, platformSecrets: EVERY_GRANT_SECRET } : bundle as BundleShape;
+    const source: ConfigSource = request != null ? { ...request, platformSecrets: EVERY_GRANT_SECRET, caUrl: request.cluster.joinUrl } : bundle as BundleShape;
     const conflicts = overlappingKeys(operatorOverride, bootstrapConfig(source, tlsPaths, asNonVoter));
     if (conflicts.length > 0 && !force) {
       throw new Error(`applyBundle: ${overridePath} sets keys the bundle provides, which would keep winning over it: ` +
@@ -311,7 +313,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
       fs.writeFileSync(staged.certFile, checked.certPem, { mode: 0o644 });
       const fingerprint = sha256Fingerprint(checked.certPem);
       fs.writeFileSync(path.join(stagingDir, RENEWALS_FILE_NAME), renewalsText({ keyGeneratedHere: true, chain: [fingerprint] }), { mode: 0o644 });
-      writeBootstrapConfig(stagingDir, { ...request, platformSecrets: checked.platformSecrets }, checked.certPem, tlsPaths, asNonVoter, bundlePath, armoredBundle, secretsKey);
+      writeBootstrapConfig(stagingDir, { ...request, platformSecrets: checked.platformSecrets, caUrl: checked.caUrl }, checked.certPem, tlsPaths, asNonVoter, bundlePath, armoredBundle, secretsKey);
       granted = fingerprint;
       return { tlsFingerprint: fingerprint };
     };
@@ -337,7 +339,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
  * pass the checks of a bundle's (`Bundle.validatePlatformSecrets`).
  * Throws `join grant refused: ...`; returns the certificate and the secrets.
  */
-function checkGrant ({ grant, bundle, keyPem, now = Date.now() }: { grant: unknown; bundle: RequestBundle; keyPem: string; now?: number }): { certPem: string; platformSecrets: PlatformSecrets } {
+function checkGrant ({ grant, bundle, keyPem, now = Date.now() }: { grant: unknown; bundle: RequestBundle; keyPem: string; now?: number }): { certPem: string; platformSecrets: PlatformSecrets; caUrl: string | null } {
   const refuse = (message: string): never => { throw new Error('join grant refused: ' + message); };
   if (grant == null || typeof grant !== 'object' || Array.isArray(grant)) return refuse('the answer is not an object');
   const g = grant as Record<string, unknown>;
@@ -373,7 +375,20 @@ function checkGrant ({ grant, bundle, keyPem, now = Date.now() }: { grant: unkno
       '(the CA holder runs a later release: run that release on this core)');
   }
   Bundle.validatePlatformSecrets(g.platformSecrets, { version, context: 'join grant refused', where: 'platformSecrets' });
-  return { certPem, platformSecrets: g.platformSecrets as PlatformSecrets };
+  // Where this core renews its certificate: kept when it is an http(s) URL without credentials, else left to the core-info rows.
+  return { certPem, platformSecrets: g.platformSecrets as PlatformSecrets, caUrl: usableCaUrl(g.caUrl) };
+}
+
+/** `caUrl` of a grant when it is an http(s) URL without credentials (its trailing slashes removed), else null. */
+function usableCaUrl (value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const u = new URL(value);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username !== '' || u.password !== '') return null;
+  } catch {
+    return null;
+  }
+  return value.replace(/\/+$/, '');
 }
 
 /** A core's record of its node certificates (`renewals.json` in its TLS directory). */
@@ -692,6 +707,8 @@ function bootstrapConfig (bundle: ConfigSource, tlsPaths: TlsPaths, asNonVoter: 
     clusterOverride.peerKey = peer.peerKey;
     clusterOverride.peerAuth = peer.peerAuth;
   }
+  // A join by certificate request: the CA holder's URL, where this core renews its node certificate.
+  if (bundle.caUrl) clusterOverride.ca = { url: bundle.caUrl };
   if (Object.keys(clusterOverride).length > 0) override.cluster = clusterOverride;
 
   // Bundle v2: propagate letsEncrypt.atRestKey when issuer shipped one. Joiner

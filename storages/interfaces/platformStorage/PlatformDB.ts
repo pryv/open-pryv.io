@@ -113,6 +113,12 @@ export interface CoreInfo {
    * OpenID Connect signing keys of the platform store).
    */
   features?: string[];
+  /** End of validity (epoch ms) of the core's node certificate (Raft TLS), written by the core. */
+  nodeCertNotAfter?: number;
+  /** True when the core holds the cluster CA its rqlited trusts: the other cores renew their node certificates there. */
+  caHolder?: true;
+  /** With `caHolder`: the core's URL for the renewals (`core.url` or `dnsLess.publicUrl`). */
+  caUrl?: string;
   [key: string]: unknown;
 }
 

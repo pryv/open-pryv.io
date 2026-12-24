@@ -32,7 +32,7 @@ const require = createRequire(import.meta.url);
  *         "certFingerprint": "AA:BB:..."   (node cert shipped with the token)
  *       },
  *       "id:<tokenId>": {                  (a join by certificate request, `mintJoin`)
- *         "kind": "join", "coreId", "issuedAt", "expiresAt", "consumedAt", "consumerIp",
+ *         "kind": "join" | "reissue", "coreId", "issuedAt", "expiresAt", "consumedAt", "consumerIp",
  *         "macKey", "sealKey",             (base64, derived from the token's secret, see JoinGrant.ts)
  *         "san": { "ip", "hostname" },     (names of the certificate, fixed at issuance)
  *         "requestHash": null | "<hex>",   (the request that used the token)
@@ -71,9 +71,15 @@ interface TokenEntry {
   certFingerprint?: string;
 }
 
-/** An entry of a join by certificate request (key `id:<tokenId>`). */
+/**
+ * An entry of a join by certificate request (key `id:<tokenId>`). Kind
+ * `join`: a version 8 bundle's token (the answer carries the certificate and
+ * the platform secrets). Kind `reissue`: a token of `bin/bootstrap.js
+ * reissue-cert`, for a core already joined whose certificate cannot be
+ * renewed (the answer carries a certificate only).
+ */
 export interface JoinTokenEntry extends TokenEntry {
-  kind: 'join';
+  kind: JoinTokenKind;
   /** base64 of the token's MAC key (`JoinGrant.deriveTokenKeys`). */
   macKey: string;
   /** base64 of the token's seal key. */
@@ -84,6 +90,14 @@ export interface JoinTokenEntry extends TokenEntry {
   requestHash: string | null;
   /** How many answers were given for that request (the first, then the joining core's retries). */
   answers: number;
+}
+
+export type JoinTokenKind = 'join' | 'reissue';
+
+/** Whether a store entry is a join entry (of either kind). */
+function isJoinEntry (entry: TokenEntry | undefined): entry is JoinTokenEntry {
+  const kind = (entry as { kind?: unknown } | undefined)?.kind;
+  return kind === 'join' || kind === 'reissue';
 }
 
 export type JoinConsumeResult =
@@ -213,17 +227,19 @@ class TokenStore {
    * @param opts.coreId
    * @param [opts.san] - `{ ip, hostname }` of the certificate
    * @param [opts.ttlMs=24h]
+   * @param [opts.kind='join'] - `reissue` for a certificate only (see `JoinTokenEntry`)
    * @param [opts.now=Date.now()]
    */
-  mintJoin ({ coreId, san = { ip: null, hostname: null }, ttlMs = DEFAULT_TTL_MS, now = Date.now() }: { coreId: string; san?: { ip?: string | null; hostname?: string | null }; ttlMs?: number; now?: number }) {
+  mintJoin ({ coreId, san = { ip: null, hostname: null }, ttlMs = DEFAULT_TTL_MS, kind = 'join', now = Date.now() }: { coreId: string; san?: { ip?: string | null; hostname?: string | null }; ttlMs?: number; kind?: JoinTokenKind; now?: number }) {
     if (!coreId) throw new Error('TokenStore.mintJoin: coreId is required');
+    if (kind !== 'join' && kind !== 'reissue') throw new Error('TokenStore.mintJoin: kind must be join or reissue');
     if (!(Number.isInteger(ttlMs) && ttlMs > 0)) {
       throw new Error('TokenStore.mintJoin: ttlMs must be a positive integer');
     }
     const { tokenId, secret, token } = newJoinToken();
     const { macKey, sealKey } = deriveTokenKeys(tokenId, secret);
     const entry: JoinTokenEntry = {
-      kind: 'join',
+      kind,
       coreId,
       issuedAt: now,
       expiresAt: now + ttlMs,
@@ -246,8 +262,8 @@ class TokenStore {
   /** The join entry of `tokenId` (consumed or expired included), or null. Reads only. */
   getJoin (tokenId: string): JoinTokenEntry | null {
     if (!isTokenId(tokenId)) return null;
-    const entry = this._load().tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
-    return entry != null && entry.kind === 'join' ? entry : null;
+    const entry = this._load().tokens[JOIN_KEY_PREFIX + tokenId];
+    return isJoinEntry(entry) ? entry : null;
   }
 
   /**
@@ -267,8 +283,8 @@ class TokenStore {
     if (typeof requestHash !== 'string' || requestHash.length === 0) throw new Error('TokenStore.consumeJoin: requestHash is required');
     return this._locked((): JoinConsumeResult => {
       const store = this._load();
-      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
-      if (entry == null || entry.kind !== 'join') return { ok: false, reason: 'unknown' };
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (!isJoinEntry(entry)) return { ok: false, reason: 'unknown' };
       if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
       if (entry.consumedAt != null) {
         if (entry.requestHash !== requestHash || now - entry.consumedAt > JOIN_REPLAY_WINDOW_MS) {
@@ -303,8 +319,8 @@ class TokenStore {
     if (!isTokenId(tokenId)) return false;
     return this._locked(() => {
       const store = this._load();
-      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId] as JoinTokenEntry | undefined;
-      if (entry == null || entry.kind !== 'join' || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (!isJoinEntry(entry) || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
       if (replay || entry.answers > 1) {
         if (entry.answers <= 1) return false;
         entry.answers -= 1;

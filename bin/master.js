@@ -637,6 +637,9 @@ if (cluster.isPrimary) {
       }
     });
 
+    // Renewal of this core's node certificate (Raft TLS): at boot, then twice a day (business/src/bootstrap/nodeCertRenewer.ts).
+    require('../components/business/src/bootstrap/nodeCertRenewer.ts').startFromConfig({ config, log, warn, error });
+
     // Start TCP pub/sub broker in master (workers connect as clients)
     const tcpPubsub = require('../components/messages/src/tcp_pubsub.ts');
     await tcpPubsub.init();

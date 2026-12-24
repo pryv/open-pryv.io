@@ -570,6 +570,56 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
   });
 });
 
+describe('[CKNC] bin/check-config.js the node certificate (Raft TLS)', function () {
+  this.timeout(0);
+
+  const { execFileSync } = require('node:child_process');
+  const { ClusterCA, NodeKey } = require('business/src/bootstrap/index.ts');
+  function withTls (dir, extra = '') {
+    return BASE.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n      tls:\n' +
+      `        caFile: ${dir}/ca.crt\n        certFile: ${dir}/node.crt\n        keyFile: ${dir}/node.key\n${extra}`);
+  }
+
+  it('[CKNC1] a certificate under 7 days: a warning; an expired one, or a key that is not the certificate\'s (a cut renewal), a problem', function () {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cknc-'));
+    try {
+      const ca = new ClusterCA({ dir: path.join(dir, 'ca') });
+      ca.ensure();
+      const k = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      fs.writeFileSync(path.join(dir, 'ca.crt'), ca.getCACertPem());
+      fs.writeFileSync(path.join(dir, 'node.key'), k.keyPem);
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 30 }).certPem);
+      let res = runCheck(withTls(dir));
+      assert.doesNotMatch(res.stdout + res.stderr, /node certificate/, 'fresh: nothing said');
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 1 }).certPem);
+      res = runCheck(withTls(dir));
+      assert.match(res.stdout, /storages\.engines\.rqlite\.tls: the node certificate \(Raft TLS\) expires on .* \(0 day\(s\) left\) and was not renewed/);
+      // Expired (openssl 3.4 and later set the dates).
+      fs.writeFileSync(path.join(dir, 'r.csr'), k.csrPem);
+      fs.writeFileSync(path.join(dir, 'e.ext'), 'subjectAltName = DNS:core-b\n');
+      let expired = true;
+      try {
+        execFileSync('openssl', ['x509', '-req', '-in', path.join(dir, 'r.csr'), '-CA', ca.caCertPath, '-CAkey', ca.caKeyPath, '-set_serial', '9',
+          '-not_before', '20200101000000Z', '-not_after', '20200102000000Z', '-extfile', path.join(dir, 'e.ext'), '-out', path.join(dir, 'node.crt')], { stdio: 'ignore' });
+      } catch { expired = false; }
+      if (expired) {
+        res = runCheck(withTls(dir));
+        assert.equal(res.status, 1, res.stdout + res.stderr);
+        assert.match(res.stderr, /the node certificate \(Raft TLS\) expired on 2020-01-02.*reissue-cert/);
+      }
+      // A key of another generation, the renewed certificate beside it.
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 30 }).certPem);
+      fs.writeFileSync(path.join(dir, 'node.key'), NodeKey.createKeyAndRequest({ coreId: 'core-b' }).keyPem);
+      fs.writeFileSync(path.join(dir, 'node.crt.next'), 'x');
+      res = runCheck(withTls(dir));
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stderr, /node\.key is not the key of .*node\.crt \(a renewal was cut while installing/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('[CKDS] bin/check-config.js service URLs without a public URL to derive them from', function () {
   this.timeout(0);
 

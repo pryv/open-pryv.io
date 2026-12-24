@@ -1061,6 +1061,30 @@ if (isMissingOrSentinel(get('serviceInfoUrl'))) {
   }
 }
 
+// storages.engines.rqlite.tls: the node certificate (Raft TLS). Same lines as
+// the boot (business/src/bootstrap/nodeCertRenewer.ts): a third of its
+// lifetime left or under 7 days, a warning (the master renews it); expired,
+// or its key not the certificate's (a renewal cut while installing), a problem.
+{
+  const tls = get('storages.engines.rqlite.tls');
+  if (tls != null && typeof tls === 'object' && typeof tls.certFile === 'string') {
+    try {
+      const fs = require('node:fs');
+      const crypto = require('node:crypto');
+      const { certStatus, bootstrapLayout, interruptedInstallProblem } = require('../components/business/src/bootstrap/nodeCertRenewer.ts');
+      const status = certStatus(new crypto.X509Certificate(fs.readFileSync(tls.certFile)));
+      if (status.timing.expired) problems.push('storages.engines.rqlite.tls: ' + status.message);
+      else if (status.level !== 'info') warnings.push('storages.engines.rqlite.tls: ' + status.message);
+      const files = bootstrapLayout(tls);
+      const broken = files != null ? interruptedInstallProblem(files) : null;
+      if (broken != null) problems.push('storages.engines.rqlite.tls: ' + broken);
+      if (files == null) warnings.push('storages.engines.rqlite.tls does not name the files of the bootstrap layout (ca.crt, node.crt, node.key of one directory): the core does not renew its node certificate, that is the operator\'s');
+    } catch (e) {
+      warnings.push(`storages.engines.rqlite.tls: the node certificate ${tls.certFile} could not be read here (${e.message})`);
+    }
+  }
+}
+
 // storages.engines.rqlite.auth: credentials on the rqlite HTTP API. A set
 // password is a secret held to the optional-secret rule, the shape is read as
 // the engine reads it (mirrors checkOptionalSecrets and checkRqliteAuth in

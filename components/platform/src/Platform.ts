@@ -1179,6 +1179,14 @@ class Platform {
     const ownKey = openingKey('core', this.#config);
     info.secretsKey = ownKey != null;
     if (ownKey != null) info.secretsKeyCheck = ownKey.check;
+    // Its node certificate (Raft TLS): the end of its validity, and whether this core holds the
+    // cluster CA (`caHolder`, `caUrl`: where the other cores renew theirs).
+    try {
+      const { coreInfoCertFields } = require('business/src/bootstrap/nodeCertRenewer.ts');
+      Object.assign(info, coreInfoCertFields(this.#config));
+    } catch (err) {
+      logger.warn('could not read this core\'s node certificate: ' + (err instanceof Error ? err.message : String(err)));
+    }
     // Availability: `core.available: false` in the files always wins
     // (`availableFile`); otherwise an administrator's closure of the core
     // (`closed`, `system.cores.setAvailability`) is carried over the restart.

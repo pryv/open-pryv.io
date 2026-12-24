@@ -85,7 +85,7 @@
   join replays (`join-replay`, the same join request answered again) for a denied core (a first join lifts the
   deny, a replay never does), then signs and records under the lock. An entry is kept until both it and its parent
   have expired.
-- Config `cluster.ca.nodeCertDays` (new, default 365, 1 to 3650): lifetime of the node certificates the CA holder
+- Config `cluster.ca.nodeCertDays` (new, default 30 since the renewer below, 1 to 3650): lifetime of the node certificates the CA holder
   signs, read by the join route (and by `bin/bootstrap.js init-ca-holder` for the CA holder's own certificate);
   checked at boot (`checkNodeCertDays`) and by `bin/check-config.js`.
 - Review fixes. `ClusterCA.signCsr` hands openssl the canonical PEM of the request DER it checked, never the text it
@@ -105,6 +105,41 @@
   after a 502 or 504 from a gateway, gives a 500 and a 429 their own advice, and its default HTTP client times out
   after 60 s and reads at most 1 MiB. `validatePlatformSecrets` requires `auth.adminAccessKey` and
   `auth.filesReadTokenSecret` to be non-empty strings.
+
+- Renewal. `business/src/bootstrap/CertRenewal.ts` (new, pure): the renewal request (`createRenewalRequest`,
+  ECDSA-SHA256 by the current node key over `pryv-cert-renew-v1`, core id, SHA-256 of the request DER, fingerprint of
+  the current certificate, time, nonce and the CA holder's host), `renewalShapeProblem`, `signedForHost`, `namesOf`
+  (the names a certificate of this CA carries), `certTiming` (renewal due at 1/3 of the lifetime elapsed, warning at
+  2/3, error under 7 days), `checkReceivedCert` (the core's checks of a renewed or reissued certificate).
+- `business/src/bootstrap/certRenewHandler.ts` (new) and the route `POST /system/admin/cores/cert` (`system.cores.cert`,
+  table entry `auth: 'joinToken'` like the join: its own credential; declared audited without a user; the join
+  route's refusal budget): checks in order (shape; the current certificate's subject and validity; the signature for
+  one of this core's hosts, `nodeCertRenewer.renewalCaHosts`; the time; the CA usable; the chain to this CA; the
+  core-info row; the request) then `issueRenewal` (names from the current certificate, parent its fingerprint) through
+  `NodeCertLedger` (`kind: 'renewal'`); a `node-cert-fork` refusal is logged at error level.
+- `business/src/bootstrap/nodeCertRenewer.ts` (new), started from `bin/master.js` (`startFromConfig`): runs when
+  `storages.engines.rqlite.tls` is the bootstrap layout (`bootstrapLayout`); status line at boot, first run 15 to 30 s
+  later, then every 12 h plus or minus an hour. `renewOnce`: finishes an interrupted install, renews when the key is not
+  recorded as generated here or at most 2/3 of the lifetime is left; `prepareNextKey` keeps `node.key.next` (0600)
+  until installed (a lost answer is asked again for the same key); signs locally on the CA holder (`issuingCaProblem`
+  null for the CA its rqlited trusts), else posts to the CA holder (`cluster.ca.url`, else the `caHolder` core-info
+  row; transport trust: the system CA store plus the cluster CA); `installNodeCert` under a lock in the TLS
+  directory: `node.crt.next` written, `renewals.json` updated (chain gains the new fingerprint, the certificate in
+  place kept before it; `keyGeneratedHere: true`), then `node.key.next` renamed to `node.key` and `node.crt.next` to
+  `node.crt` (files new: rqlited reloads on a newer modification time); `probeServedCert` reads the certificate served
+  on the Raft port (127.0.0.1, then `core.ip`), touches the files once if it is still the earlier one, then logs an
+  error; the core-info row's `nodeCertNotAfter` updated. `completeInterruptedInstall` / `interruptedInstallProblem`
+  for an install cut between its renames. `coreInfoCertFields` (`nodeCertNotAfter`, `caHolder`, `caUrl`) written by
+  `Platform.registerSelf`; `CoreInfo` declares the three fields (both platform engines store the row's JSON whole).
+- Reissue: `TokenStore` join entries of kind `reissue` (`mintJoin({ kind })`; `getJoin`, `consumeJoin`,
+  `releaseJoin` take both kinds; counted as join tokens by `usageByCoreId`); the join handler answers a reissue token
+  with `{ kind: 'reissue', certPem, caCertPem }` (no secret read or sent), through the ledger as `reissue` (refused
+  for a denied core); `cliOps.reissueCert` (one-hour token, names from the core-info row as `new-core` fixes them,
+  file 0600) and `nodeCertRenewer.requestCert` / `parseReissueTicket` behind `bin/bootstrap.js reissue-cert` and
+  `request-cert`. `NodeKey.createRequestForKey` and `isNodeKey`; `fileLock.writeFileAtomic` takes a mode.
+- `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
+  returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
+  `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
 
 ### Operator hardening
 

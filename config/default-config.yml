@@ -1770,9 +1770,9 @@ adapterRoutes: {}
 hostings: null           # null = auto-generate; or { regions: { ... } }
 
 # === PER-CORE: process tuning + bootstrap CLI paths ===
-# `ca` and `tokens` paths are only used by the bootstrap CLI (and the matching
-# ack endpoint on the issuing core) — see bin/bootstrap.js. Single-core and
-# DNSless multi-core deployments can ignore them.
+# `ca` and `tokens` paths are used by the bootstrap CLI and, on the CA holder,
+# by its join and renewal routes and its own certificate renewal: see
+# bin/bootstrap.js. Single-core and DNSless multi-core deployments can ignore them.
 # apiWorkers (1 to 64), hfsWorkers (0 to 16) and previewsWorker can also be
 # set per core in the platform store (per-core rows, recent second factor),
 # read when the service restarts on the host (a restart of the workers keeps
@@ -1784,9 +1784,17 @@ cluster:
   ca:
     path: /etc/pryv/ca                            # cluster CA private key + cert (back this up!)
     # Lifetime in days (1 to 3650) of the node certificates this core signs
-    # as the CA holder (a joining core's Raft identity). Read on the CA holder
-    # only.
-    nodeCertDays: 365
+    # as the CA holder (each core's Raft identity). Read on the CA holder
+    # only. Every core renews its own certificate once a third of its
+    # lifetime has passed (with a new key, through the CA holder's
+    # POST /system/admin/cores/cert); rqlited loads the renewed files without
+    # a restart. A CA holder unreachable for 2/3 of this lifetime lets the
+    # certificates of the other cores expire.
+    nodeCertDays: 30
+    # The CA holder's URL, where this core renews its node certificate.
+    # Written by `bin/master.js --bootstrap` at the join; when unset, the
+    # core-info row of the CA holder (`caHolder: true`) gives it.
+    url: null
   tokens:
     path: /var/lib/pryv/bootstrap-tokens.json     # one-time join-token store
   # A TLS certificate whose validity window does not contain the local clock

@@ -576,7 +576,12 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         // never stores a value an unauthenticated caller chose.
         setAdminAct(res, {
           target: { coreId: shortText(req.body?.coreId) },
-          result: { certFingerprint: result.issued.fingerprint, certSerial: result.issued.serial, ...(result.issued.replay ? { replay: true } : {}) }
+          result: {
+            certFingerprint: result.issued.fingerprint,
+            certSerial: result.issued.serial,
+            ...(result.issued.replay ? { replay: true } : {}),
+            ...(result.issued.reissue ? { reissue: true } : {})
+          }
         });
       }
       res.status(result.statusCode).json(result.body);
@@ -584,6 +589,59 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       // The core id only when the request's MAC verified (set by the handler), never the body's value.
       const verifiedCoreId = err != null && typeof err === 'object' ? (err as { joinCoreId?: unknown }).joinCoreId : undefined;
       logger.error('cores/join handler failed' + (typeof verifiedCoreId === 'string' ? ` for coreId ${JSON.stringify(verifiedCoreId)}` : '') + ': ' + errMessage(err));
+      next(err);
+    }
+  });
+  // --------------------- node certificate renewal ----------------- //
+  // POST /system/admin/cores/cert, on the CA holder: a core renews its node
+  // certificate (Raft TLS) for a new key, the request signed with its current
+  // node key (its own credential, never the admin key: the gate lets it
+  // through, see system-permissions.ts; business/src/bootstrap/certRenewHandler.ts).
+  // Refusals share one 401 body and are logged, not stored; they count in the
+  // same per-address budget as the join route's (coreJoinBudget.ts). A renewal
+  // is recorded with its core id and the fingerprints and serial.
+  expressApp.post(Paths.System + '/admin/cores/cert', contentType.json, setMethodId('system.cores.cert'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
+    try {
+      const ip = clientIp(req);
+      const retryAfter = await coreJoinBudget.joinRefusalsSpent(ip);
+      if (retryAfter != null) {
+        res.set('Retry-After', String(retryAfter));
+        res.status(429).json({ error: { id: 'too-many-attempts', message: `Too many refused requests from this address; retry in ${retryAfter} s.`, data: { retryAfterSeconds: retryAfter } } });
+        return;
+      }
+      const { NodeCertLedger, ClusterCA, certRenewHandler, nodeCertRenewer, resolveContext, cliOps } = require('business/src/bootstrap/index.ts');
+      const tokensPath = config.get('cluster:tokens:path') || resolveContext.DEFAULT_TOKENS_PATH;
+      const caDir = config.get('cluster:ca:path') || resolveContext.DEFAULT_CA_DIR;
+      const ca = new ClusterCA({ dir: caDir });
+      const handle = certRenewHandler.makeHandler({
+        platformDB: require('storages').platformDB,
+        ca,
+        ledger: new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }),
+        caProblem: () => {
+          const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
+          const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
+          return cliOps.issuingCaProblem(ca, caFile);
+        },
+        renewContext: () => ({
+          nodeCertDays: resolveContext.resolveContext(config, {}).nodeCertDays,
+          caHosts: nodeCertRenewer.renewalCaHosts(config)
+        }),
+        log: (msg: string) => logger.warn(msg),
+        logFork: (msg: string) => logger.error(msg),
+        logIssued: (msg: string) => logger.info(msg)
+      });
+      const result = await handle({ body: req.body, ip });
+      if (result.statusCode === 400 || result.statusCode === 401) await coreJoinBudget.countJoinRefusal(ip);
+      if (result.issued != null) {
+        // Recorded without a subject (the node key is the credential). The core id only once the renewal is accepted.
+        setAdminAct(res, {
+          target: { coreId: shortText(req.body?.coreId) },
+          result: { certFingerprint: result.issued.fingerprint, certSerial: result.issued.serial, renewedFingerprint: result.issued.parent }
+        });
+      }
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      logger.error('cores/cert handler failed: ' + errMessage(err));
       next(err);
     }
   });

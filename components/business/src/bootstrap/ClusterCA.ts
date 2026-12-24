@@ -31,7 +31,7 @@ const net = require('node:net');
 
 const DEFAULT_CA_VALIDITY_DAYS = 3650; // 10 years
 /** Default of `cluster.ca.nodeCertDays`, the lifetime of a node certificate. */
-const DEFAULT_NODE_CERT_DAYS = 365;
+const DEFAULT_NODE_CERT_DAYS = 30;
 const MAX_NODE_CERT_DAYS = 3650;
 const CA_SUBJECT = '/CN=pryv-cluster-ca';
 
@@ -84,7 +84,7 @@ class ClusterCA {
    *   permissions (the directory, when created here, with 0700). Callers are
    *   responsible for backing this directory up.
    * @param [opts.caValidityDays=3650]
-   * @param [opts.nodeValidityDays=365] - lifetime of the node certificates
+   * @param [opts.nodeValidityDays=30] - lifetime of the node certificates
    *   signed here (`cluster.ca.nodeCertDays`)
    */
   constructor ({ dir, caValidityDays = DEFAULT_CA_VALIDITY_DAYS, nodeValidityDays = DEFAULT_NODE_CERT_DAYS }: { dir: string; caValidityDays?: number; nodeValidityDays?: number; }) {

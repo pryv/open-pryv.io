@@ -20,5 +20,11 @@ const consumer = require('./consumer.ts');
 const resolveContext = require('./resolveContext.ts');
 const NodeKey = require('./NodeKey.ts');
 const NodeCertLedger = require('./NodeCertLedger.ts').default;
+const CertRenewal = require('./CertRenewal.ts');
+const certRenewHandler = require('./certRenewHandler.ts');
+const nodeCertRenewer = require('./nodeCertRenewer.ts');
 
-export { ClusterCA, Bundle, BundleEncryption, TokenStore, DnsRegistration, cliOps, ackHandler, joinHandler, JoinGrant, applyBundle, consumer, resolveContext, NodeKey, NodeCertLedger };
+export {
+  ClusterCA, Bundle, BundleEncryption, TokenStore, DnsRegistration, cliOps, ackHandler, joinHandler, JoinGrant, applyBundle, consumer, resolveContext,
+  NodeKey, NodeCertLedger, CertRenewal, certRenewHandler, nodeCertRenewer
+};

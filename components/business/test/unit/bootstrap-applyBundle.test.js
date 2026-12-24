@@ -709,6 +709,17 @@ describe('[APGR] a version 8 bundle: staging with this core\'s key, the checks o
     assert.ok(applyBundleMod.checkGrant({ grant: good, bundle, keyPem, now: Date.parse(cert.validFrom) - 60 * 1000 }));
   });
 
+  it('[BECU1] the grant\'s caUrl (where the core renews its certificate) is kept when it is an http(s) URL without credentials, else dropped', () => {
+    const bundle = requestBundle();
+    const { keyPem, csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const good = { certPem: ca.signCsr({ csrPem, coreId: 'core-b', days: 30 }).certPem, secretsVersion: 7, platformSecrets: SECRETS };
+    assert.equal(applyBundleMod.checkGrant({ grant: good, bundle, keyPem }).caUrl, null);
+    assert.equal(applyBundleMod.checkGrant({ grant: { ...good, caUrl: 'https://core-a.mc.example.com//' }, bundle, keyPem }).caUrl, 'https://core-a.mc.example.com');
+    for (const bad of ['https://u:p@core-a.example.com', 'ftp://core-a.example.com', 'not a url', 7, 'https://x/' + 'a'.repeat(3000)]) {
+      assert.equal(applyBundleMod.checkGrant({ grant: { ...good, caUrl: bad }, bundle, keyPem }).caUrl, null, String(bad).slice(0, 40));
+    }
+  });
+
   it('[APGR3] applying a bundle of the earlier form removes a renewals.json left by an earlier join by request (its key came in the bundle)', async () => {
     const tlsDir = path.join(tmp, 'tls');
     fs.mkdirSync(tlsDir);

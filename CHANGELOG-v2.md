@@ -15,7 +15,8 @@
   are moved into place as before. Any failure leaves no key and no secret on disk. The CA holder must be running and
   reachable at its join URL during the join, and it sends the platform secrets it runs with at that moment (a secret
   rotated after `new-core` is the current one). The node certificate's lifetime is `cluster.ca.nodeCertDays` on the
-  CA holder (365 days). `--bootstrap-ack-trust-system-ca` applies to the join request.
+  CA holder (30 days, renewed automatically: below). `--bootstrap-ack-trust-system-ca` applies to the join request.
+  The CA holder's URL from the answer goes into `bootstrap-config.yml` as `cluster.ca.url` (where the core renews).
 - **`revoke-token` is a real back-out for a bundle not used yet**: the bundle carries nothing else of value. Its
   output now says which case applies: the back-out of an unused version 8 bundle; a token of that core id already
   used (revoking does not undo a join: remove the core, rotate if its host is not yours); or the token of a bundle of
@@ -56,6 +57,46 @@
   (`cluster.tokens.path`), under keys a core of an earlier release never matches, so it keeps reading the file.
 - The Docker image keeps the `openssl` command installed (the CA holder signs with it, a joining core creates its key
   and request with it).
+- **Node certificates are renewed automatically, and short-lived.** `cluster.ca.nodeCertDays` now defaults to **30**
+  (was 365). Each core's master renews its own node certificate (Raft TLS) at boot and then every 12 hours (with
+  jitter) once a third of its lifetime has passed, with a **new key** generated on the core; a core whose key was not
+  generated on it (every core joined before this release: its key came from the CA holder) renews at its first start
+  on this release. rqlited loads the renewed files at its next connection, no restart; the core then reads back the
+  certificate served on its own Raft port and logs an error naming a restart if rqlited still serves the earlier one.
+  Only a core whose `storages.engines.rqlite.tls` names `ca.crt`, `node.crt` and `node.key` of one directory (what
+  `--bootstrap` and `init-ca-holder` write) renews; another layout is left to the operator (said at boot). The CA
+  holder signs its own renewal locally. Logs: a line per attempt; a warning once a third of the lifetime is left; an
+  error, daily, under 7 days; `bin/check-config.js` says the same (an expired certificate, or a key that is not the
+  certificate's, is a problem there).
+- **Where a core renews:** `cluster.ca.url` (new setting, written at a join by certificate request), else the core-info
+  row the CA holder writes with `caHolder: true` and `caUrl` (its `core.url` or `dnsLess.publicUrl`) at each start:
+  cores joined earlier need no configuration step. Every core also writes `nodeCertNotAfter` (epoch ms) in its row.
+- `GET /system/admin/cores`: each core gains `nodeCertNotAfter` (the end of its node certificate's validity, epoch ms,
+  null when the core does not publish it) and `caHolder` (boolean).
+- **NEW** `POST /system/admin/cores/cert`, on the CA holder: `{ v: 1, coreId, certPem, csrPem, ts, nonce, sig }`, the
+  request for the new key with the core's current certificate, `sig` an ECDSA-SHA256 signature by the current node
+  key over the request's fields and the host it is sent to (proof of possession; no admin key, no token). The current
+  certificate must be issued by this CA, for that core id, valid now (no grace for an expired one), the core
+  registered and not removed, the request time within 5 minutes. **One new key per certificate**: a certificate
+  already renewed for another key is refused and logged as `node-cert-fork` (two holders of one node key); the same
+  key asking again is answered again (a lost answer); a certificate issued before this release is accepted on its
+  chain, name and row. Answer `200 { certPem, caCertPem }` (public material: the core checks it against the CA it
+  trusts), names copied from the current certificate, lifetime `cluster.ca.nodeCertDays`. Refusals: `400
+  invalid-body`, one `401 renewal-refused`, `503 ca-unavailable`, and the join route's `429` budget (shared). An
+  accepted renewal is in the platform trail as `system.cores.cert` with the core id, the new certificate's
+  fingerprint and serial and the renewed one's fingerprint; a refusal is a log line.
+- **NEW** `bin/bootstrap.js reissue-cert <coreId> [--out <file>]` (on the CA holder) and `bin/bootstrap.js
+  request-cert --token-file <file> [--trust-system-ca]` (on the core): the way back for a core whose certificate
+  expired (down past its end, or the CA holder unreachable that long) or whose renewal is refused. The first writes a
+  file (0600) with a one-hour token of kind `reissue`; the second generates a new key, asks through the join route
+  and installs the certificate it gets (a certificate only, no platform secret), then deletes the file. Refused for a
+  core without a core-info row or removed from the cluster.
+- **Rolling order: upgrade the CA holder first.** Until it runs this release, the other cores' renewal requests get a
+  404 and are retried at the next run (a warning only inside the warning window); their earlier one-year certificates
+  stay valid meanwhile.
+- **Rollback.** A release before this one reads the same token file and keeps running on the certificates in place,
+  but renews none: with 30-day certificates, before rolling back for longer than that, set `cluster.ca.nodeCertDays:
+  365` on the CA holder and let each core renew once (or run `reissue-cert` / `request-cert` for it).
 
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 

@@ -229,6 +229,8 @@ describe('[BOOTSTRAPE2E] join by certificate request (version 8 bundle), full fl
     assert.equal(config.core.url, 'https://core-b.mc.example.com');
     assert.equal(config.dns.domain, 'mc.example.com');
     assert.equal(config.storages.engines.rqlite.tls.keyFile, result.tlsPaths.keyFile);
+    // Where this core renews its node certificate: the CA holder's URL from the grant.
+    assert.equal(config.cluster.ca.url, holder.baseUrl.replace(/\/+$/, ''));
     assert.ok(typeof config.core.secretsKey === 'string' && config.core.secretsKey.length >= 32);
     // The CA holder: the token used, the certificate in its ledger; the core still unavailable until it starts.
     assert.deepEqual(tokenStore.usageByCoreId('core-b').join, { unused: 0, expired: 0, used: 1 });

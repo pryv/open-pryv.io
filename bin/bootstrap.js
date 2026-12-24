@@ -29,6 +29,9 @@
 //                                  [--replace]
 //   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
 //                                        [--no-write-config]
+//   node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
+//                                               [--ca-dir <path>] [--tokens-path <path>]
+//   node bin/bootstrap.js request-cert --token-file <path> [--trust-system-ca]
 //   node bin/bootstrap.js list-tokens [--tokens-path <path>]
 //   node bin/bootstrap.js revoke-token <coreId> [--ip <ip>]
 //                                               [--tokens-path <path>]
@@ -75,6 +78,8 @@ require('@pryv/boiler').init({
 
     switch (args.command) {
       case 'new-core': await runNewCore(args); break;
+      case 'reissue-cert': await runReissueCert(args); break;
+      case 'request-cert': await runRequestCert(args); break;
       case 'init-ca-holder': await runInitCaHolder(args); break;
       case 'list-tokens': await runListTokens(args); break;
       case 'revoke-token': await runRevokeToken(args); break;
@@ -155,6 +160,61 @@ async function runNewCore (args) {
   console.log('  1. Transfer the bundle file AND passphrase to the new core');
   console.log('     out-of-band (different channel from the file itself).');
   console.log('  2. On the new core: bin/master.js --bootstrap <file>');
+}
+
+async function runReissueCert (args) {
+  if (!args.coreId) throw new Error('reissue-cert: <coreId> is required');
+  const { cliOps, resolveContext } = require('business/src/bootstrap/index.ts');
+  const config = await getConfig();
+  const ctx = resolveContext.resolveContext(config, args);
+  const platformDB = await initPlatformDB(config);
+  const outPath = args.out || path.resolve(process.cwd(), `reissue-${args.coreId}.json`);
+  const result = await cliOps.reissueCert({
+    platformDB,
+    caDir: ctx.caDir,
+    tokensPath: ctx.tokensPath,
+    dnsDomain: ctx.dnsDomain,
+    ackUrlBase: ctx.ackUrlBase,
+    coreId: args.coreId,
+    outPath,
+    trustedCaFile: ctx.trustedCaFile
+  });
+  console.log('');
+  console.log('Reissue token written:');
+  console.log('  file     : ' + result.outPath + ' (holds a one-time token: keep it private)');
+  console.log('  expires  : ' + new Date(result.expiresAt).toISOString());
+  console.log('  join URL : ' + result.joinUrl);
+  console.log('');
+  console.log('Copy the file to core ' + args.coreId + ' and run there, as the server\'s user:');
+  console.log('  node bin/bootstrap.js request-cert --token-file <file>');
+  console.log('It gets a new node certificate (no platform secret) for a key generated there.');
+}
+
+async function runRequestCert (args) {
+  if (!args['token-file']) throw new Error('request-cert: --token-file is required');
+  const fs = require('node:fs');
+  const { nodeCertRenewer } = require('business/src/bootstrap/index.ts');
+  const config = await getConfig();
+  const files = nodeCertRenewer.bootstrapLayout(config.get('storages:engines:rqlite:tls'));
+  if (files == null) {
+    throw new Error('request-cert: storages.engines.rqlite.tls does not name the files of the bootstrap layout (ca.crt, node.crt, node.key of one directory)');
+  }
+  const coreId = config.get('core:id');
+  const ticket = nodeCertRenewer.parseReissueTicket(fs.readFileSync(args['token-file'], 'utf8'));
+  const result = await nodeCertRenewer.requestCert({
+    ticket,
+    files,
+    coreId,
+    trustSystemCa: args['trust-system-ca'] === true,
+    log: (m) => console.error('[request-cert] ' + m)
+  });
+  try {
+    fs.unlinkSync(args['token-file']);
+  } catch (err) {
+    console.error(`Warning: could not delete ${args['token-file']} (${err.message}): its token is used, delete it anyway.`);
+  }
+  console.log('Node certificate installed: ' + result.fingerprint + ', valid until ' + new Date(result.notAfter).toISOString() + '.');
+  console.log('rqlited loads it at its next connection (no restart); a stopped core uses it when it starts.');
 }
 
 async function runInitCaHolder (args) {
@@ -351,10 +411,12 @@ function parseTtl (raw) {
 function parseArgs (argv) {
   // Declared here: parseArgs runs before the module's later constants are initialized.
   // The flags that take no value (a word after one is a positional argument).
-  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config'];
+  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config', 'trust-system-ca'];
   // The flags each command reads: any other is refused, never ignored.
   const COMMAND_FLAGS = {
     'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace'],
+    'reissue-cert': ['out', 'ca-dir', 'tokens-path'],
+    'request-cert': ['token-file', 'trust-system-ca'],
     'init-ca-holder': ['ca-dir', 'tls-dir', 'no-write-config'],
     'list-tokens': ['tokens-path'],
     'revoke-token': ['ip', 'tokens-path'],
@@ -390,12 +452,12 @@ function parseArgs (argv) {
     if (refused.length > 0) {
       throw new Error(refused.map((f) => '--' + f).join(', ') + ': not an option of ' + out.command + ' (see --help)');
     }
-    const takesCoreId = out.command === 'revoke-token' || out.command === 'promote-core';
+    const takesCoreId = out.command === 'revoke-token' || out.command === 'promote-core' || out.command === 'reissue-cert';
     if (positional.length > (takesCoreId ? 2 : 1)) {
       throw new Error(out.command + ': unexpected argument ' + JSON.stringify(positional[takesCoreId ? 2 : 1]));
     }
   }
-  if (out.command === 'revoke-token' || out.command === 'promote-core') out.coreId = positional[1] || null;
+  if (out.command === 'revoke-token' || out.command === 'promote-core' || out.command === 'reissue-cert') out.coreId = positional[1] || null;
   return out;
 }
 
@@ -409,6 +471,9 @@ function printUsage (stream = process.stderr) {
                                  [--replace]
   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
                                        [--no-write-config]
+  node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
+                                              [--ca-dir <path>] [--tokens-path <path>]
+  node bin/bootstrap.js request-cert --token-file <path> [--trust-system-ca]
   node bin/bootstrap.js list-tokens [--tokens-path <path>]
   node bin/bootstrap.js revoke-token <coreId> [--ip <ip>]
                                               [--tokens-path <path>]
@@ -421,7 +486,12 @@ Flags:
   --ip              new core's public IP   (required for new-core; optional for revoke-token)
   --url             explicit core.url for the new core (DNSless multi-core)
   --hosting         hosting region label, surfaced in /reg/hostings
-  --out             bundle output path (default: ./bootstrap-<id>.json.age)
+  --out             bundle output path (default: ./bootstrap-<id>.json.age); for
+                     reissue-cert, the token file (default: ./reissue-<id>.json)
+  --token-file      request-cert: the file reissue-cert wrote (deleted once used)
+  --trust-system-ca request-cert: verify the CA holder's TLS against the system CA
+                     store instead of the cluster CA (an API origin with a public
+                     certificate)
   --token-ttl       join-token lifetime in ms (default: 24h): the time the new
                      core has to join
   --replace         new-core: re-issue for an id that is already registered
@@ -458,6 +528,17 @@ init-ca-holder:
   Run as root, hands the CA directory to the server's user (the owner of
   the token store's directory): the server signs node certificates when a
   core joins. Idempotent: safe to re-run.
+
+reissue-cert / request-cert:
+  Each core renews its node certificate (Raft TLS) by itself, through the
+  CA holder, once a third of its lifetime (cluster.ca.nodeCertDays) has
+  passed. A core whose certificate expired (down past its end, or the CA
+  holder unreachable that long) or whose renewal is refused gets a new one
+  this way: on the CA holder, reissue-cert <coreId> writes a file with a
+  one-hour token; on that core, request-cert --token-file <file> generates
+  a new key and asks the CA holder for its certificate (POST
+  /system/admin/cores/join, certificate only, no platform secret). No new
+  bundle, nothing else changes on the core.
 
 promote-core:
   Promote a non-voting core to a voter. Run on the leader. Validates the

@@ -24,7 +24,9 @@ import type { SealedGrant } from './JoinGrant.ts';
  * Order (nothing is spent before every check passed):
  * 1. Body shape: 400 `invalid-body` otherwise. Every refusal after this is
  *    one uniform 401 `join-refused`, its reason logged only.
- * 2. Join entry of `tokenId` exists, kind `join`, not expired; MAC verified
+ * 2. Join entry of `tokenId` exists, not expired (kind `join`, or `reissue`:
+ *    a token of `bin/bootstrap.js reissue-cert`, answered with a certificate
+ *    only, no secret, and refused for a denied core); MAC verified
  *    (constant time); `coreId` the token's; time within 5 minutes.
  * 3. A used token: only the same request again, within 10 minutes of its
  *    use, four answers at most (the joining core retrying a lost answer; the
@@ -95,7 +97,7 @@ type JoinHttpRequest = { body?: unknown; ip?: string | null };
  */
 export type JoinHandlerError = Error & { joinCoreId?: string };
 /** `issued` (an accepted join only): public values of the certificate, for the record of the act. */
-type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean } };
+type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean; reissue: boolean } };
 
 /**
  * @param deps.tokenStore - TokenStore (join entries)
@@ -176,10 +178,12 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     // 5. This core can sign and grant now.
     const problem = caProblem();
     if (problem != null) return unavailable(r.coreId, 'cannot sign: ' + problem);
+    // A reissue token (bin/bootstrap.js reissue-cert) gets a certificate only: no secret is read for it.
+    const reissue = entry.kind === 'reissue';
     let context: JoinGrantContext;
     try {
       context = grantContext();
-      validatePlatformSecrets(context.platformSecrets, { version: GRANT_SECRETS_VERSION, context: 'join grant', where: 'platformSecrets' });
+      if (!reissue) validatePlatformSecrets(context.platformSecrets, { version: GRANT_SECRETS_VERSION, context: 'join grant', where: 'platformSecrets' });
     } catch (err) {
       return unavailable(r.coreId, 'cannot read the platform secrets to grant: ' + (err instanceof Error ? err.message : String(err)));
     }
@@ -209,9 +213,11 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     // 8. Sign (names and lifetime from the token entry and this core's
     //    configuration). A replay is refused for a core denied since its
     //    join, and never lifts a deny.
+    // A reissue is refused for a denied core, first use or not.
+    const kind: IssueKind = reissue ? 'reissue' : used.replay ? 'join-replay' : 'join';
     let issued: IssueResult;
     try {
-      issued = ledger.issue({ coreId: r.coreId, kind: used.replay ? 'join-replay' : 'join', parent: null, keyHash: check.keyHash, now: at },
+      issued = ledger.issue({ coreId: r.coreId, kind, parent: null, keyHash: check.keyHash, now: at },
         () => ca.signCsr({ csrPem: r.csrPem, coreId: r.coreId, ip: entry.san.ip, hostname: entry.san.hostname, days: context.nodeCertDays }));
     } catch (err) {
       giveBack();
@@ -223,18 +229,20 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     }
 
     // 9. The grant, sealed to the request.
-    const grant = {
-      certPem: issued.cert.certPem,
-      caCertPem,
-      secretsVersion: GRANT_SECRETS_VERSION,
-      platformSecrets: context.platformSecrets,
-      rqlite: context.rqlite,
-      cluster: {
-        cores: allCores.map((c: CoreInfo) => ({ id: c.id, url: c.url ?? null, hosting: c.hosting ?? null, available: c.available !== false })),
-        lscIps: (lscDns && Array.isArray(lscDns.a)) ? lscDns.a : []
-      },
-      caUrl: context.caUrl
-    };
+    const grant: Record<string, unknown> = reissue
+      ? { kind: 'reissue', certPem: issued.cert.certPem, caCertPem }
+      : {
+          certPem: issued.cert.certPem,
+          caCertPem,
+          secretsVersion: GRANT_SECRETS_VERSION,
+          platformSecrets: context.platformSecrets,
+          rqlite: context.rqlite,
+          cluster: {
+            cores: allCores.map((c: CoreInfo) => ({ id: c.id, url: c.url ?? null, hosting: c.hosting ?? null, available: c.available !== false })),
+            lscIps: (lscDns && Array.isArray(lscDns.a)) ? lscDns.a : []
+          },
+          caUrl: context.caUrl
+        };
     let sealed: SealedGrant;
     try {
       sealed = seal(grant);
@@ -243,11 +251,11 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       throw err;
     }
     logIssued(`cores/join: node certificate ${issued.cert.fingerprint} (serial ${issued.cert.serial}) issued to coreId ${JSON.stringify(r.coreId)} ` +
-      `from ${consumerIp ?? 'unknown ip'}${used.replay ? ' (same request answered again)' : ''}`);
+      `from ${consumerIp ?? 'unknown ip'}${reissue ? ' (reissue: certificate only)' : ''}${used.replay ? ' (same request answered again)' : ''}`);
     return {
       statusCode: 200,
       body: sealed as unknown as Record<string, unknown>,
-      issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay }
+      issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay, reissue }
     };
   }
 
