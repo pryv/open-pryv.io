@@ -697,7 +697,7 @@ describe('[APGR] a version 8 bundle: staging with this core\'s key, the checks o
       [{ grant: good, now: Date.parse(cert.validFrom) - 6 * 60 * 1000 }, /not valid now/],
       [{ grant: good, now: Date.parse(cert.validTo) + 1000 }, /not valid now/],
       [{ grant: { ...good, caCertPem: other.getCACertPem() } }, /names another cluster CA than the bundle/],
-      [{ grant: { ...good, secretsVersion: 8 } }, /platform secrets of version 8: this binary knows versions 1 to 7/],
+      [{ grant: { ...good, secretsVersion: 9 } }, /platform secrets of version 9: this binary knows versions 1 to 8/],
       [{ grant: { ...good, secretsVersion: undefined } }, /platform secrets of version undefined/],
       [{ grant: { ...good, platformSecrets: { auth: { adminAccessKey: 'x' } } } }, /join grant refused: platformSecrets\.auth\.filesReadTokenSecret is required/],
       [{ grant: { ...good, secretsVersion: 6, platformSecrets: { ...SECRETS, mfa: { totpSecretsKey: Buffer.alloc(32, 1).toString('base64') } } } }, /a version 6 bundle carries a field of version 7/]
@@ -707,6 +707,27 @@ describe('[APGR] a version 8 bundle: staging with this core\'s key, the checks o
     }
     // A start of validity a little ahead (the CA holder's clock) is accepted.
     assert.ok(applyBundleMod.checkGrant({ grant: good, bundle, keyPem, now: Date.parse(cert.validFrom) - 60 * 1000 }));
+  });
+
+  it('[ARKJ2] checkGrant: letsEncrypt.atRestKeyPrevious is accepted in secrets of version 8 only, base64 of 32 bytes, other than letsEncrypt.atRestKey', () => {
+    const bundle = requestBundle();
+    const { keyPem, csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const certPem = ca.signCsr({ csrPem, coreId: 'core-b', days: 30 }).certPem;
+    const AT_REST = Buffer.alloc(32, 7).toString('base64');
+    const PREVIOUS = Buffer.alloc(32, 8).toString('base64');
+    const grantWith = (letsEncrypt, secretsVersion = 8) => ({ certPem, secretsVersion, platformSecrets: { ...SECRETS, letsEncrypt } });
+    const ok = applyBundleMod.checkGrant({ grant: grantWith({ atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS }), bundle, keyPem });
+    assert.deepEqual(ok.platformSecrets.letsEncrypt, { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS });
+    const refusals = [
+      [grantWith({ atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS }, 7), /secrets of version 7 carry no platformSecrets\.letsEncrypt\.atRestKeyPrevious \(a field of version 8\)/],
+      [grantWith({ atRestKey: AT_REST, atRestKeyPrevious: 'short' }), /letsEncrypt\.atRestKeyPrevious must be base64 of 32 bytes/],
+      [grantWith({ atRestKey: AT_REST, atRestKeyPrevious: 42 }), /letsEncrypt\.atRestKeyPrevious must be base64 of 32 bytes/],
+      [grantWith({ atRestKey: AT_REST, atRestKeyPrevious: AT_REST }), /letsEncrypt\.atRestKeyPrevious must differ from platformSecrets\.letsEncrypt\.atRestKey/],
+      [grantWith({ atRestKeyPrevious: PREVIOUS }), /letsEncrypt\.atRestKey must be a non-empty string/]
+    ];
+    for (const [grant, re] of refusals) {
+      assert.throws(() => applyBundleMod.checkGrant({ grant, bundle, keyPem }), re, String(re));
+    }
   });
 
   it('[BECU1] the grant\'s caUrl (where the core renews its certificate) is kept when it is an http(s) URL without credentials, else dropped', () => {

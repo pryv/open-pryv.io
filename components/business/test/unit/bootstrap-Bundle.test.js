@@ -468,7 +468,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
 
     it('[KRC9] stamps the lowest sufficient version: 7 with any of the three fields, 6 without; a v6 bundle still validates', () => {
       assert.equal(Bundle.BUNDLE_VERSION, 8);
-      assert.equal(Bundle.SECRETS_VERSION, 7);
+      assert.equal(Bundle.SECRETS_VERSION, 8);
       assert.equal(withV7({}).version, 6, 'none of the three: 6, a joiner of the release before still joins');
       for (const fields of [{ previous: true }, { totp: true }, { identity: true }, { previous: true, totp: true, identity: true }]) {
         const b = withV7(fields);
@@ -516,6 +516,20 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const input = validInput();
       input.platformSecrets.mfa = { totpSecretsKey: 'short' };
       assert.throws(() => Bundle.assemble(input), /Bundle\.assemble: platformSecrets\.mfa must be/);
+    });
+
+    it('[ARKJ3] a bundle of the earlier form never carries letsEncrypt.atRestKeyPrevious: assemble leaves it out, validate refuses it', () => {
+      const AT_REST = Buffer.alloc(32, 5).toString('base64');
+      const PREVIOUS_AT_REST = Buffer.alloc(32, 6).toString('base64');
+      const input = validInput();
+      input.platformSecrets.letsEncrypt = { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS_AT_REST };
+      const b = Bundle.assemble(input);
+      assert.deepEqual(b.platformSecrets.letsEncrypt, { atRestKey: AT_REST });
+      assert.equal(b.version, 6, 'no field of a later version');
+      for (const version of [6, 7]) {
+        const carried = { ...b, version, platformSecrets: { ...b.platformSecrets, letsEncrypt: { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS_AT_REST } } };
+        assert.throws(() => Bundle.validate(carried), new RegExp(`secrets of version ${version} carry no bundle\\.platformSecrets\\.letsEncrypt\\.atRestKeyPrevious`));
+      }
     });
 
     it('[KRC9b] a key in the URL-safe alphabet (accepted by the resolvers) is carried and validates', () => {

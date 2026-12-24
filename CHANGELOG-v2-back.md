@@ -25,7 +25,13 @@
   `atRestRowsReport(platformDB, keys)` for `bin/certificates.js status`; `removeCertificateRows` (`atRestKeys.ts`)
   for `drop`, which records what it removed when a removal stops part way. `masterAcme` decodes
   `letsEncrypt.atRestKeyPrevious` and hands it to the build.
-- The bootstrap bundle is unchanged: it does not carry `letsEncrypt.atRestKeyPrevious`. The `bin/init.js`
+- The join grant carries `letsEncrypt.atRestKeyPrevious` (secrets version 8: `Bundle.SECRETS_VERSION` and
+  `joinHandler.GRANT_SECRETS_VERSION` 8): `resolveContext` reads it (`letsEncryptAtRestKeyPrevious`, with a usable
+  `letsEncrypt.atRestKey` only; a placeholder, a value not base64 of 32 bytes or one equal to the key in effect is
+  refused), `platformSecretsOf` adds it beside `letsEncrypt.atRestKey`, `validatePlatformSecrets` accepts it in
+  secrets of version 8 only (base64 of 32 bytes, other bytes than `letsEncrypt.atRestKey`), and the joiner writes it
+  into `bootstrap-config.yml` (also in the keys checked against `override-config.yml`). A bundle of versions 1 to 7
+  never carries it: `Bundle.assemble` leaves it out, `Bundle.validate` refuses it. Tests `[ARKJ1]`-`[ARKJ5]`. The `bin/init.js`
   configuration appendix lists it (commented out); `bin/certificates.js` is in the AGENTS.md tools list and its act
   in docs/setup-and-administrators.md.
 - `letsEncrypt.atRestKeyPrevious` classified secret (effective configuration), never in the platform store
@@ -48,7 +54,8 @@ reissue, the removal, and the tests across them.
   `node.{id, ip, hosting, url}`, `rqlite`), `isRequestBundle`; `validate` checks a version 8 bundle as a request
   ticket (join URL http(s) without credentials, a join token, a core id) and refuses one carrying `platformSecrets`,
   `node.certPem` / `keyPem` or `cluster.ackUrl`; versions 1 to 7 are validated as before (`assemble` kept for them).
-  `SECRETS_VERSION` 7 bounds `validatePlatformSecrets` (bundle versions above 7 hold no secrets).
+  `SECRETS_VERSION` bounds `validatePlatformSecrets` (bundle versions above 7 hold no secrets; version 8 of the
+  secrets, `letsEncrypt.atRestKeyPrevious`, is a join grant's only).
 - `cliOps.newCore`: no node certificate signed at issuance; `TokenStore.mintJoin({ coreId, san: { ip, hostname } })`;
   `Bundle.assembleRequest` with the join URL (`JOIN_PATH`); this core's secrets checked with
   `validatePlatformSecrets` first; returns `joinUrl` and `caHandedTo`; a rollback revokes the join token
@@ -63,7 +70,7 @@ reissue, the removal, and the tests across them.
   key generated in the staging directory (`NodeKey.createKeyAndRequest`), `csrPem`, `joinUrl`, and `applyGrant`
   (`checkGrant`: certificate parses, issued and verified by the bundle's CA, subject `CN=<core id>`, matches the
   staged key, valid now with 5 minutes of tolerance on its start, the answer's CA certificate the bundle's,
-  `secretsVersion` 1 to 7, secrets through `validatePlatformSecrets`; then CA certificate, node certificate,
+  `secretsVersion` 1 to 8, secrets through `validatePlatformSecrets`; then CA certificate, node certificate,
   `renewals.json` and `bootstrap-config.yml` staged). `commit` refuses a request staging without a grant, moves
   `renewals.json` for a request join and removes a stale one for a join of the earlier form. The override-config.yml
   check of a request bundle counts every key a grant may set. `applyBundle` (stage and commit at once) refuses a
@@ -103,7 +110,7 @@ reissue, the removal, and the tests across them.
   token entry, MAC, core id, time, used token, pre-registered row, CA usable and platform secrets valid, the
   request's self-signature, subject and key) before the token is used, then signs through `NodeCertLedger`
   (`kind: 'join'`) with `ClusterCA.signCsr`, the names from the token entry and `cluster.ca.nodeCertDays`; the
-  grant holds the certificate, the CA certificate, the platform secrets read at that moment (`secretsVersion` 7),
+  grant holds the certificate, the CA certificate, the platform secrets read at that moment (`secretsVersion` 8),
   the rqlite ports and join addresses, the cores, the CA holder's URL.
 - `Bundle.validatePlatformSecrets` (extracted from `validate`, same messages for a bundle; the caller and field
   path are parameters for a grant), `resolveContext.platformSecretsOf` (the platform secrets `new-core` put in a

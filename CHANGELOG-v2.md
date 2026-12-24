@@ -11,8 +11,10 @@
   it under the key in effect at its start (every such row, whichever hostname or ACME directory it is for, logged once
   per row, never a value); the other cores read it until then. Before,
   a new key left every core unable to read the rows and renewals stopped. The boot and `node bin/check-config.js`
-  refuse a value that is not base64 of 32 bytes, equal to the key in effect, or not a real secret. The bootstrap
-  bundle does not carry it: add no core during a rotation, or set it on the new core by hand before its start. Each core
+  refuse a value that is not base64 of 32 bytes, equal to the key in effect, or not a real secret. A core joining
+  with a bundle of this release receives it with the other platform secrets in the answer to its join, while the
+  answering core has it set; a bundle of the earlier form does not carry it: with one, add no core during a rotation,
+  or set it on the new core by hand before its start. Each core
   publishes its fingerprint with the other shared secrets (`GET /system/admin/cores`, `secretFingerprints`).
 - Changed: a row that opens under neither key is logged once per row, at the start of the core, as an error naming
   the row and the fix (set `letsEncrypt.atRestKeyPrevious` to the key it was sealed under, or remove the row), and no

@@ -90,6 +90,13 @@ import { HOST_LABELS } from './NodeKey.ts';
  * v8: the request ticket described above. A joiner of an earlier release
  *     refuses it (unknown version): the new core runs this release or a later
  *     one.
+ *
+ * The platform secrets have a version of their own (`SECRETS_VERSION`): that
+ * of the bundle for versions 1 to 7, the grant's `secretsVersion` for a join
+ * by certificate request. Secrets of version 8 are those of version 7 plus
+ * the optional `letsEncrypt.atRestKeyPrevious` (base64 of 32 bytes, with
+ * `letsEncrypt.atRestKey` only and different from it): only a join grant
+ * carries them, never a bundle (a bundle of version 8 holds no secret).
  */
 
 const BUNDLE_VERSION = 8;
@@ -99,9 +106,10 @@ const REQUEST_VERSION = 8;
 const BASE_VERSION = 6;
 /**
  * The latest version of the platform secrets' fields: those of a version 7
- * bundle, also what a join grant carries (`secretsVersion`).
+ * bundle plus `letsEncrypt.atRestKeyPrevious`, what a join grant carries
+ * (`secretsVersion`).
  */
-const SECRETS_VERSION = 7;
+const SECRETS_VERSION = 8;
 
 // The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
 // (kept here so this module stays free of dependencies).
@@ -138,7 +146,7 @@ type AssembleInput = {
 
 type PlatformSecretsAssembled = {
   auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
-  letsEncrypt?: { atRestKey: string };
+  letsEncrypt?: { atRestKey: string; atRestKeyPrevious?: string };
   platform?: { piiHmacKey: string };
   cluster?: PeerSecrets;
   rqlite?: { auth: RqliteAuthSecrets };
@@ -483,7 +491,7 @@ function validateRequest (bundleIn: unknown, context: string): void {
  * Validate the platform secrets a joining core receives (a bundle's
  * `platformSecrets`, or those of a join grant): `auth.adminAccessKey` and
  * `auth.filesReadTokenSecret` required, every optional field of versions 2
- * to 7 well formed when present, and no field of a version above `version`
+ * to 8 well formed when present, and no field of a version above `version`
  * (the secrets' version: the bundle's, or the grant's `secretsVersion`,
  * 1 to SECRETS_VERSION).
  * Throws descriptive Errors (`<context>: <where>.<field> ...`); returns the
@@ -522,6 +530,7 @@ function validatePlatformSecrets (platformSecrets: unknown, { version = SECRETS_
     if (typeof secrets.letsEncrypt.atRestKey !== 'string' || secrets.letsEncrypt.atRestKey.length === 0) {
       throw new Error(`${context}: ${where}.letsEncrypt.atRestKey must be a non-empty string`);
     }
+    validateAtRestKeyPrevious(secrets.letsEncrypt as Record<string, unknown>, version, context, where);
   }
   if (secrets.platform != null) {
     if (typeof secrets.platform !== 'object') {
@@ -539,6 +548,26 @@ function validatePlatformSecrets (platformSecrets: unknown, { version = SECRETS_
   }
   validateV7Secrets(secrets, context);
   return secrets;
+}
+
+/**
+ * Secrets v8 `letsEncrypt.atRestKeyPrevious`, when present: base64 of 32
+ * bytes, decoding to other bytes than `letsEncrypt.atRestKey`; refused in
+ * secrets of a version below 8 (every bundle of versions 1 to 7).
+ */
+function validateAtRestKeyPrevious (letsEncrypt: Record<string, unknown>, version: number, context: string, where: string): void {
+  const previous = letsEncrypt.atRestKeyPrevious;
+  if (previous === undefined) return;
+  if (version < 8) {
+    throw new Error(`${context}: secrets of version ${version} carry no ${where}.letsEncrypt.atRestKeyPrevious (a field of version 8)`);
+  }
+  if (!isBase64Key32(previous)) {
+    throw new Error(`${context}: ${where}.letsEncrypt.atRestKeyPrevious must be base64 of 32 bytes`);
+  }
+  const current = letsEncrypt.atRestKey;
+  if (isBase64Key32(current) && Buffer.from(current, 'base64').equals(Buffer.from(previous, 'base64'))) {
+    throw new Error(`${context}: ${where}.letsEncrypt.atRestKeyPrevious must differ from ${where}.letsEncrypt.atRestKey`);
+  }
 }
 
 /** v5 `platformSecrets.accountErasure`, when present: `ledger.hmacKey`, a non-empty string. */

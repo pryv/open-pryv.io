@@ -106,7 +106,7 @@ describe('[JOINHD] join handler', function () {
     const days = (Date.parse(cert.validTo) - Date.parse(cert.validFrom)) / (24 * 60 * MIN);
     assert.ok(Math.abs(days - 30) < 1, 'lifetime from cluster.ca.nodeCertDays: ' + days);
     assert.equal(grant.caCertPem, ca.getCACertPem());
-    assert.equal(grant.secretsVersion, 7);
+    assert.equal(grant.secretsVersion, 8);
     assert.deepEqual(grant.platformSecrets, SECRETS);
     assert.equal(grant.caUrl, 'https://core-a.mc.example.com');
     assert.deepEqual(grant.cluster.lscIps, ['10.0.0.1']);
@@ -122,6 +122,29 @@ describe('[JOINHD] join handler', function () {
     assert.equal(recorded[0].parent, null);
     assert.equal(logs.length, 1);
     assert.match(logs[0], /issued to coreId "core-b"/);
+  });
+
+  it('[ARKJ1] the grant carries letsEncrypt.atRestKeyPrevious while the CA holder has it set (with letsEncrypt.atRestKey), and not when it is unset', async () => {
+    const { platformSecretsOf } = require('../../src/bootstrap/resolveContext.ts');
+    const AT_REST = Buffer.alloc(32, 7).toString('base64');
+    const PREVIOUS = Buffer.alloc(32, 8).toString('base64');
+    const base = { adminAccessKey: SECRETS.auth.adminAccessKey, filesReadTokenSecret: SECRETS.auth.filesReadTokenSecret, letsEncryptAtRestKey: AT_REST };
+    const grantFor = async (secrets) => {
+      grantContext = () => ({ platformSecrets: platformSecretsOf(secrets), nodeCertDays: 30, caUrl: 'https://core-a.mc.example.com', rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null } });
+      const joiner = joinRequest(mint().token);
+      const res = await handler()({ body: joiner.request, ip: '203.0.113.9' });
+      assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+      assert.ok(!JSON.stringify(res.body).includes(PREVIOUS), 'sealed');
+      return JoinGrant.openGrant(res.body, joiner);
+    };
+    const during = await grantFor({ ...base, letsEncryptAtRestKeyPrevious: PREVIOUS });
+    assert.equal(during.secretsVersion, 8);
+    assert.deepEqual(during.platformSecrets.letsEncrypt, { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS });
+    const after = await grantFor({ ...base, letsEncryptAtRestKeyPrevious: null });
+    assert.deepEqual(after.platformSecrets.letsEncrypt, { atRestKey: AT_REST });
+    // Without letsEncrypt.atRestKey there is nothing it could be the former value of.
+    const none = await grantFor({ ...base, letsEncryptAtRestKey: null, letsEncryptAtRestKeyPrevious: PREVIOUS });
+    assert.equal(none.platformSecrets.letsEncrypt, undefined);
   });
 
   it('[JHOK2] the names come from the token entry, never from the request (a request asking for other names gets the token\'s)', async () => {

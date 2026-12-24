@@ -61,7 +61,7 @@ const NodeKey = require('./NodeKey.ts');
 
 interface PlatformSecrets {
   auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
-  letsEncrypt?: { atRestKey?: string };
+  letsEncrypt?: { atRestKey?: string; atRestKeyPrevious?: string };
   platform?: { piiHmacKey?: string };
   cluster?: { peerKey: string; peerAuth: string };
   rqlite?: { auth: { username: string; password: string; enforce: boolean } };
@@ -104,7 +104,7 @@ interface RequestBundle {
  */
 const EVERY_GRANT_SECRET: PlatformSecrets = {
   auth: { adminAccessKey: '-', filesReadTokenSecret: '-', keyRoot: '-', keyRootPrevious: '-' },
-  letsEncrypt: { atRestKey: '-' },
+  letsEncrypt: { atRestKey: '-', atRestKeyPrevious: '-' },
   platform: { piiHmacKey: '-' },
   cluster: { peerKey: '-', peerAuth: 'signed' },
   rqlite: { auth: { username: '-', password: '-', enforce: true } },
@@ -718,11 +718,15 @@ function bootstrapConfig (bundle: ConfigSource, tlsPaths: TlsPaths, asNonVoter: 
   // cluster's ACME renewer, so a joiner is a materialize-only follower:
   // deriveHostnames uses the explicit false to keep it watching the
   // cluster wildcard instead of its auto-derived per-core hostname.
+  // A join grant (secrets v8) also carries letsEncrypt.atRestKeyPrevious while
+  // the CA holder has it set (a rotation of the key under way), so the joiner
+  // opens the rows the renewer has not rewritten yet.
   if (bundle.platformSecrets?.letsEncrypt?.atRestKey) {
-    override.letsEncrypt = {
+    override.letsEncrypt = pruneNull({
       atRestKey: bundle.platformSecrets.letsEncrypt.atRestKey,
+      atRestKeyPrevious: bundle.platformSecrets.letsEncrypt.atRestKeyPrevious,
       certRenewer: false
-    };
+    });
   }
 
   // Bundle v3: propagate platform.piiHmacKey when issuer shipped one. Joiner

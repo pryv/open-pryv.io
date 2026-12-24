@@ -36,6 +36,8 @@ export interface BootstrapContext {
     filesReadTokenSecret: string;
     keyRoot: string | null;
     letsEncryptAtRestKey: string | null;
+    /** Join grant (secrets v8): `letsEncrypt.atRestKeyPrevious` (only with `letsEncrypt.atRestKey`). */
+    letsEncryptAtRestKeyPrevious: string | null;
     piiHmacKey: string | null;
     peer: { peerKey: string; peerAuth: string } | null;
     rqliteAuth: { username: string; password: string; enforce: boolean } | null;
@@ -96,6 +98,16 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
   // and ACME account keys at rest in rqlite.
   const atRestKey = config.get('letsEncrypt:atRestKey');
   const letsEncryptAtRestKey = isUsableSecret(atRestKey) ? atRestKey : null;
+  // Join grant (secrets v8): letsEncrypt.atRestKeyPrevious while a rotation of
+  // atRestKey is under way, so a core joined meanwhile opens the rows still
+  // sealed under the former key. A set but unusable value, or one equal to
+  // atRestKey (the boot refuses both), is refused.
+  const atRestKeyPrevious = optionalSecret(config.get('letsEncrypt:atRestKeyPrevious'), 'letsEncrypt.atRestKeyPrevious', isKey32Secret,
+    'placeholder, not a string, or not base64 of 32 bytes');
+  if (atRestKeyPrevious != null && letsEncryptAtRestKey != null && isBase64Key32(letsEncryptAtRestKey) &&
+      Buffer.from(atRestKeyPrevious, 'base64').equals(Buffer.from(letsEncryptAtRestKey, 'base64'))) {
+    throw new Error('letsEncrypt.atRestKeyPrevious equals letsEncrypt.atRestKey; cannot ship the platform secrets.');
+  }
 
   // platform.piiHmacKey: joiners share the HMAC pepper of the hashed
   // PlatformDB tokens.
@@ -154,6 +166,7 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
       filesReadTokenSecret,
       keyRoot,
       letsEncryptAtRestKey,
+      letsEncryptAtRestKeyPrevious: letsEncryptAtRestKey == null ? null : atRestKeyPrevious,
       piiHmacKey,
       peer,
       rqliteAuth,
@@ -174,6 +187,8 @@ export interface SecretsInput {
   /** `auth.keyRoot` of the issuing core. */
   keyRoot?: string | null;
   letsEncryptAtRestKey?: string | null;
+  /** `letsEncrypt.atRestKeyPrevious` of the issuing core (secrets v8: a join grant only). */
+  letsEncryptAtRestKeyPrevious?: string | null;
   piiHmacKey?: string | null;
   /** `cluster.peerKey` and `cluster.peerAuth` of the issuing core. */
   peer?: { peerKey: string; peerAuth: string } | null;
@@ -192,14 +207,20 @@ export interface SecretsInput {
 /**
  * The `platformSecrets` a joining core receives (in a bundle, or in a join
  * grant) from the issuing core's secrets: the two required ones, then each
- * optional one only when set (`keyRootPrevious` only with `keyRoot`).
+ * optional one only when set (`keyRootPrevious` only with `keyRoot`,
+ * `letsEncrypt.atRestKeyPrevious` only with `letsEncrypt.atRestKey`). A
+ * bundle of the earlier form (`Bundle.assemble`) copies its own fields and
+ * never takes `letsEncrypt.atRestKeyPrevious`.
  */
 export function platformSecretsOf (secrets: SecretsInput): PlatformSecretsAssembled {
   const out: PlatformSecretsAssembled = {
     auth: { adminAccessKey: secrets.adminAccessKey, filesReadTokenSecret: secrets.filesReadTokenSecret }
   };
   if (secrets.keyRoot != null) out.auth.keyRoot = secrets.keyRoot;
-  if (secrets.letsEncryptAtRestKey != null) out.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
+  if (secrets.letsEncryptAtRestKey != null) {
+    out.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
+    if (secrets.letsEncryptAtRestKeyPrevious != null) out.letsEncrypt.atRestKeyPrevious = secrets.letsEncryptAtRestKeyPrevious;
+  }
   if (secrets.piiHmacKey != null) out.platform = { piiHmacKey: secrets.piiHmacKey };
   if (secrets.peer != null) out.cluster = { peerKey: secrets.peer.peerKey, peerAuth: secrets.peer.peerAuth };
   if (secrets.rqliteAuth != null) out.rqlite = { auth: { ...secrets.rqliteAuth } };

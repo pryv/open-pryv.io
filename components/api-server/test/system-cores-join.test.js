@@ -99,8 +99,9 @@ describe('[SCJN] join by certificate request: POST /system/admin/cores/join', fu
     assert.equal(cert.subjectAltName, `DNS:${coreId}, IP Address:${SAN.ip}`);
     const days = (Date.parse(cert.validTo) - Date.parse(cert.validFrom)) / 86400000;
     assert.ok(Math.abs(days - 30) < 1, 'cluster.ca.nodeCertDays: ' + days);
-    assert.equal(grant.secretsVersion, 7);
+    assert.equal(grant.secretsVersion, 8);
     assert.equal(grant.platformSecrets.auth.adminAccessKey, adminKey, 'the secrets this core runs with');
+    assert.equal(grant.platformSecrets.letsEncrypt?.atRestKeyPrevious, undefined, 'letsEncrypt.atRestKeyPrevious unset on this core');
     assert.ok(grant.cluster.cores.some((c) => c.id === coreId));
     assert.equal(typeof grant.caUrl, 'string');
     assert.equal(tokenStore.getJoin(minted.tokenId).requestHash, joiner.requestHash, 'the token is used');

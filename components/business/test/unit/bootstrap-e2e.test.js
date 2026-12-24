@@ -238,6 +238,23 @@ describe('[BOOTSTRAPE2E] join by certificate request (version 8 bundle), full fl
     assert.equal(platformDB._cores.get('core-b').available, false);
   });
 
+  it('[ARKJ5] a join during a rotation of letsEncrypt.atRestKey: the joiner writes both keys; after it, the key in effect only', async () => {
+    const AT_REST = Buffer.alloc(32, 11).toString('base64');
+    const PREVIOUS = Buffer.alloc(32, 12).toString('base64');
+    const joinWith = async (atRestKeyPrevious, name, coreId) => {
+      holder.state.secrets = { ...ISSUED_SECRETS, letsEncryptAtRestKey: AT_REST, letsEncryptAtRestKeyPrevious: atRestKeyPrevious };
+      const issued = await issue({ file: name + '.age', opts: { coreId, url: `https://${coreId}.mc.example.com` } });
+      assert.ok(!fs.readFileSync(issued.outPath, 'utf8').includes(PREVIOUS));
+      const result = await consume({ bundlePath: issued.outPath, passphrase: issued.passphrase, ...joinerDirs(name) });
+      return yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    };
+    const during = await joinWith(PREVIOUS, 'during', 'core-b');
+    assert.deepEqual(during.letsEncrypt, { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS, certRenewer: false });
+    // Another core joins once the rotation is over (the key removed on the CA holder).
+    const after = await joinWith(null, 'after', 'core-c');
+    assert.deepEqual(after.letsEncrypt, { atRestKey: AT_REST, certRenewer: false });
+  });
+
   it('[BE8J2] revoke-token on an unused version 8 bundle is the whole back-out: the bundle joins nothing, nothing is written on the joining host', async () => {
     const issued = await issue();
     const revoked = await cliOps.revokeToken({ tokensPath, coreId: 'core-b', platformDB, ip: '203.0.113.7' });

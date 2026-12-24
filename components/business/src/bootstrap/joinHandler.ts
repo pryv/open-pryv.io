@@ -60,8 +60,8 @@ import type { SealedGrant } from './JoinGrant.ts';
  * verified, it carries the token's core id (`JoinHandlerError.joinCoreId`).
  */
 
-/** Version of the secrets a grant carries (same fields as a version 7 bundle). */
-export const GRANT_SECRETS_VERSION = 7;
+/** Version of the secrets a grant carries (the fields of a version 7 bundle plus `letsEncrypt.atRestKeyPrevious`). */
+export const GRANT_SECRETS_VERSION = 8;
 
 type CoreInfo = { id: string; url?: string | null; hosting?: string | null; available?: boolean };
 type DnsRecord = { a?: string[] };
