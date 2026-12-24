@@ -74,16 +74,7 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
 // A multi-core joiner carries its storage and PlatformDB settings in a
 // host-config file layered on top, as `bin/master.js` does: load it here too.
 // Boiler silently skips a missing file: refuse instead of acting on the wrong store.
-const configFileArg = (() => {
-  const i = process.argv.indexOf('--config');
-  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-})();
-if (process.argv.includes('--config') &&
-    (configFileArg == null || configFileArg.startsWith('-') ||
-     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-  process.exit(1);
-}
+const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
 require('@pryv/boiler').init({
   appName: 'platform-pii-rotate',
@@ -274,6 +265,8 @@ function parseArgs (argv) {
       args.oldPepper = argv[++i] || null;
     } else if (a === '--config') {
       i++; // file consumed by boiler at init
+    } else if (a.startsWith('--config=')) {
+      // consumed by boiler at init
     } else if (a.startsWith('--')) {
       console.error('Unknown option: ' + a);
       process.exit(1);

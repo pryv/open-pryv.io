@@ -40,6 +40,10 @@ if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
+// Boiler also reads `--config <file>` and the environment's `config`: a
+// missing file is refused instead of silently skipped.
+require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
+
 require('@pryv/boiler').init({
   appName: 'dns-records',
   baseFilesDir: path.resolve(__dirname, '../'),

@@ -87,7 +87,7 @@ storages:
     assert.match(missing.stderr, /--config: file not found/);
     const bare = runCli(['status', '--config']);
     assert.strictEqual(bare.status, 1, bare.stdout + bare.stderr);
-    assert.match(bare.stderr, /--config: file not found: \(missing <file>\)/);
+    assert.match(bare.stderr, /--config requires a file/);
   });
 
   it('[ATCL4] an unknown argument is still refused', () => {

@@ -19,7 +19,7 @@
 - The boot cache is now written with no value at revision 0 when the platform store holds no configuration row
   (it was removed): a core of a platform that holds none can start without the store too.
 - Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour with the time since the key root was
-  last checked), and the setup checks (`GET /system/setup/status`, check `key-root`) show `blocking`. It skips the
+  last checked), and the setup checks (`GET /system/setup/checks`, check `key-root`) show `blocking`. It skips the
   schema migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the
   setup step, the mail template seed and the DNS bootstrap; its workers serve no hosted site nor adapter route until
   restarted; calls that need the store fail as during any outage.
@@ -52,6 +52,14 @@
   refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
   set during a later outage, as before.
 
+### Configuration history: values masked when read
+
+- Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
+  each recorded value by the key's definition at the time of the read, not only when the change was written: an
+  entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
+  keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
+  as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
+
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 
 - New: a core whose platform database is rqlite with no password on its HTTP API
@@ -76,18 +84,26 @@
   `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
   `--user node`.
 
-### Operator tool: `bin/oauth-client.js --config`
+### The server and the `bin/` tools: `--config`
 
 - Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
   `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
   --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
   configuration. On 2.0.0-rc.112, give the file through the environment instead:
-  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`. A `--config` file that does not exist
-  is now refused (exit 1) instead of being silently ignored, by every command and in every form: `--config <file>`,
-  `--config=<file>` (now also accepted by the commands that check their flags) and the environment's `config`. Before,
-  `--config=<missing file>` passed the check and the commands that check no flag (`list`, `show`, `revoke`, `suspend`,
-  `validate`, `revoke-key`, ...) ran on the configuration found without it. `--config` given more than once, which
-  loaded no file at all, is refused too.
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`.
+- Fixed: the server (`bin/master.js`) and every tool in `bin/` that loads the configuration refuse a bad
+  configuration file before anything is opened, instead of running on the configuration found without it (another
+  storage than the core's, possibly another platform): a file that does not exist (or is a directory), `--config`
+  without a file (last, followed by a flag, or `--config=`) and `--config` given more than once (which loaded no file
+  at all), in every form: `--config <file>`, `--config=<file>` and the environment's `config`. Exit 1, or 2 for the
+  tools whose usage errors exit 2 (`admin.js`, `platform-config.js`, `audit-chain.js`, `erasures.js`,
+  `breach-scope.js`). Before, only `--config <missing file>` was refused, and only by the tools that take
+  `--config`: `--config=<missing file>`, a repeated flag and the environment form slipped through (for
+  `bin/oauth-client.js`: `list`, `show`, `revoke`, `suspend`, `validate`, `revoke-key`, ... then ran on that other
+  configuration), and `bin/master.js`, `dns-records.js`, `backup.js`, `bootstrap.js` and `breach-scope.js` checked
+  nothing although the configuration loader reads `--config` for them too. Every tool that takes `--config <file>`
+  now also takes `--config=<file>`. `--config` without a file now says `--config requires a file` (before:
+  `--config: file not found: (missing <file>)`).
 
 ### Access usage counters: a batched call counted once
 

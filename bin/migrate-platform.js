@@ -47,16 +47,7 @@ function main () {
   // A core that layers a host-config file (PlatformDB and storage settings)
   // on top, as `bin/master.js --config` does: load it here too. Boiler
   // silently skips a missing file: refuse instead of copying the wrong store.
-  const configFileArg = (() => {
-    const i = process.argv.indexOf('--config');
-    return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
-  })();
-  if (process.argv.includes('--config') &&
-      (configFileArg == null || configFileArg.startsWith('-') ||
-       !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
-    console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
-    process.exit(1);
-  }
+  const configFileArg = require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(process.argv.slice(2));
 
   require('@pryv/boiler').init({
     appName: 'migrate-platform',

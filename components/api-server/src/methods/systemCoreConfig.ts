@@ -12,7 +12,7 @@ import {
   configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, getEntry, listCoreEntries, listEntries,
   currentRev, notAppliedRows, notAppliedCoreRows, configStoreSettings, isPinnedLocal, crossCheckProblems, rowNotApplied, restartPending,
   operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN,
-  BOOT_REQUIRED_KEYS, secretOf, rowLoadable as isRowLoadable, writeSealer, SecretKeyError, secretView, readerWith
+  BOOT_REQUIRED_KEYS, secretOf, rowLoadable as isRowLoadable, writeSealer, SecretKeyError, secretView, readerWith, historyReadChange
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, KvStore, NotApplied, ScopedConfig } from 'business/src/platformConfig/index.ts';
 import { setCoreEntry, unsetCoreEntry, seedCore, listCoreHistory, coreRevertProblem } from 'business/src/platformConfig/coreRows.ts';
@@ -353,9 +353,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const coreId = coreIdOf(config);
       const rows = new Map((await listCoreEntries(db(), coreId)).map((e) => [e.key, e]));
       result.coreId = coreId;
+      const { fingerprint } = writeOptionsFor(config);
       result.entries = (await listCoreHistory(db(), coreId)).map((h) => ({
         ...h,
-        changes: h.changes.map((c) => {
+        // Masked by the key's definition now: an entry kept in clear for a key since marked sensitive or secret, or unknown.
+        changes: h.changes.map((recorded) => {
+          const c = historyReadChange(recorded, coreKeyDef(recorded.key), fingerprint);
           const why = coreRevertProblem(c, rows.get(c.key) ?? null);
           return why == null ? { ...c, revertible: true } : { ...c, revertible: false, notRevertible: why };
         })

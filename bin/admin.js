@@ -70,10 +70,9 @@ if (args.command === 'setup-code' && args.hash) {
   process.exit(hashCommand(args));
 }
 
-if (args.config != null && !fs.existsSync(path.resolve(process.cwd(), args.config))) {
-  console.error(`--config: file not found: ${args.config}`);
-  process.exit(2);
-}
+// Boiler silently skips a missing file, and loads none from a repeated flag:
+// refused (also as `--config=<file>` or the environment's `config`).
+require('../components/utils/src/configFileFlag.ts').checkConfigFileOrExit(argv, 2);
 
 // `service.api`, read by these commands as the api-server has it.
 const readsServiceApi = args.command === 'managed-storage' || args.command === 'cmc' || args.command === 'delegation';
@@ -1433,6 +1432,7 @@ function parseArgs (list) {
     else if (a === '--json') out.json = true;
     else if (a === '--max-hosts') out.maxHosts = maxHostsOf(value());
     else if (a === '--config') out.config = value();
+    else if (a.startsWith('--config=')) out.config = a.slice('--config='.length);
     else if (a === '--assume') out.assume.push(value());
     else if (a === '--unused-since') out.unusedSince = value();
     else if (a === '--user') out.users.push(value());
