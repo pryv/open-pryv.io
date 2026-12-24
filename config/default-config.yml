@@ -1953,6 +1953,14 @@ letsEncrypt:
   enabled: false                                  # feature off by default — existing deployments unchanged
   email: null                                     # optional ACME account contact (Let's Encrypt no longer sends expiry emails)
   atRestKey: 'REPLACE ME'                         # base64 of 32 random bytes; encrypts cert + account keys at rest in rqlite
+  # SECRET, PLATFORM-WIDE, YAML-only, empty otherwise: during a rotation of
+  # `atRestKey`, the former key (base64 of 32 bytes, different from it), the
+  # same on every core. A row of the platform store that `atRestKey` does not
+  # open (`tls-acme-account`, `tls-cert/<hostname>`) is opened with it, and
+  # rewritten under `atRestKey` by the `certRenewer` core (logged). Remove it
+  # once `node bin/certificates.js status` shows every row under `atRestKey`.
+  # The procedure: "Rotating letsEncrypt.atRestKey" in SINGLE-TO-MULTIPLE.md.
+  atRestKeyPrevious: ''
   renewBeforeDays: 30
   staging: false                                  # use Let's Encrypt staging (testing only; its own CA account)
   tlsDir: var-pryv/tls                            # per-hostname dirs live under this root

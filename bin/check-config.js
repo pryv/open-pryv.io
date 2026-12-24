@@ -540,6 +540,20 @@ if (get('letsEncrypt.enabled') === true) {
     warnings.push(`letsEncrypt.atRestKey ${weakSecretReason(key, { production: true })}: a production core refuses to boot with it`);
   }
 }
+// letsEncrypt.atRestKeyPrevious: the former key during a rotation (mirrors
+// checkKeyRoot of config-validation.js; its secret rule is that of the
+// optional secrets below). This script does not read the platform store:
+// which rows open under which key is told by `node bin/certificates.js status`,
+// and a core logs, at its start, a row that opens under neither key.
+{
+  const { atRestKeyPreviousProblems } = require('../components/business/src/acme/atRestKeys.ts');
+  problems.push(...atRestKeyPreviousProblems((key) => configReader.get(key)));
+  const previous = get('letsEncrypt.atRestKeyPrevious');
+  if (typeof previous === 'string' && previous !== '') {
+    notes.push('letsEncrypt.atRestKeyPrevious is set (a rotation of letsEncrypt.atRestKey): the certificate rows are not checked here; ' +
+      '`node bin/certificates.js status` says under which key each opens. Remove it once every row is under letsEncrypt.atRestKey.');
+  }
+}
 // ...but a placeholder left in it still stops the boot (REPLACE scan of enabled blocks)
 const leEmail = get('letsEncrypt.email');
 if (get('letsEncrypt.enabled') === true && typeof leEmail === 'string' && leEmail !== '' && isMissingOrSentinel(leEmail)) {

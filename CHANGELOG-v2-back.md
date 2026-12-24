@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Let's Encrypt: the previous at-rest key
+
+- `business/src/acme/atRestKeys.ts` (new): the row keys (`ACME_ACCOUNT_ROW`, `certificateRow`), `decodeAtRestKey`,
+  `atRestKeyPreviousOf` (the orchestrator's decoding, refused when malformed) and `atRestKeyPreviousProblems` (one
+  wording for `config-validation.js` `checkKeyRoot` and `bin/check-config.js`); `letsEncrypt:atRestKeyPrevious` joins
+  `OPTIONAL_SECRET_PATHS`.
+- `CertRenewer`: options `atRestKeyPrevious` and `writer` (default true; `AcmeOrchestrator.build` passes
+  `writer: isRenewer`). `openEnvelope` tries the key in effect then the previous one, in the envelope's version (raw
+  key for version 1, derived key and context for version 2). A certificate row opened with the previous key is
+  rewritten by a writer (with `getPlatformKv` + `replacePlatformKvIfValue` when the store has them, so a renewal
+  meanwhile is kept); every envelope of the account row under the previous key is resealed when the account row is
+  written. `AtRestKeyError` (name `AtRestKeyError`, `row`) for a row under neither key, its fix logged once per row
+  and envelope digest; `AcmeOrchestrator` no longer logs it at every tick. `atRestRowsReport(platformDB, keys)` for
+  `bin/certificates.js status`. `masterAcme` decodes `letsEncrypt.atRestKeyPrevious` and hands it to the build.
+- The bootstrap bundle is unchanged: it does not carry `letsEncrypt.atRestKeyPrevious`.
+- `letsEncrypt.atRestKeyPrevious` classified secret (effective configuration), never in the platform store
+  (`platformConfig/schema.ts`), in `SECRET_FINGERPRINT_KEYS`. Audit method id `admin.cli.certificates.delete`
+  (`audit/src/apiMethods/adminOps.ts`).
+- Tests: `[ARKP1]`-`[ARKP9]`, `[ARKPC1]`-`[ARKPC3]`, `[ARKCC]`, `[ARKCV]`, `[CRTC1]`-`[CRTC4]`;
+  `[CRDIR]` and `[AREV2]` (a row under neither key is an `AtRestKeyError`), `[KYT2]`
+  (`bin/certificates.js` exempt from the key-root check: its rows are under `letsEncrypt.atRestKey`, not the root).
+
 ### Operator hardening
 
 - `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and

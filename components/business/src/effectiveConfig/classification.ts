@@ -281,6 +281,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['letsEncrypt.renewBeforeDays', P, p],
   ['letsEncrypt.staging', P, p],
   ['letsEncrypt.atRestKey', S, p],
+  ['letsEncrypt.atRestKeyPrevious', S, p],
   ['letsEncrypt.certRenewer', P, c],
   ['letsEncrypt.tlsDir', P, c],
   ['letsEncrypt.onRotateScript', P, c],

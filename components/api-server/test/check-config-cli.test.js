@@ -334,6 +334,28 @@ letsEncrypt:
     assert.strictEqual(own.status, 0, own.stdout + own.stderr);
     assert.doesNotMatch(own.stdout + own.stderr, /atRestKey/);
   });
+
+  it('[ARKCC] letsEncrypt.atRestKeyPrevious: the former key during a rotation, base64 of 32 bytes, not the key in effect, held to the secret rule; the rows are not read here', () => {
+    const KEY = Buffer.alloc(32, 0x3c).toString('base64');
+    const FORMER = Buffer.alloc(32, 0x5a).toString('base64');
+    const le = (previous) => `\nletsEncrypt:\n  enabled: true\n  atRestKey: '${KEY}'\n  atRestKeyPrevious: '${previous}'\n`;
+    const ok = runCheck(BASE + le(FORMER));
+    assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /letsEncrypt\.atRestKeyPrevious is set .*the certificate rows are not checked here; `node bin\/certificates\.js status`/);
+    for (const [previous, expected] of [
+      ['c2hvcnQ=', /letsEncrypt\.atRestKeyPrevious does not decode \(base64\) to 32 bytes/],
+      [KEY, /letsEncrypt\.atRestKeyPrevious equals letsEncrypt\.atRestKey/],
+      ['REPLACE ME', /letsEncrypt\.atRestKeyPrevious is a placeholder value/]
+    ]) {
+      const res = runCheck(BASE + le(previous));
+      assert.strictEqual(res.status, 1, previous + ': ' + res.stdout + res.stderr);
+      assert.match(res.stdout + res.stderr, expected);
+      assert.ok(!(res.stdout + res.stderr).includes(FORMER), 'no value printed');
+    }
+    const unset = runCheck(BASE + le(''));
+    assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
+    assert.doesNotMatch(unset.stdout + unset.stderr, /atRestKeyPrevious/);
+  });
 });
 
 describe('[CKBL] bin/check-config.js base layer and trusted apps', function () {

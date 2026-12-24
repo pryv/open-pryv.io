@@ -945,6 +945,26 @@ describe('[CVWS] config-validation weak secrets', () => {
     }
   });
 
+  it('[ARKCV] letsEncrypt.atRestKeyPrevious: unset passes; set, it must be a real secret, base64 of 32 bytes and not the key in effect', () => {
+    const { checkKeyRoot, checkOptionalSecrets } = require('../../../config/plugins/config-validation.js');
+    const KEY = Buffer.alloc(32, 7).toString('base64');
+    const FORMER = Buffer.alloc(32, 8).toString('base64');
+    const problemsOf = (previous) => {
+      const problems = [];
+      const config = fakeConfig({ ...allHappy, 'letsEncrypt:enabled': true, 'letsEncrypt:atRestKey': KEY, 'letsEncrypt:atRestKeyPrevious': previous });
+      checkKeyRoot(config, problems);
+      checkOptionalSecrets(config, problems);
+      return problems.filter((p) => p.payload && p.payload.path === 'letsEncrypt:atRestKeyPrevious').map((p) => p.message);
+    };
+    assert.deepStrictEqual(problemsOf(undefined), []);
+    assert.deepStrictEqual(problemsOf(''), []);
+    assert.deepStrictEqual(problemsOf(FORMER), []);
+    assert.match(problemsOf('c2hvcnQ=').join('\n'), /does not decode \(base64\) to 32 bytes/);
+    assert.match(problemsOf(KEY).join('\n'), /equals letsEncrypt\.atRestKey/);
+    assert.match(problemsOf('REPLACE ME').join('\n'), /is a placeholder value/);
+    for (const v of [FORMER, KEY]) assert.ok(!problemsOf(v === FORMER ? 'c2hvcnQ=' : KEY).join('\n').includes(v), 'no value in a message');
+  });
+
   it('[CVPK1] hashed PII without a piiHmacKey (absent, empty or placeholder) refuses the boot', () => {
     for (const value of [undefined, '', 'REPLACE ME', 0]) {
       const problems = [];

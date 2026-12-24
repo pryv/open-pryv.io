@@ -181,7 +181,7 @@ const { weakSecretReason, MIN_SECRET_LENGTH } = require('../../components/busine
 // makes them required once it is on) but, once set, are held to the same rule
 // as the required ones.
 const OPTIONAL_SECRET_PATHS = ['oauth:stateKey', 'sso:stateKey', 'auth:accessTokensKey', 'cluster:peerKey',
-  'storages:engines:rqlite:auth:password'];
+  'storages:engines:rqlite:auth:password', 'letsEncrypt:atRestKeyPrevious'];
 
 /**
  * An optional secret that is set must be a real secret: a placeholder, an
@@ -220,6 +220,11 @@ function checkKeyRoot (config, problems) {
   const { envelopeKeyProblems } = require('../../components/business/src/keys/envelopeKeys.ts');
   for (const { setting, message } of envelopeKeyProblems(config)) {
     problems.push({ message, path: setting.split('.'), payload: { path: setting.replace(/\./g, ':') } });
+  }
+  // `letsEncrypt.atRestKeyPrevious`, the former at-rest key during its rotation: base64 of 32 bytes, not the key in effect.
+  const { atRestKeyPreviousProblems } = require('../../components/business/src/acme/atRestKeys.ts');
+  for (const message of atRestKeyPreviousProblems((key) => config.get(key))) {
+    problems.push({ message, path: ['letsEncrypt', 'atRestKeyPrevious'], payload: { path: 'letsEncrypt:atRestKeyPrevious' } });
   }
   // `core.secretsKey`, the key of this core's own secrets in the platform store: when set, a real secret.
   const { describeCoreSecretsKey } = require('../../components/business/src/platformConfig/secrets.ts');

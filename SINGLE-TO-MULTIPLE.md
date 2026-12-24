@@ -419,13 +419,62 @@ here: it freezes TOTP, identity and ledger keys at the keys the root derives tod
 root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets and the transfer identities,
 `bin/keys.js rekey-envelopes` is.
 
+## Rotating `letsEncrypt.atRestKey`
+
+`letsEncrypt.atRestKey` seals, in the platform store, the private key of each certificate (rows
+`tls-cert/<hostname>`) and the ACME account keys (row `tls-acme-account`: one key per ACME directory, and at its top
+level the account of an earlier release). Every core reads these rows and writes the certificate to its disk; only
+the core with `letsEncrypt.certRenewer: true` writes them. A core whose keys do not open a row logs it once, at its
+start, as `[acme] ERROR: the certificate row tls-cert/<hostname> of the platform store opens neither under
+letsEncrypt.atRestKey nor under letsEncrypt.atRestKeyPrevious ...` (or `the ACME account row tls-acme-account`), with
+the fix: it writes no certificate to its disk from that row, and on the renewer nothing is renewed while it stays.
+Nothing is removed automatically.
+
+To change the key without a gap:
+
+1. Generate the new key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. On every core, set `letsEncrypt.atRestKeyPrevious` to the current value of `letsEncrypt.atRestKey`, and
+   `letsEncrypt.atRestKey` to the new key (`node bin/check-config.js` checks both, never the rows); restart the cores
+   one by one, **the `certRenewer` core last**. A core with both keys reads the rows under either; the `certRenewer`
+   core rewrites them under the new key when it reads them, which a core still holding the old key alone no longer
+   opens.
+3. On the `certRenewer` core, check the log of its start for `[acme] the ACME account row tls-acme-account held <n>
+   key(s) sealed under letsEncrypt.atRestKeyPrevious: rewritten under letsEncrypt.atRestKey` and
+   `[acme] the certificate row tls-cert/<hostname> was sealed under letsEncrypt.atRestKeyPrevious: rewritten under
+   letsEncrypt.atRestKey`. The other cores log `... opens under letsEncrypt.atRestKeyPrevious only: the certRenewer
+   core rewrites it` until then.
+4. Run `node bin/certificates.js status` (with the core's `--config`, if it is started with one): each row is
+   `under letsEncrypt.atRestKey`, and it says when `letsEncrypt.atRestKeyPrevious` can be removed.
+5. Remove `letsEncrypt.atRestKeyPrevious` from every core; restart when convenient.
+
+Do not add a core during a rotation: the bootstrap bundle carries `letsEncrypt.atRestKey` only, not
+`letsEncrypt.atRestKeyPrevious`. Finish the rotation and remove the previous key first; or, if a core must join
+meanwhile, set `letsEncrypt.atRestKeyPrevious` by hand in the new core's configuration (`override-config.yml`)
+before its first start, and remove it there with the others at step 5. To go back, swap the two values again.
+
+### After an exposure
+
+When the at-rest key may have been read by someone else, so were the private keys sealed under it in any copy of the
+platform store (a snapshot, a backup): the rotation above changes the key, not the keys it sealed. Once the rotation
+is done (or instead of it, when the former key is lost and the rows open under neither key), remove the rows so that
+the `certRenewer` core issues afresh, with a new private key and a new ACME account:
+
+```bash
+node bin/certificates.js drop --yes --account
+```
+
+Without `--yes` it lists the rows and removes nothing; without `--account` the ACME account row is kept. The removal
+is recorded in the platform trail (`admin.cli.certificates.delete`). The `certRenewer` core issues within a minute when
+the removed row did not open there, else at its next daily check: force it with `POST /system/admin/certs/force-renew`
+on that core, or restart it. Until then every core serves the certificate on its disk.
+
 ## If a bundle may have been exposed
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:
 
 1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
-3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
+3. **`letsEncrypt.atRestKey`**: rotate it as in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey), then issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account`, see "After an exposure" there): their private keys were readable with the old key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
 5. **The platform database password (`storages.engines.rqlite.auth.password`) and the core-to-core key (`cluster.peerKey`)**, when set: change both on every core, without interruption. For the password: `enforce: false` everywhere (rolling), the new password everywhere (rolling), then remove `enforce: false` (rolling). For the key: `cluster.peerAuth: signed` then `adminKey` everywhere (rolling each), the new key everywhere (rolling), then `signed` and `signed-only` again (rolling each). See "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md).
 6. **Raft membership**: remove any node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.

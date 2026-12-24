@@ -43,6 +43,9 @@
  * `admin.cli.observability.headersForced`: a `bin/observability.js set-header
  * --force` while a change of the key root is declared (a write refused
  * without it): the number of headers, never a name nor a value.
+ * `admin.cli.certificates.delete`: the certificate rows (and with --account
+ * the ACME account row) removed with `bin/certificates.js drop`, for a fresh
+ * issuance: the row keys and their hostnames (public), never a key.
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.dnsRecords.set',
@@ -52,7 +55,8 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.access.revoked',
   'admin.cli.keyRoot.change',
   'admin.cli.keys.envelopesRekeyed',
-  'admin.cli.observability.headersForced'
+  'admin.cli.observability.headersForced',
+  'admin.cli.certificates.delete'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',

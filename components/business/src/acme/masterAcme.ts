@@ -11,6 +11,7 @@ import { ensure as ensureSelfSignedPlaceholder } from './selfSignedPlaceholder.t
 import { Http01ChallengeStore } from './Http01ChallengeStore.ts';
 import { createHttp01Server } from './Http01Server.ts';
 import { http01ListenerNeeded } from './deriveHostnames.ts';
+import { atRestKeyPreviousOf } from './atRestKeys.ts';
 
 /**
  * The master's Let's Encrypt orchestrator, as `bin/master.js` runs it:
@@ -102,6 +103,11 @@ export function createMasterAcmeStart (opts: MasterAcmeStartOptions): () => Prom
     let http01Server: Http01Listener | null = null;
     try {
       const atRestKey = atRestKeyOf(config);
+      // During a rotation: the former key, for the rows still sealed under it.
+      const atRestKeyPrevious = atRestKeyPreviousOf((key) => config.get(key), atRestKey);
+      if (atRestKeyPrevious != null) {
+        log('[acme] letsEncrypt.atRestKeyPrevious is set: rows sealed under it are read, and rewritten under letsEncrypt.atRestKey by the certRenewer core');
+      }
       const db = await platformDB();
 
       // HTTP-01 challenge support: when the topology resolves to http-01
@@ -130,6 +136,7 @@ export function createMasterAcmeStart (opts: MasterAcmeStartOptions): () => Prom
         config,
         platformDB: db,
         atRestKey,
+        atRestKeyPrevious,
         dnsServer,
         http01Store,
         onRotate,

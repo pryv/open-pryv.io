@@ -36,6 +36,11 @@ const { FileMaterializer, runRotateScript } = require('./FileMaterializer.ts');
 const { deriveHostnames } = require('./deriveHostnames.ts');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('./certUtils.ts');
 
+/** A row of the platform store under neither at-rest key (CertRenewer's `AtRestKeyError`, logged once there). */
+function isAtRestKeyError (err: unknown): boolean {
+  return err instanceof Error && err.name === 'AtRestKeyError';
+}
+
 const DAY_MS = 24 * 3600 * 1000;
 const DEFAULT_RENEW_INTERVAL_MS = DAY_MS;
 const DEFAULT_MATERIALIZE_INTERVAL_MS = 60 * 1000;
@@ -221,6 +226,8 @@ class AcmeOrchestrator {
   // A follower core whose tick falls while the platform DB leader restarts
   // gets no answer (`503 leader not found`): expected, and the next tick heals it.
   #logMaterializeError (phase: string, err: unknown) {
+    // A row under neither at-rest key: the renewer logged the fix once; not again at every tick.
+    if (isAtRestKeyError(err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     if (isPlatformNoAnswer(err) || /\(503\).*leader not found/i.test(msg)) {
       this.#log(`${phase}: platform DB leader unavailable (restarting?), retrying on the next tick`);
@@ -234,6 +241,7 @@ class AcmeOrchestrator {
   // operator doesn't have to grep through acme-client's terse "Could not
   // validate authorization" with no context.
   #logRenewError (phase: string, err: unknown) {
+    if (isAtRestKeyError(err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     const banner = '─'.repeat(60);
     this.#log(banner);
@@ -418,6 +426,7 @@ interface BuildOpts {
   config: { get: (key: string) => unknown };
   platformDB: unknown;
   atRestKey: unknown;
+  atRestKeyPrevious?: Buffer | null;
   dnsServer?: unknown;
   http01Store?: unknown;
   onRotate?: (certPath: string, keyPath: string, hostname: string) => Promise<void> | void;
@@ -436,14 +445,15 @@ interface BuildOpts {
  * @param opts.config             - @pryv/boiler config
  * @param opts.platformDB
  * @param opts.atRestKey          - 32-byte key (decoded `letsEncrypt.atRestKey`)
- * @param [opts.dnsServer]        - when provided, the DNS-01 TXT writer forces an immediate refreshFromPlatform() after each PlatformDB write so LE validators see the challenge record without waiting for the DnsServer's periodic refresh tick. Without it, LE often times out on "No TXT records found".
+ * @param [opts.atRestKeyPrevious] - 32-byte key (decoded `letsEncrypt.atRestKeyPrevious`): the rows it opens are rewritten under `atRestKey` on the renewer core
+ * @param [opts.dnsServer]       - when provided, the DNS-01 TXT writer forces an immediate refreshFromPlatform() after each PlatformDB write so LE validators see the challenge record without waiting for the DnsServer's periodic refresh tick. Without it, LE often times out on "No TXT records found".
  * @param [opts.http01Store]      - Http01ChallengeStore served by the master's port-80 challenge server
  * @param [opts.onRotate]         - called after each successful on-disk write (see FileMaterializer), before `onRotateScript`; its errors are logged
  * @param [opts.acmeLib]          - default: require('acme-client'); injectable for tests
  * @param [opts.log]
  */
 function build (opts: BuildOpts = {} as BuildOpts) {
-  const { config, platformDB, atRestKey, dnsServer, http01Store, onRotate, acmeLib, log } = opts;
+  const { config, platformDB, atRestKey, atRestKeyPrevious = null, dnsServer, http01Store, onRotate, acmeLib, log } = opts;
   if (config == null) throw new Error('AcmeOrchestrator.build: config is required');
 
   const hostSpec = deriveHostnames(config);
@@ -464,8 +474,10 @@ function build (opts: BuildOpts = {} as BuildOpts) {
 
   const clockSkewSeconds = clockSkewSecondsFromConfig(config.get('cluster:clockSkewSeconds'));
 
+  // Only the renewer core writes the rows: it is the one that rewrites a row
+  // found under the previous key; the others read it until then.
   const certRenewer = new CertRenewer({
-    platformDB, atRestKey, email, directoryUrl, acmeLib, log
+    platformDB, atRestKey, atRestKeyPrevious, writer: isRenewer, email, directoryUrl, acmeLib, log
   });
 
   const fileMaterializer = new FileMaterializer({

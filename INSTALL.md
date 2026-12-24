@@ -877,7 +877,7 @@ node bin/platform-config.js seed
   (a change re-hashes every checksum) and `storages.contentIndexes` (reconciled when the storages start, before the
   store answers; not in this release); the mail transport and its
   credentials (`services.email.method`, `url`, `key`, `smtp.*`, `mergeLanguage`), `services.email.defaultLang` and
-  `templatesRootDir`; `letsEncrypt.atRestKey` and the per-core certificate settings; `oauth.issuer`, `perUserIssuer`,
+  `templatesRootDir`; `letsEncrypt.atRestKey`, `letsEncrypt.atRestKeyPrevious` and the per-core certificate settings; `oauth.issuer`, `perUserIssuer`,
   `refreshTokenAbsoluteTTL`, `dpop.*`, `clientRevokeCheckSeconds`, `extensionHookTimeoutMs`, `grantTypesSupported`,
   `audienceBoundSessions` and the OAuth keys; `cmc.allowedPrivateHosts` (as for webhooks) and `cmc.retryLoop.*`;
   `delegation.active` (it wires the delegation guards when the workers start). Set them in each core's files.
@@ -889,7 +889,8 @@ node bin/platform-config.js seed
   gives the same beside `keys`, as `files: { <key>: { status, reason, layers } }`.
 - Secrets drift: each core publishes on its platform row the fingerprints of the secrets of its files that every
   core must share (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, `letsEncrypt.atRestKey`,
-  `cluster.peerKey`, `accountErasure.ledger.hmacKey`, the rqlite password): 8 hex characters of an HMAC keyed by
+  `letsEncrypt.atRestKeyPrevious` while it is set, `cluster.peerKey`, `accountErasure.ledger.hmacKey`, the rqlite
+  password): 8 hex characters of an HMAC keyed by
   the secret itself, equal on two cores holding the same secret, no value leaves the core.
   `GET /system/admin/cores` lists them per core (`secretFingerprints`), with the core's `release`.
 - Per-core rows: the platform store also holds values of ONE core, for the per-core keys (`core.hosting`, the access
@@ -1542,6 +1543,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
 Paste the resulting string into the YAML (mode 0600 on the override file — it carries admin-level material). In a multi-core deployment every core must have the **same** `atRestKey`; `certRenewer: true` is set on exactly one core (usually the cluster CA holder).
+
+`letsEncrypt.atRestKeyPrevious` (optional, empty by default, a secret like `atRestKey`: base64 of 32 bytes, the same on every core, different from `atRestKey`) holds the former key while `atRestKey` is changed: a platform store row that `atRestKey` does not open (`tls-cert/<hostname>`, `tls-acme-account`) is opened with it and rewritten under `atRestKey` by the `certRenewer` core. A core whose keys open neither logs the row once at its start, with the fix, and leaves it in place. `node bin/certificates.js status` says under which key each row opens; `node bin/certificates.js drop --yes [--account]` removes the rows so that the renewer issues afresh (after an exposure of the key, or when the former key is lost). The procedure: "Rotating `letsEncrypt.atRestKey`" in [SINGLE-TO-MULTIPLE.md](SINGLE-TO-MULTIPLE.md#rotating-letsencryptatrestkey).
 
 The core derives hostnames from your topology — wildcards for `dns.domain`, single host for `dnsLess.publicUrl` or `core.url` — so there is no separate `hostnames` list to keep in sync. The renewer handles initial issuance, renewal (default 30 days before expiry), and cluster-wide replication via rqlite. Cert files land at `var-pryv/tls/<hostname>/{fullchain.pem,privkey.pem}` (wildcards become `wildcard.<apex>`). Operators with a reverse proxy can point `letsEncrypt.onRotateScript` at a script (`nginx -s reload`, `systemctl reload caddy`, …) — see `SINGLE-TO-MULTIPLE.md` for the multi-core walkthrough and the Cluster security section below.
 
