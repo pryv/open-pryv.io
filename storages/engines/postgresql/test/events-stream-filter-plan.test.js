@@ -11,8 +11,9 @@
  * that reads fewer events than the streams hold, and left to the planner's
  * join otherwise. The plan shape is asserted, not a timing; the events read are
  * the same either way.
- * [PGPC] The probe's cost: its slice reads only the columns its conditions use,
- * and its decision is kept for a minute per read shape.
+ * [PGPC] The probe's cost: its slice names only the columns its conditions use,
+ * and its decision is kept for a minute per read shape. The [PGSF] tests share
+ * one handle, so one plan cache: each of their reads differs in its key.
  */
 
 import assert from 'node:assert';
@@ -300,6 +301,58 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     assert.ok(third > second, 'eq is another shape than in');
     await lookup(['sourceKey'], 'y', 'eq');
     assert.strictEqual(probes().length, third, 'another value of the same eq shape: no probe');
+  });
+
+  it('[PGPC5] a `fromTime` read is measured with its exact page, and its exact bound', async function () {
+    // The 35 latest rows from 1e9 + 4166 hold 25 in `big`: 25 matches for a page of 20 walk per
+    // event (a page rounded up to 32 would keep the join). From 1e9 + 4190, in the same minute,
+    // about 8 matches: joined, as [PGSF10]; the first read's decision must not serve it.
+    const { own, sent } = freshStore();
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const query = (fromTime) => ({ state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]], fromTime });
+    const lastMain = () => sent.filter((sql) => sql.startsWith('SELECT e.* ')).pop();
+    const near = await own.get(userId, query(1e9 + 4166), options);
+    assert.deepStrictEqual(near.map((e) => e.id), expected('big', 0, 20, { accept: (i) => i >= 4166 && streamOf(i) === 'big' }));
+    assert.match(lastMain(), /OFFSET 0\)/, 'walked per event');
+    const far = await own.get(userId, query(1e9 + 4190), options);
+    assert.deepStrictEqual(far.map((e) => e.id), expected('big', 0, 20, { accept: (i) => i >= 4190 && streamOf(i) === 'big' }));
+    assert.doesNotMatch(lastMain(), /OFFSET 0\)/, 'joined');
+  });
+
+  it('[PGPC6] the upper time bound shares a plan within a minute, not across', async function () {
+    const { own, probes } = freshStore();
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const read = (toTime) => own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]], toTime }, options);
+    await read(1e9 + 3000); // minute 16666716
+    const first = probes().length;
+    await read(1e9 + 3010); // same minute
+    assert.strictEqual(probes().length, first, 'same minute: no probe');
+    await read(1e9 + 3040); // next minute
+    assert.ok(probes().length > first, 'next minute: probed');
+  });
+
+  it('[PGPC7] identical reads at the same time share one probe', async function () {
+    const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const alone = freshStore();
+    await alone.own.get(userId, query, options);
+    const together = freshStore();
+    const [a, b] = await Promise.all([together.own.get(userId, query, options), together.own.get(userId, query, options)]);
+    assert.deepStrictEqual(a.map((e) => e.id), b.map((e) => e.id));
+    assert.strictEqual(together.probes().length, alone.probes().length, 'one probe for both');
+  });
+
+  it('[PGPC8] `exists: true` and `exists: false` are two shapes', async function () {
+    const { own, probes } = freshStore();
+    const lookup = (value) => own.get(userId, {
+      state: 'default',
+      streams: [[{ any: ['big'] }]],
+      clientData: [{ field: 'clientData', path: ['k'], op: 'exists', value }]
+    }, { sortAscending: false, skip: 0, limit: 20 });
+    await lookup(false);
+    const first = probes().length;
+    await lookup(true);
+    assert.ok(probes().length > first, 'the other boolean probes');
   });
 
   it('[PGPC3] past its time to live the plan is measured again', async function () {
