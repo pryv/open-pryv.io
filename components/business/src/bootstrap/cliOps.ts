@@ -69,8 +69,9 @@ const REVOKE_BACKOUT =
 /** Printed by `revoke-token` when a token of the core was already used. */
 const REVOKE_USED =
   'WARNING: a join token of this core id was already used: the core that used it may hold a node certificate ' +
-  'signed by the cluster CA and the platform secrets. Revoking does not undo a join. Remove that core from the ' +
-  'cluster (its Raft node and, with --ip, its rows), and if its host is not under your control follow ' +
+  'signed by the cluster CA and the platform secrets. Revoking does not undo a join. To take that core out of ' +
+  'the cluster (no renewal of its certificate, its Raft node, its rows and DNS entries), run ' +
+  '`bin/bootstrap.js remove-core <coreId>` on this core; if its host is not under your control, also follow ' +
   '"If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md (rotate the platform secrets).';
 
 /** Printed by `revoke-token` when the core id has no unused token and none was used. */
@@ -266,12 +267,15 @@ async function newCore (opts: NewCoreOpts) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, armored, { mode: 0o600 });
 
+    // A core taken out with remove-core: its join (the first use of this new token) lifts that, logged by the join route.
+    const removedAt = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }).get(coreId)?.denied?.at ?? null;
     return {
       outPath,
       passphrase,
       expiresAt: minted.expiresAt,
       joinUrl,
-      caHandedTo
+      caHandedTo,
+      removedAt
     };
   } catch (err) {
     if (registered) {
@@ -536,6 +540,251 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
   return { tokensRevoked, unregister, cases, warning: cases.map((c) => text[c]).join('\n\n') };
 }
 
+/** The trail act of `bin/bootstrap.js remove-core` (audit/src/apiMethods/adminOps.ts). */
+const REMOVE_CORE_ACT = 'admin.cli.cores.removed';
+
+type RaftStep =
+  /** removed from the Raft configuration now */
+  | { status: 'removed'; wasVoter: boolean; votersAfter: number }
+  /** not in the Raft configuration (never joined, or removed before) */
+  | { status: 'absent' }
+  /** not done: this core's rqlite or the leader could not be reached, or refused */
+  | { status: 'failed'; error: string };
+
+type RowsStep =
+  | { status: 'done'; coreInfoDeleted: boolean; perCoreDeleted: boolean; ips: string[]; lscIpsAfter: string[] }
+  | { status: 'failed'; error: string };
+
+interface RemoveCoreOpts {
+  platformDB: PlatformDBLike;
+  caDir: string;
+  tokensPath: string;
+  coreId: string;
+  /** An IP of the core to take out of `lsc` besides the one of its core-info row (e.g. its row is gone already). */
+  ip?: string | null;
+  /** This core's id: a core does not remove itself. */
+  ownCoreId?: string | null;
+  /** See `NewCoreOpts`. */
+  trustedCaFile?: string | null;
+  /** This core's rqlite HTTP API (it passes the removal to the leader). */
+  rqliteBaseUrl: string;
+  /** `Authorization` header for it (`storages.engines.rqlite.auth`); null: none. */
+  authHeader?: string | null;
+  /** Remove it although accounts are still assigned to it. */
+  force?: boolean;
+  fetchImpl?: typeof fetch;
+  now?: number;
+}
+
+/**
+ * `bin/bootstrap.js remove-core <coreId> [--ip <ip>]`, on the CA holder: take
+ * a core out of the cluster, whether it joined or not. In this order:
+ *
+ * 1. the node certificate ledger denies it: no renewal, no reissue, no join
+ *    answered again (the deny is lifted only by a new join, from a bundle
+ *    issued by `new-core` after this);
+ * 2. its unused join tokens are revoked and its used ones closed
+ *    (`TokenStore.closeByCoreId`): a request that used a token is never
+ *    answered again;
+ * 3. its Raft node is removed through this core's rqlite HTTP API (which
+ *    passes it to the leader, as `promoteCore`); not done when it cannot be
+ *    reached or refuses (`raft.status: 'failed'`, the rest is done: run the
+ *    command again);
+ * 4. its core-info row, its own A record and its IP in `lsc` are removed
+ *    (`DnsRegistration.unregisterNewCore` with `evenIfJoined`).
+ *
+ * Refused before anything is done: a core id outside the grammar, this
+ * core's own id, a core that does not hold the cluster CA, and a core to
+ * which accounts are still assigned (unless `force`). Idempotent: run again
+ * (or for a core that never joined), every step says what it found.
+ *
+ * Does not undo what the core holds: the platform secrets it received, and
+ * its node certificate until its end (`certNotAfter`, at most
+ * `cluster.ca.nodeCertDays` for a certificate of this release), with which
+ * it can still open Raft connections to a core that admits it: `removeCoreReport`.
+ */
+async function removeCore (opts: RemoveCoreOpts) {
+  requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'coreId', 'rqliteBaseUrl']);
+  const { platformDB, caDir, tokensPath, coreId, ip = null, ownCoreId = null, trustedCaFile = null, rqliteBaseUrl, authHeader = null, force = false, fetchImpl = fetch, now = Date.now() } = opts;
+  const idProblem = coreIdProblem(coreId);
+  if (idProblem != null) throw new Error('remove-core: ' + idProblem);
+  if (ownCoreId != null && coreId === ownCoreId) {
+    throw new Error(`remove-core: "${coreId}" is this core: run remove-core on the CA holder for another core`);
+  }
+  if (ip != null && require('node:net').isIP(ip) === 0) throw new Error(`remove-core: --ip ${JSON.stringify(ip)} is not an IP address`);
+  // The ledger and the tokens live beside the CA: elsewhere, a deny would be written where nothing reads it.
+  const caProblem = issuingCaProblem(new ClusterCA({ dir: caDir }), trustedCaFile);
+  if (caProblem != null) throw new Error('remove-core: ' + caProblem);
+  const rows = platformDB as PlatformRows & { getAllUserCores?: () => Promise<Array<{ username: string; coreId: string }>> };
+  const accounts = typeof rows.getAllUserCores === 'function'
+    ? (await rows.getAllUserCores()).filter((m) => m.coreId === coreId).length
+    : null;
+  if (accounts != null && accounts > 0 && !force) {
+    throw new Error(`remove-core: ${accounts} account(s) are assigned to core "${coreId}": once it is removed they cannot be reached. ` +
+      'Move or delete them first, or pass --force (for a core no longer trusted: its accounts\' data is on its host).');
+  }
+  const rowBefore = await rows.getCoreInfo(coreId);
+
+  // 1. No certificate for it any more.
+  const ledger = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) });
+  const denied = ledger.deny(coreId, { now });
+  const certs: Array<{ fingerprint: string; serial: string; notAfter: number }> = (ledger.get(coreId)?.certs ?? []).filter((c: { notAfter: number }) => c.notAfter > now);
+
+  // 2. Its tokens: unused ones revoked, used ones closed.
+  const tokens = new TokenStore({ path: tokensPath }).closeByCoreId(coreId, { now });
+
+  // 3. Its Raft node.
+  const raft = await removeRaftNode({ rqliteBaseUrl, coreId, authHeader, fetchImpl });
+
+  // 4. Its rows and DNS entries.
+  const rowIp = typeof rowBefore?.ip === 'string' && rowBefore.ip.length > 0 ? rowBefore.ip : null;
+  const ips = [...new Set([rowIp, ip].filter((x): x is string => x != null))];
+  let rowsStep: RowsStep;
+  try {
+    let out = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip: ips[0] ?? null, evenIfJoined: true });
+    const coreInfoDeleted = out.coreInfoDeleted;
+    const perCoreDeleted = out.perCoreDeleted;
+    for (const other of ips.slice(1)) out = await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip: other, evenIfJoined: true });
+    rowsStep = { status: 'done', coreInfoDeleted, perCoreDeleted, ips, lscIpsAfter: out.lscIpsAfter };
+  } catch (err) {
+    rowsStep = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+
+  // The certificate it holds: the ledger's (this release), or the date its row reported (any release).
+  const reported = typeof rowBefore?.nodeCertNotAfter === 'number' && Number.isFinite(rowBefore.nodeCertNotAfter) ? rowBefore.nodeCertNotAfter as number : null;
+  const notAfters = [...certs.map((c) => c.notAfter), ...(reported != null && reported > now ? [reported] : [])];
+  const certNotAfter = notAfters.length > 0 ? Math.max(...notAfters) : null;
+  const usage = tokens.usage;
+  const joinedEver = rowBefore != null && joined(rowBefore);
+  const found = rowBefore != null || raft.status === 'removed' || certs.length > 0 || tokens.revoked + tokens.closed + tokens.alreadyClosed > 0 ||
+    usage.join.used + usage.ack.used > 0 || (rowsStep.status === 'done' && rowsStep.perCoreDeleted);
+  return {
+    coreId,
+    alreadyRemoved: denied.already,
+    deniedAt: denied.at,
+    found,
+    joined: joinedEver,
+    accounts,
+    tokens: { revoked: tokens.revoked, closed: tokens.closed, alreadyClosed: tokens.alreadyClosed, used: usage.join.used + usage.ack.used },
+    raft,
+    rows: rowsStep,
+    certs: certs.map((c) => ({ fingerprint: c.fingerprint, serial: c.serial, notAfter: c.notAfter })),
+    certNotAfter,
+    complete: raft.status !== 'failed' && rowsStep.status === 'done'
+  };
+}
+
+type RemoveCoreResult = Awaited<ReturnType<typeof removeCore>>;
+
+/** Whether a core-info row records a joined core (`coreAvailability.joined`, read without importing the admin module). */
+function joined (row: Row): boolean {
+  return typeof row.release === 'string' && row.release !== '';
+}
+
+/**
+ * Remove `coreId` from the Raft configuration through the rqlite HTTP API at
+ * `rqliteBaseUrl` (this core's: a follower passes it to the leader). Absent
+ * from `/nodes`: nothing to do. Never throws: a failure is `status: 'failed'`.
+ */
+async function removeRaftNode ({ rqliteBaseUrl, coreId, authHeader = null, fetchImpl = fetch }: { rqliteBaseUrl: string; coreId: string; authHeader?: string | null; fetchImpl?: typeof fetch }): Promise<RaftStep> {
+  const base = rqliteBaseUrl.replace(/\/$/, '');
+  try {
+    const res = await fetchImpl(`${base}/nodes?nonvoters`, { headers: rqliteHeaders(authHeader) });
+    if (res.status === 401) {
+      return { status: 'failed', error: `${base}/nodes: HTTP 401, the rqlite HTTP API refused the credentials (${authHeader != null ? 'check' : 'set'} storages.engines.rqlite.auth on this core)` };
+    }
+    if (!res.ok) return { status: 'failed', error: `${base}/nodes: HTTP ${res.status}` };
+    const nodes = nodesById(await res.json());
+    const target = nodes[coreId];
+    if (target == null) return { status: 'absent' };
+    const wasVoter = target.voter === true;
+    const votersAfter = Object.entries(nodes).filter(([id, n]) => id !== coreId && n.voter === true).length;
+    const del = await fetchImpl(`${base}/remove`, {
+      method: 'DELETE',
+      headers: rqliteHeaders(authHeader, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ id: coreId })
+    });
+    if (!del.ok) return { status: 'failed', error: `${base}/remove: HTTP ${del.status} (the leader may be unreachable)` };
+    return { status: 'removed', wasVoter, votersAfter };
+  } catch (err) {
+    return { status: 'failed', error: `${base}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** `/nodes` of rqlite, keyed by node id: the object form, or the list form (`[{ id, ... }]`, `{ nodes: [...] }`). */
+function nodesById (body: unknown): Record<string, NodeInfo> {
+  const list = Array.isArray(body) ? body : Array.isArray((body as { nodes?: unknown })?.nodes) ? (body as { nodes: unknown[] }).nodes : null;
+  if (list == null) return (body != null && typeof body === 'object' ? body : {}) as Record<string, NodeInfo>;
+  const out: Record<string, NodeInfo> = {};
+  for (const n of list as Array<NodeInfo & { id?: unknown }>) if (typeof n?.id === 'string') out[n.id] = n;
+  return out;
+}
+
+/** The platform-trail record of a `remove-core` run: the core id and what each step did (no secret, no address). */
+function removeCoreRecord (result: RemoveCoreResult) {
+  return {
+    target: { coreId: result.coreId },
+    result: {
+      deniedAt: result.deniedAt,
+      alreadyRemoved: result.alreadyRemoved,
+      tokensRevoked: result.tokens.revoked,
+      joinTokensClosed: result.tokens.closed,
+      raft: result.raft.status,
+      rows: result.rows.status === 'done'
+        ? { coreInfoDeleted: result.rows.coreInfoDeleted, perCoreDeleted: result.rows.perCoreDeleted }
+        : 'failed',
+      certNotAfter: result.certNotAfter,
+      certFingerprints: result.certs.map((c) => c.fingerprint),
+      ...(result.accounts != null && result.accounts > 0 ? { accountsAssigned: result.accounts } : {})
+    }
+  };
+}
+
+/** What `remove-core` says to the operator: each step, then what it does not undo. */
+function removeCoreReport (result: RemoveCoreResult): string[] {
+  const id = result.coreId;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const lines: string[] = [];
+  if (!result.found && result.alreadyRemoved) lines.push(`Core "${id}" was removed already (${at(result.deniedAt)}): nothing else found to remove.`);
+  else if (!result.found) lines.push(`Core "${id}" was not found (no row, no Raft node, no token, no certificate): it is denied from now on all the same.`);
+  lines.push('  certificates : ' + (result.alreadyRemoved
+    ? `denied since ${at(result.deniedAt)} (no renewal, no reissue)`
+    : 'denied from now on (no renewal, no reissue; a new join from a bundle issued later lifts it)'));
+  lines.push(`  join tokens  : ${result.tokens.revoked} unused revoked, ${result.tokens.closed} used closed` +
+    (result.tokens.alreadyClosed > 0 ? `, ${result.tokens.alreadyClosed} closed before` : ''));
+  const raft = result.raft;
+  if (raft.status === 'removed') {
+    lines.push(`  Raft         : removed (${raft.wasVoter ? 'a voter' : 'a non-voter'}; ${raft.votersAfter} voter(s) left)`);
+    if (raft.wasVoter && raft.votersAfter === 2) lines.push('                 two voters left: either one down stops the cluster; add a third voter (see SINGLE-TO-MULTIPLE.md)');
+  } else if (raft.status === 'absent') {
+    lines.push('  Raft         : not in the Raft configuration (nothing to remove)');
+  } else {
+    lines.push(`  Raft         : NOT DONE (${raft.error}). Once this core's rqlite and the leader answer, run again: node bin/bootstrap.js remove-core ${id}`);
+  }
+  const rows = result.rows;
+  if (rows.status === 'done') {
+    lines.push(`  platform rows: core-info ${rows.coreInfoDeleted ? 'removed' : 'none'}, DNS ${id} ${rows.perCoreDeleted ? 'removed' : 'none'}, lsc [${rows.lscIpsAfter.join(',')}]` +
+      (rows.ips.length === 0 ? ' (no IP known: pass --ip <ip> to take it out of lsc)' : ''));
+  } else {
+    lines.push(`  platform rows: NOT DONE (${rows.error}). Run again: node bin/bootstrap.js remove-core ${id}`);
+  }
+  if (result.accounts != null && result.accounts > 0) lines.push(`  accounts     : ${result.accounts} still assigned to "${id}" (removed with --force): they cannot be reached`);
+  if (!result.found) return lines;
+  lines.push('');
+  lines.push('Not undone by this command:');
+  if (result.joined || result.tokens.used > 0) {
+    lines.push(`  - The host of "${id}" received the platform secrets (the admin key among them). Unless it is wiped under your ` +
+      'control, rotate them: "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.');
+  }
+  lines.push(result.certNotAfter != null
+    ? `  - Its node certificate stays valid until ${at(result.certNotAfter)}: until then it can open Raft connections to a core that ` +
+      'admits it (stop it, firewall its address on the Raft port). It is not renewed.'
+    : '  - A node certificate it may hold stays valid until its end (not known here: issued by an earlier release, up to a year; ' +
+      'at most cluster.ca.nodeCertDays for this release): stop it, firewall its address on the Raft port. It is not renewed.');
+  lines.push(`  - Its per-core configuration rows: node bin/platform-config.js core prune ${id}.`);
+  return lines;
+}
+
 /**
  * Initialise the CA-holder core's own TLS material so it can serve mTLS to
  * joining cores' rqlited peers.
@@ -794,7 +1043,8 @@ async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, 
 }
 
 export {
-  ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE,
-  newCore, reissueCert, listTokens, revokeToken, initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
+  ACK_PATH, JOIN_PATH, TLS_FILE_NAMES, REVOKE_WARNING, REVOKE_BACKOUT, REVOKE_USED, REVOKE_NONE, REMOVE_CORE_ACT,
+  newCore, reissueCert, listTokens, revokeToken, removeCore, removeCoreRecord, removeCoreReport, removeRaftNode,
+  initCaHolder, promoteCore, readAppliedIndex, issuingCaProblem, handCaToServerUser
 };
-export type { RevokeCase };
+export type { RevokeCase, RemoveCoreResult };

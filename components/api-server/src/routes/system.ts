@@ -524,7 +524,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // (business/src/bootstrap/joinHandler.ts). Refusals share one 401 body and
   // are logged, not stored; an accepted join is recorded with its core id and
   // the certificate's fingerprint and serial (`replay: true` for the same
-  // request answered again). An address past its budget of refusals
+  // request answered again, `liftedRemovalAt` for a new join of a core
+  // removed with `remove-core`). An address past its budget of refusals
   // (coreJoinBudget.ts) is answered 429 unread.
   expressApp.post(Paths.System + '/admin/cores/join', contentType.json, setMethodId('system.cores.join'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -580,7 +581,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
             certFingerprint: result.issued.fingerprint,
             certSerial: result.issued.serial,
             ...(result.issued.replay ? { replay: true } : {}),
-            ...(result.issued.reissue ? { reissue: true } : {})
+            ...(result.issued.reissue ? { reissue: true } : {}),
+            // A new join of a core removed with `bin/bootstrap.js remove-core`: the removal's time.
+            ...(result.issued.removedAt != null ? { liftedRemovalAt: result.issued.removedAt } : {})
           }
         });
       }

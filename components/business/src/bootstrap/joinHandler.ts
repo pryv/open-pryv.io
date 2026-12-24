@@ -24,7 +24,8 @@ import type { SealedGrant } from './JoinGrant.ts';
  * Order (nothing is spent before every check passed):
  * 1. Body shape: 400 `invalid-body` otherwise. Every refusal after this is
  *    one uniform 401 `join-refused`, its reason logged only.
- * 2. Join entry of `tokenId` exists, not expired (kind `join`, or `reissue`:
+ * 2. Join entry of `tokenId` exists, not closed (`remove-core` closes the
+ *    used entries of the core it removes), not expired (kind `join`, or `reissue`:
  *    a token of `bin/bootstrap.js reissue-cert`, answered with a certificate
  *    only, no secret, and refused for a denied core); MAC verified
  *    (constant time); `coreId` the token's; time within 5 minutes.
@@ -97,7 +98,8 @@ type JoinHttpRequest = { body?: unknown; ip?: string | null };
  */
 export type JoinHandlerError = Error & { joinCoreId?: string };
 /** `issued` (an accepted join only): public values of the certificate, for the record of the act. */
-type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean; reissue: boolean } };
+/** `issued.removedAt`: the join lifted the removal of that core (`remove-core`) done at that time. */
+type JoinResponse = { statusCode: number; body: Record<string, unknown>; issued?: { fingerprint: string; serial: string; replay: boolean; reissue: boolean; removedAt?: number } };
 
 /**
  * @param deps.tokenStore - TokenStore (join entries)
@@ -157,6 +159,8 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       logDebug(`cores/join refused for coreId ${JSON.stringify(r.coreId)} from ${consumerIp ?? 'unknown ip'}: token unknown`);
       return errResponse(401, 'join-refused', 'join request refused');
     }
+    // Closed by `remove-core`: its keys are blanked, so never let the MAC check run on them.
+    if (entry.closedAt != null || entry.macKey === '' || entry.sealKey === '') return refuse('token closed (the core was removed from the cluster)');
     // Before the MAC, so a retry of a used token is refused once the token's
     // own lifetime ended, even inside its 10 minutes of retries.
     if (entry.expiresAt <= at) return refuse('token expired');
@@ -250,12 +254,14 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       giveBack();
       throw err;
     }
+    const liftedDeny = issued.liftedDeny ?? null;
     logIssued(`cores/join: node certificate ${issued.cert.fingerprint} (serial ${issued.cert.serial}) issued to coreId ${JSON.stringify(r.coreId)} ` +
-      `from ${consumerIp ?? 'unknown ip'}${reissue ? ' (reissue: certificate only)' : ''}${used.replay ? ' (same request answered again)' : ''}`);
+      `from ${consumerIp ?? 'unknown ip'}${reissue ? ' (reissue: certificate only)' : ''}${used.replay ? ' (same request answered again)' : ''}` +
+      (liftedDeny != null ? ` (a new join of a core removed on ${new Date(liftedDeny.at).toISOString()}: its renewals are allowed again)` : ''));
     return {
       statusCode: 200,
       body: sealed as unknown as Record<string, unknown>,
-      issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay, reissue }
+      issued: { fingerprint: issued.cert.fingerprint, serial: issued.cert.serial, replay: used.replay, reissue, ...(liftedDeny != null ? { removedAt: liftedDeny.at } : {}) }
     };
   }
 

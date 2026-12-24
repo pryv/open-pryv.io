@@ -91,6 +91,23 @@
   file (0600) with a one-hour token of kind `reissue`; the second generates a new key, asks through the join route
   and installs the certificate it gets (a certificate only, no platform secret), then deletes the file. Refused for a
   core without a core-info row or removed from the cluster.
+- **NEW** `bin/bootstrap.js remove-core <coreId> [--ip <ip>] [--force]` (on the CA holder): takes a core out of the
+  cluster, joined or not. Its node certificate is no longer renewed nor reissued; its unused join tokens are revoked
+  and the used ones closed (the request that used a token is never answered again, not even as a retry); its Raft node
+  is removed through this core's rqlite (which passes it to the leader); its core-info row, its DNS name and its IP in
+  `lsc` are removed (an IP another core has stays). Recorded in the platform trail as `admin.cli.cores.removed` (the
+  core id and what each step did; never a token nor an address); refused, nothing done, when this process cannot write
+  the trail. Refused for this core itself and for a core to which accounts are still assigned unless `--force`.
+  Idempotent: when the Raft leader cannot be reached the other steps are done, the Raft one is reported not done (exit
+  status 2) and running the command again finishes it; exit status 3 when every step is done but the trail record
+  could not be written. **What it does not undo**, and says so: the removed host keeps the platform secrets it
+  received at its join (rotate them unless the host is wiped under your control) and its node certificate until its
+  end (at most `cluster.ca.nodeCertDays`, or up to a year for a certificate issued by an earlier release), with which it
+  can still reach a Raft port that admits it: stop it and firewall its address. Its per-core configuration rows stay
+  (`bin/platform-config.js core prune <coreId>`). `revoke-token` on a core whose token was used now points to it.
+- **A core removed can be added again**: `new-core` for the same id (its row is gone, no `--replace`) says it was
+  removed; the first join with that new bundle lifts the removal (the join route logs it and records
+  `liftedRemovalAt` with the accepted join).
 - **Rolling order: upgrade the CA holder first.** Until it runs this release, the other cores' renewal requests get a
   404 and are retried at the next run (a warning only inside the warning window); their earlier one-year certificates
   stay valid meanwhile.

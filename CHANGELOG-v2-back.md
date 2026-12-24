@@ -140,6 +140,25 @@
 - `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
   returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
   `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
+- Removal of a core: `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar, this
+  core's own id, `--ip` not an IP, `issuingCaProblem`, accounts assigned by `getAllUserCores` unless `force`; then
+  `NodeCertLedger.deny`, `TokenStore.closeByCoreId`, `removeRaftNode` (`/nodes?nonvoters` then `DELETE /remove` on
+  this core's rqlite HTTP API with its credentials, object or list form of `/nodes`; never throws, `failed` with the
+  reason), `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP and `--ip`);
+  `removeCoreRecord` (the trail record: core id, deny time, counts, step outcomes, the fingerprints and end of the
+  certificates still valid, never a token or an address) and `removeCoreReport` (the operator's lines). Trail act
+  `admin.cli.cores.removed` (`audit/src/apiMethods/adminOps.ts` `CLI_ACTS`, source `bootstrap-cli`), written through
+  `shellActTrail` (refused before anything when it cannot be written). Exit status 2: a step not done; 3: the record
+  not written.
+- `TokenStore.closeByCoreId`: unused tokens of the core revoked (every kind), used join entries closed (`closedAt`,
+  `answers` at its cap, `macKey` / `sealKey` blanked); `consumeJoin` answers `closed`, `releaseJoin` never reopens a
+  closed entry, and the join handler refuses a closed entry (or one with a blank key) before computing any MAC.
+- `NodeCertLedger.deny` is idempotent (keeps the first time, returns `{ at, already }`); `issue` reports
+  `liftedDeny: { at }` for a `join` of a denied core; the join handler logs it and returns `issued.removedAt`; the join
+  route records `result.liftedRemovalAt`. `cliOps.newCore` returns `removedAt` (the CLI prints it).
+- `DnsRegistration.unregisterNewCore` gains `evenIfJoined` (default false: the existing callers are unchanged): the
+  core-info row whatever its state (refused on an engine without `deleteCoreInfo`), the core's own A record whatever it
+  points at, its IP out of `lsc` unless another core's row has it; `ip` optional with the flag.
 
 ### Operator hardening
 

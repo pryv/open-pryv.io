@@ -26,7 +26,10 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  * - **Denied cores** get no certificate by `renewal`, `reissue` or
  *   `join-replay`. A `join` (the first use of a token the operator issued)
  *   is never refused here and lifts an earlier deny: the operator chose to
- *   add that core again. A `join-replay` (the same join request answered
+ *   add that core again with `new-core` after `remove-core` (the result
+ *   carries `liftedDeny`, which the join route logs and records; `remove-core`
+ *   closed every token of the removed core, so only a token issued after it
+ *   can do this). A `join-replay` (the same join request answered
  *   again, a lost answer) never lifts one: a core removed after its join
  *   cannot get a certificate back by sending its old request again.
  *
@@ -73,7 +76,8 @@ interface LedgerData {
 export type IssueKind = 'join' | 'join-replay' | 'renewal' | 'reissue';
 
 export type IssueResult =
-  | { ok: true; cert: IssuedNodeCert }
+  /** `liftedDeny`: a `join` for a core removed earlier (`remove-core`), with the date of that removal. */
+  | { ok: true; cert: IssuedNodeCert; liftedDeny?: { at: number } }
   | { ok: false; reason: 'denied' | 'node-cert-fork' };
 
 class NodeCertLedger {
@@ -136,23 +140,34 @@ class NodeCertLedger {
         keyHash,
         issuedAt: now
       });
+      const lifted = kind === 'join' && core.denied != null ? { at: core.denied.at } : null;
       if (kind === 'join') core.denied = null;
       data.cores[coreId] = core;
       this._save(data);
-      return { ok: true, cert } as const;
+      return lifted != null ? { ok: true, cert, liftedDeny: lifted } as const : { ok: true, cert } as const;
     });
   }
 
-  /** Stop signing for `coreId` (renewals, reissues and join replays refused until a join). */
-  deny (coreId: string, { now = Date.now() }: { now?: number } = {}): void {
+  /**
+   * Stop signing for `coreId` (renewals, reissues and join replays refused
+   * until a join). Idempotent: a core denied already keeps the date of its
+   * first deny (`already: true`). Returns that date.
+   */
+  deny (coreId: string, { now = Date.now() }: { now?: number } = {}): { at: number; already: boolean } {
     if (!coreId) throw new Error('NodeCertLedger.deny: coreId is required');
-    this._locked(() => {
+    return this._locked(() => {
       const data = this._load();
       prune(data, now);
       const core = data.cores[coreId] ?? { certs: [], denied: null };
+      if (core.denied != null) {
+        data.cores[coreId] = core;
+        this._save(data);
+        return { at: core.denied.at, already: true };
+      }
       core.denied = { at: now };
       data.cores[coreId] = core;
       this._save(data);
+      return { at: now, already: false };
     });
   }
 

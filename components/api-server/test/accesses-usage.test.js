@@ -288,6 +288,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.keys.envelopesRekeyed',
       // the telemetry headers written by the shell tool with --force during a declared change of the key root
       'admin.cli.observability.headersForced',
+      // a core taken out of the cluster by the bootstrap tool on the CA holder
+      'admin.cli.cores.removed',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',
       // the OpenID Connect signing keys of the platform: the rotation acts, over /system and by the shell tool

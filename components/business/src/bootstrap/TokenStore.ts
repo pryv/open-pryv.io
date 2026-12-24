@@ -36,7 +36,8 @@ const require = createRequire(import.meta.url);
  *         "macKey", "sealKey",             (base64, derived from the token's secret, see JoinGrant.ts)
  *         "san": { "ip", "hostname" },     (names of the certificate, fixed at issuance)
  *         "requestHash": null | "<hex>",   (the request that used the token)
- *         "answers": 0                     (answers given to that request: first + retries)
+ *         "answers": 0,                    (answers given to that request: first + retries)
+ *         "closedAt": <epoch ms>           (only once closed by `closeByCoreId`: keys blanked, answers nothing)
  *       },
  *       ...
  *     }
@@ -90,6 +91,12 @@ export interface JoinTokenEntry extends TokenEntry {
   requestHash: string | null;
   /** How many answers were given for that request (the first, then the joining core's retries). */
   answers: number;
+  /**
+   * Set by `closeByCoreId` (`bin/bootstrap.js remove-core`) on a used entry:
+   * the token answers nothing any more, not even its own request again, and
+   * its keys are blanked. Absent on an entry never closed.
+   */
+  closedAt?: number | null;
 }
 
 export type JoinTokenKind = 'join' | 'reissue';
@@ -102,7 +109,12 @@ function isJoinEntry (entry: TokenEntry | undefined): entry is JoinTokenEntry {
 
 export type JoinConsumeResult =
   | { ok: true; replay: boolean }
-  | { ok: false; reason: 'unknown' | 'expired' | 'already-consumed' | 'answer-limit' };
+  | { ok: false; reason: 'unknown' | 'expired' | 'already-consumed' | 'answer-limit' | 'closed' };
+
+/** Whether a join entry was closed (`closeByCoreId`): it answers nothing, whatever its keys. */
+function isClosedJoin (entry: JoinTokenEntry): boolean {
+  return entry.closedAt != null || entry.macKey === '' || entry.sealKey === '';
+}
 
 /** Key of a join entry in the store; a hash key (64 hex characters) never starts so. */
 const JOIN_KEY_PREFIX = 'id:';
@@ -285,6 +297,7 @@ class TokenStore {
       const store = this._load();
       const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
       if (!isJoinEntry(entry)) return { ok: false, reason: 'unknown' };
+      if (isClosedJoin(entry)) return { ok: false, reason: 'closed' };
       if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
       if (entry.consumedAt != null) {
         if (entry.requestHash !== requestHash || now - entry.consumedAt > JOIN_REPLAY_WINDOW_MS) {
@@ -321,6 +334,8 @@ class TokenStore {
       const store = this._load();
       const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
       if (!isJoinEntry(entry) || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
+      // A closed entry stays closed (a core removed while its join was being answered).
+      if (isClosedJoin(entry)) return false;
       if (replay || entry.answers > 1) {
         if (entry.answers <= 1) return false;
         entry.answers -= 1;
@@ -405,6 +420,49 @@ class TokenStore {
       }
       if (count > 0) this._save(store);
       return { usage, count };
+    });
+  }
+
+  /**
+   * For a core removed from the cluster (`bin/bootstrap.js remove-core`),
+   * under one lock: revoke its unused tokens (as `revokeByCoreId`, expired
+   * ones included) and close its used join entries: `closedAt` set, the
+   * answer count at its cap and the derived keys blanked, so the request that
+   * used a token is never answered again (no retry of a lost answer, no
+   * replay). A used entry is kept (`revoke-token` still reports it used).
+   * Returns the usage before, the number revoked, the number of entries
+   * closed now and of those closed before.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  closeByCoreId (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.closeByCoreId: coreId is required');
+    return this._locked(() => {
+      const store = this._load();
+      const usage = usageOf(store, coreId, now);
+      let revoked = 0;
+      let closed = 0;
+      let alreadyClosed = 0;
+      for (const key of Object.keys(store.tokens)) {
+        const e = store.tokens[key];
+        if (e.coreId !== coreId) continue;
+        if (e.consumedAt == null) {
+          delete store.tokens[key];
+          revoked++;
+        } else if (isJoinEntry(e)) {
+          if (isClosedJoin(e)) {
+            alreadyClosed++;
+            continue;
+          }
+          e.closedAt = now;
+          e.answers = JOIN_MAX_ANSWERS;
+          e.macKey = '';
+          e.sealKey = '';
+          closed++;
+        }
+      }
+      if (revoked + closed > 0) this._save(store);
+      return { usage, revoked, closed, alreadyClosed };
     });
   }
 
@@ -525,4 +583,4 @@ function sha256 (s: string): string {
 }
 
 export default TokenStore;
-export { TokenStore };
+export { TokenStore, isClosedJoin };

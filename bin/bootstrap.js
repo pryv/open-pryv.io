@@ -35,6 +35,8 @@
 //   node bin/bootstrap.js list-tokens [--tokens-path <path>]
 //   node bin/bootstrap.js revoke-token <coreId> [--ip <ip>]
 //                                               [--tokens-path <path>]
+//   node bin/bootstrap.js remove-core <coreId> [--ip <ip>] [--force]
+//                                              [--ca-dir <path>] [--tokens-path <path>]
 //   node bin/bootstrap.js promote-core <coreId> [--target-applied-index <n>]
 //                                               [--force]
 //   node bin/bootstrap.js applied-index
@@ -83,6 +85,7 @@ require('@pryv/boiler').init({
       case 'init-ca-holder': await runInitCaHolder(args); break;
       case 'list-tokens': await runListTokens(args); break;
       case 'revoke-token': await runRevokeToken(args); break;
+      case 'remove-core': await runRemoveCore(args); break;
       case 'promote-core': await runPromoteCore(args); break;
       case 'applied-index': await runAppliedIndex(); break;
       default:
@@ -146,6 +149,10 @@ async function runNewCore (args) {
   console.log('  join URL   : ' + result.joinUrl);
   if (result.caHandedTo != null) {
     console.log('  CA dir     : ' + ctx.caDir + ' handed to uid ' + result.caHandedTo + ' (the server signs with it when the core joins)');
+  }
+  if (result.removedAt != null) {
+    console.log('  NOTE       : core ' + args.id + ' was removed with remove-core on ' + new Date(result.removedAt).toISOString() +
+      '; its join with this bundle adds it again (its renewals allowed again; the join route logs and records it).');
   }
   console.log('');
   console.log('The bundle carries no platform secret and no node key: the new core');
@@ -320,6 +327,63 @@ async function runRevokeToken (args) {
   console.log(result.warning);
 }
 
+// Exit statuses of remove-core besides 0 and 1: a step not done (run it
+// again), the platform-trail record not written (every step done).
+const EXIT_STEPS_LEFT = 2;
+const EXIT_RECORD_MISSING = 3;
+
+async function runRemoveCore (args) {
+  if (!args.coreId) throw new Error('remove-core: <coreId> is required');
+  const { cliOps } = require('business/src/bootstrap/index.ts');
+  const shellTrail = require('../components/api-server/src/methods/helpers/shellActTrail.ts');
+  const config = await getConfig();
+  const tokensPath = args['tokens-path'] || config.get('cluster:tokens:path') || DEFAULT_TOKENS_PATH;
+  const caDir = args['ca-dir'] || config.get('cluster:ca:path') || DEFAULT_CA_DIR;
+  const tls = config.get('storages:engines:rqlite:tls');
+  const trustedCaFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
+  const platformDB = await initPlatformDB(config);
+
+  // Recorded in the platform trail, as the other administration acts: refused before anything is done when it cannot be.
+  let plan;
+  try {
+    plan = shellTrail.shellTrailPlan(config, cliOps.REMOVE_CORE_ACT);
+  } catch (err) {
+    plan = { problem: (err && err.message) || String(err) };
+  }
+  if (plan?.problem != null) {
+    throw new Error('remove-core: refused, nothing done: this act is recorded in the platform trail of this core and this process cannot write it: ' +
+      plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
+  }
+
+  const result = await cliOps.removeCore({
+    platformDB,
+    caDir,
+    tokensPath,
+    coreId: args.coreId,
+    ip: args.ip || null,
+    ownCoreId: config.get('core:id') || null,
+    trustedCaFile,
+    rqliteBaseUrl: config.get('storages:engines:rqlite:url') || 'http://localhost:4001',
+    authHeader: rqliteAuthHeader(config),
+    force: args.force === true
+  });
+
+  console.log(`remove-core ${args.coreId}:`);
+  for (const line of cliOps.removeCoreReport(result)) console.log(line);
+
+  let recorded = true;
+  if (plan != null) {
+    try {
+      await shellTrail.writeShellRecord(plan, 'bootstrap-cli', cliOps.removeCoreRecord(result));
+    } catch (err) {
+      recorded = false;
+      console.error('remove-core: the platform-trail record of this act was not written: ' + ((err && err.message) || err));
+    }
+  }
+  if (!result.complete) await exitOnceWritten(EXIT_STEPS_LEFT);
+  if (!recorded) await exitOnceWritten(EXIT_RECORD_MISSING);
+}
+
 async function runPromoteCore (args) {
   if (!args.coreId) throw new Error('promote-core: <coreId> is required');
   const { cliOps } = require('business/src/bootstrap/index.ts');
@@ -420,9 +484,12 @@ function parseArgs (argv) {
     'init-ca-holder': ['ca-dir', 'tls-dir', 'no-write-config'],
     'list-tokens': ['tokens-path'],
     'revoke-token': ['ip', 'tokens-path'],
+    'remove-core': ['ip', 'ca-dir', 'tokens-path', 'force'],
     'promote-core': ['target-applied-index', 'force'],
     'applied-index': []
   };
+  // The commands whose first argument is a core id.
+  const TAKES_CORE_ID = ['revoke-token', 'remove-core', 'promote-core', 'reissue-cert'];
   const out = { command: null };
   const positional = [];
   const flags = [];
@@ -452,12 +519,11 @@ function parseArgs (argv) {
     if (refused.length > 0) {
       throw new Error(refused.map((f) => '--' + f).join(', ') + ': not an option of ' + out.command + ' (see --help)');
     }
-    const takesCoreId = out.command === 'revoke-token' || out.command === 'promote-core' || out.command === 'reissue-cert';
-    if (positional.length > (takesCoreId ? 2 : 1)) {
-      throw new Error(out.command + ': unexpected argument ' + JSON.stringify(positional[takesCoreId ? 2 : 1]));
+    if (positional.length > (TAKES_CORE_ID.includes(out.command) ? 2 : 1)) {
+      throw new Error(out.command + ': unexpected argument ' + JSON.stringify(positional[TAKES_CORE_ID.includes(out.command) ? 2 : 1]));
     }
   }
-  if (out.command === 'revoke-token' || out.command === 'promote-core' || out.command === 'reissue-cert') out.coreId = positional[1] || null;
+  if (TAKES_CORE_ID.includes(out.command)) out.coreId = positional[1] || null;
   return out;
 }
 
@@ -477,13 +543,16 @@ function printUsage (stream = process.stderr) {
   node bin/bootstrap.js list-tokens [--tokens-path <path>]
   node bin/bootstrap.js revoke-token <coreId> [--ip <ip>]
                                               [--tokens-path <path>]
+  node bin/bootstrap.js remove-core <coreId> [--ip <ip>] [--force]
+                                             [--ca-dir <path>] [--tokens-path <path>]
   node bin/bootstrap.js promote-core <coreId> [--target-applied-index <n>]
                                               [--force]
   node bin/bootstrap.js applied-index
 
 Flags:
   --id              new core's identifier (required for new-core)
-  --ip              new core's public IP   (required for new-core; optional for revoke-token)
+  --ip              new core's public IP   (required for new-core; optional for revoke-token;
+                     for remove-core, an IP to take out of lsc besides its row's)
   --url             explicit core.url for the new core (DNSless multi-core)
   --hosting         hosting region label, surfaced in /reg/hostings
   --out             bundle output path (default: ./bootstrap-<id>.json.age); for
@@ -504,7 +573,8 @@ Flags:
   --target-applied-index
                     promote-core: the target's applied Raft index, printed by
                      \`applied-index\` run on the target
-  --force           promote-core: override the reachability / caught-up / 2-voter guards
+  --force           promote-core: override the reachability / caught-up / 2-voter guards;
+                     remove-core: remove a core to which accounts are still assigned
   --no-write-config init-ca-holder: do not merge rqlite.tls.* into override-config
   --tokens-path     token-store JSON file (default: /var/lib/pryv/bootstrap-tokens.json
                      or cluster.tokens.path)
@@ -558,9 +628,24 @@ revoke-token:
   Revokes the unused join tokens of a core id and, with --ip, removes the
   pre-registration. For a bundle of version 8 whose token was not used, that
   is the whole back-out: the bundle carries no secret and no key. It does
-  not undo a join (a token already used), nor invalidate the secrets or the
-  node certificate a bundle of the earlier form (version 7 or below, issued
-  by an earlier release) carries; it says which case applies. See "If a
-  bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.
+  not undo a join (a token already used: see remove-core), nor invalidate
+  the secrets or the node certificate a bundle of the earlier form (version
+  7 or below, issued by an earlier release) carries; it says which case
+  applies. See "If a bundle may have been exposed" in SINGLE-TO-MULTIPLE.md.
+
+remove-core:
+  Run on the CA holder to take a core out of the cluster, joined or not:
+  its node certificate is no longer renewed nor reissued, its join tokens
+  are revoked (unused) or closed (used: never answered again), its Raft node
+  is removed through this core's rqlite, and its core-info row, its DNS
+  name and its IP in lsc are removed. Recorded in the platform trail
+  (admin.cli.cores.removed). Refused for this core itself, and for a core
+  to which accounts are still assigned unless --force. Idempotent: run it
+  again when a step was not done (exit status 2, e.g. the Raft leader could
+  not be reached); exit status 3: every step done, the trail record not
+  written. It does not undo what the removed host holds: the platform
+  secrets (rotate them unless it is wiped under your control) and its node
+  certificate until its end (at most cluster.ca.nodeCertDays). A later
+  new-core for the same id adds it again (its join lifts the removal, logged).
 `);
 }
