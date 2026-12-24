@@ -161,28 +161,74 @@ describe('[SDCU] wrong-core check while the platform store does not answer (a co
     return platform;
   }
 
-  it('[SDCU1] an account of this core\'s users index passes on; another name, or any name outside a start on the boot cache, gets the store error (503)', async () => {
+  const START = { PRYV_STORE_DOWN_START: '2026-12-23T10:00:00.000Z' };
+  let previous = null;
+  let warnings = [];
+  /** The fallback's inputs: the worker environment `env`, an index holding `local` (or throwing). */
+  function deps (env, lookup = async (name) => name === 'local' ? 'user-id-of-local' : null) {
+    warnings = [];
+    const p = checkUserCore._setStoreDownFallbackForTests({ env: () => env, localUserId: lookup, warn: (m) => warnings.push(m) });
+    if (previous == null) previous = p;
+  }
+  afterEach(() => { if (previous != null) checkUserCore._setStoreDownFallbackForTests(previous); previous = null; });
+
+  it('[SDCU1] a worker of a start on the boot cache: an account of this core\'s users index passes on (one warning); another name gets the store error (503)', async () => {
     checkUserCore._setPlatformForTests(downPlatform());
-    const asked = [];
-    const previous = checkUserCore._setStoreDownFallbackForTests(async (name) => { asked.push(name); return name === 'local'; });
-    try {
-      assert.equal((await run(request('local'))).nextArg, undefined, 'served here');
-      const other = await run(request('elsewhere'));
-      assert.equal(other.nextArg?.name, 'RqliteNoAnswerError');
-      assert.deepEqual(asked, ['local', 'elsewhere']);
-      // an error that is not a missing answer is never covered
-      const platform = makePlatform({});
-      platform.getUserCoreForRouting = async () => { throw new Error('rqlite SQL error'); };
-      checkUserCore._resetPlatformCache();
-      checkUserCore._setPlatformForTests(platform);
-      assert.match((await run(request('local'))).nextArg?.message ?? '', /SQL error/);
-    } finally {
-      checkUserCore._setStoreDownFallbackForTests(previous);
-    }
-    // the default: not a worker of a core started on its boot cache (no PRYV_STORE_DOWN_START)
+    deps(START);
+    assert.equal((await run(request('local'))).nextArg, undefined, 'served here');
+    assert.equal((await run(request('local'))).nextArg, undefined);
+    assert.equal(warnings.length, 1, 'one warning per worker');
+    assert.match(warnings[0], /served without the placement read/);
+    assert.equal((await run(request('elsewhere'))).nextArg?.name, 'RqliteNoAnswerError');
+    // an error that is not a missing answer is never covered
+    const platform = makePlatform({});
+    platform.getUserCoreForRouting = async () => { throw new Error('rqlite SQL error'); };
     checkUserCore._resetPlatformCache();
+    checkUserCore._setPlatformForTests(platform);
+    assert.match((await run(request('local'))).nextArg?.message ?? '', /SQL error/);
+  });
+
+  it('[SDCU2] the gate: outside a start on the boot cache (no variable, a garbage one), or when the index lookup fails, the store error (503) for a local account too', async () => {
+    for (const [what, env, lookup] of [
+      ['no variable', {}, undefined],
+      ['an empty variable', { PRYV_STORE_DOWN_START: '' }, undefined],
+      ['a garbage variable', { PRYV_STORE_DOWN_START: 'not-a-date' }, undefined],
+      ['the lookup throws', START, async () => { throw new Error('index down'); }]
+    ]) {
+      checkUserCore._resetPlatformCache();
+      checkUserCore._setPlatformForTests(downPlatform());
+      deps(env, lookup);
+      assert.equal((await run(request('local'))).nextArg?.name, 'RqliteNoAnswerError', what);
+    }
+  });
+
+  it('[SDCU3] the fallback ends in a worker at its first answered routing read: a later no-answer gives the store error; an answer naming another core is a 421 for a local name', async () => {
+    let down = true;
+    const platform = makePlatform({ local: 'core-b' });
+    const answered = platform.getUserCoreForRouting;
+    platform.getUserCoreForRouting = async (name) => {
+      if (down) throw Object.assign(new Error('rqlite query got no result'), { name: 'RqliteNoAnswerError' });
+      return await answered(name);
+    };
+    checkUserCore._setPlatformForTests(platform);
+    deps(START);
+    assert.equal((await run(request('local'))).nextArg, undefined, 'served while the store does not answer');
+    down = false;
+    const wrong = await run(request('local'));
+    assert.equal(wrong.res.statusCode, 421, 'an answer is never overridden');
+    down = true;
+    checkUserCore._resetPlatformCache();
+    checkUserCore._setPlatformForTests(platform);
+    platform.peekUserCoreForRouting = () => undefined;
+    assert.equal((await run(request('local'))).nextArg?.name, 'RqliteNoAnswerError', 'off for good in this worker');
+  });
+
+  it('[SDCU4] a name the fallback refuses counts as a miss: a flood of unknown names meets the budget (429)', async () => {
     checkUserCore._setPlatformForTests(downPlatform());
-    delete process.env.PRYV_STORE_DOWN_START;
-    assert.equal((await run(request('local'))).nextArg?.name, 'RqliteNoAnswerError');
+    deps(START);
+    for (let i = 0; i < UNKNOWN_NAMES_PER_CLIENT_PER_MINUTE_DEFAULT; i++) {
+      assert.equal((await run(request('nobody' + i))).nextArg?.name, 'RqliteNoAnswerError');
+    }
+    assert.equal((await run(request('nobody-next'))).nextArg?.id, 'too-many-requests');
   });
 });

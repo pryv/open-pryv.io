@@ -33,9 +33,11 @@
   that fails without a verdict is tried again with a growing pause and logged at least every hour. Until the check,
   the master writes nothing to the store (its registration and core-info updates wait for the verdict).
 - While unchecked, every OAuth session and every DPoP-bound access is refused (503: the revoked clients and keys were
-  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check serves
-  the accounts of this core's own users index without the placement read (which needs the store); any other name
-  answers 503.
+  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check of a
+  worker of such a start serves the accounts of this core's own users index (by username) without the placement read
+  (which needs the store), until the store first answers that worker; any other name answers 503. Do not start a core
+  restored from an older copy while the store does not answer (INSTALL.md), and run `bin/reconcile-user-cores.js
+  --dry-run` after such a period.
 - New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
   (wait for the store, then stop). A value that is not a boolean stops the boot. It governs the master's start
   only: a worker restarted while the store does not answer starts without it on every core.

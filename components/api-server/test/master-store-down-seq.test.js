@@ -322,6 +322,14 @@ describe('[SDMS] a core started by bin/master.js while the platform store does n
     proxy.set('up');
     const res0 = await startMaster(multi);
     assert.ok(res0.ready, res0.output);
+    // outside a start on the boot cache (a checked master, its worker replaced during an outage): no fallback, 503
+    proxy.set('dead');
+    const before = core.output().length;
+    process.kill(Number(/API worker w0 started \(pid (\d+)\)/.exec(core.output())[1]), 'SIGKILL');
+    await waitFor('the replacement worker listening', async () => /API worker w1 started/.test(core.output().slice(before)) &&
+      (await fetch('http://127.0.0.1:' + core.port + '/').then((r) => r.status).catch(() => 0)) > 0);
+    assert.equal(await accessInfo(), 503, 'a worker of a checked master serves no account without the placement read');
+    proxy.set('up');
     await stopMaster();
     assert.ok(cache().checked != null);
     proxy.set('dead');

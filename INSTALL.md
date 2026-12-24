@@ -953,8 +953,15 @@ node bin/platform-config.js seed
   unchecked. While unchecked, every OAuth session and every DPoP-bound access is refused (503): the workers never
   read the revoked clients and keys, so they refuse rather than accept a revoked one; personal, app and shared
   accesses are served. On a platform of several cores, where each account call first reads the account's placement
-  in the platform store, a worker of such a start serves the accounts of this core's own users index without that
-  read; any other name answers 503 until the store answers.
+  in the platform store, a worker of such a start serves the accounts of this core's own users index, addressed by
+  their username, without that read (one `[check-user-core]` warning per worker), until the store first answers that
+  worker; any other name, and an alias, answers 503 meanwhile. On such a platform, never start a core whose database
+  or data directory was brought back from an older copy while the platform store does not answer (set
+  `platform.configStore.startWithoutStore: false` on it first, or start it with the store): accounts removed from that
+  core since the copy, whose names another core holds now, would be served from the old copy, with the accesses of
+  that copy, until the store answers. After a period unchecked on a multi-core platform, run
+  `node bin/reconcile-user-cores.js --dry-run` on the core and read its conflicts (names of its users index that the
+  platform routes to another core).
   An external rqlited whose URL is wrong also gives a core that starts and stays unchecked (the URL is not one of
   the key settings): the hourly warning says so. `platform.configStore.startWithoutStore: false` keeps the former
   behaviour of the master on a core: it waits for the store, then stops, until it answers. The switch governs the
