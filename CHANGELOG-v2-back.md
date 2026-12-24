@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### externals: server waits that explain a timeout
+
+- `components/externals/test/lib-js-seq.test.js`: a wait for the spawned API, HFS or backloop.dev proxy that times
+  out names its last outcome (an error code or a status) and appends the server's state and the tail of its two log
+  files, masked (URL credentials, query strings, long tokens: CI logs are public). The suite's before-all hook
+  allows 90 s (was 60 s, below the 80 s of the three waits). For a CI flake of the proxy wait.
+
 ### Start on the boot cache while the platform store does not answer
 
 - `storages/engines/rqlite/src/rqliteProcess.ts`: `waitForStore` (the readiness wait, then, with
