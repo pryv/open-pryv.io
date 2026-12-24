@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### PostgreSQL: a cheaper stream-filter probe
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: the probe of a paged events read with a stream
+  filter (`streamFiltersCheckedPerEvent`) reads only the columns its conditions use in its 1000-row slice (was
+  `SELECT *`), and its decision is kept for a minute (`STREAM_PLAN_CACHE_TTL_MS`, at most 1000 entries per database
+  handle, least recently used out) per tables, account, order, `any` lists, other conditions with their time bounds
+  rounded down to the minute and content / clientData conditions by shape (field, path, operator, number of `in`
+  values rounded up to a power of two), and `skip + limit` rounded up to a power of two (the probe measures for that
+  page size). A failed probe is not kept. Results are unchanged: the decision only picks the plan. Tests
+  [PGPC1]-[PGPC4].
+
 ### Operator hardening
 
 - `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and
