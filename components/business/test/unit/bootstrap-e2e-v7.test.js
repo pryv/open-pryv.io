@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  *   3. Issuing core    → ackHandler verifies and consumes the token; the
  *                        core stays available:false until it starts.
  *
- * No master.js, no rqlited — we run a real `http.createServer` carrying
+ * No master.js, no rqlited: we run a real `http.createServer` carrying
  * the ack route and a shared in-memory PlatformDB so the issuer and the
  * ack endpoint see the same state. The version 8 join is in
  * bootstrap-e2e.test.js.
@@ -83,7 +83,7 @@ function makeFakeDB () {
 
 /**
  * Spin up a tiny http server that mounts the ack handler at
- * /system/admin/cores/ack — mirrors the route wired in api-server's
+ * /system/admin/cores/ack: mirrors the route wired in api-server's
  * routes/system.js but without the full express stack.
  */
 async function startAckServer ({ tokenStore, platformDB, clock = { offsetMs: 0 } }) {
@@ -314,7 +314,7 @@ describe('[BOOTSTRAPE2EV7] bootstrap full flow, a bundle of the earlier form (ve
         log: () => {}
       });
 
-      // Second consume of the stashed copy — same token, should be rejected
+      // Second consume of the stashed copy: same token, should be rejected
       await assert.rejects(
         consumer.consume({
           bundlePath: stash,
@@ -385,7 +385,7 @@ describe('[BOOTSTRAPE2EV7] bootstrap full flow, a bundle of the earlier form (ve
         /authentication failed/
       );
 
-      // Ack endpoint was never hit — consumer rejected before the POST
+      // Ack endpoint was never hit: consumer rejected before the POST
       assert.equal(ackHits, 0);
       // Token still active (operator can retry with correct passphrase)
       assert.equal(tokenStore.listActive().length, 1);
@@ -480,7 +480,7 @@ describe('[BOOTSTRAPE2EV7] bootstrap full flow, a bundle of the earlier form (ve
       const yaml = require('js-yaml');
       const configPath = path.join(configDir, 'bootstrap-config.yml');
       const parsed = yaml.load(fs.readFileSync(configPath, 'utf8'));
-      // certRenewer: false stamped explicitly — the joiner is a materialize-only
+      // certRenewer: false stamped explicitly: the joiner is a materialize-only
       // follower; deriveHostnames uses the explicit false to watch the cluster
       // wildcard instead of the auto-derived per-core hostname.
       assert.deepEqual(parsed.letsEncrypt, { atRestKey: ATKEY, certRenewer: false });
