@@ -1792,8 +1792,12 @@ cluster:
     # certificates of the other cores expire.
     nodeCertDays: 30
     # The CA holder's URL, where this core renews its node certificate.
-    # Written by `bin/master.js --bootstrap` at the join; when unset, the
-    # core-info row of the CA holder (`caHolder: true`) gives it.
+    # Written by `bin/master.js --bootstrap` at the join; tried first, then
+    # the core-info rows marked `caHolder: true`. Its host and port must be
+    # those of the CA holder's `core.url`, `dnsLess.publicUrl` or
+    # `<core.id>.<dns.domain>` (a renewal is signed for that host; another
+    # name is refused). After moving the CA to another core, change or
+    # remove it on the cores joined through the former holder.
     url: null
   tokens:
     path: /var/lib/pryv/bootstrap-tokens.json     # one-time join-token store

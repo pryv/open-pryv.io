@@ -598,8 +598,12 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // node key (its own credential, never the admin key: the gate lets it
   // through, see system-permissions.ts; business/src/bootstrap/certRenewHandler.ts).
   // Refusals share one 401 body and are logged, not stored; they count in the
-  // same per-address budget as the join route's (coreJoinBudget.ts). A renewal
-  // is recorded with its core id and the fingerprints and serial.
+  // same per-address budget as the join route's (coreJoinBudget.ts). A
+  // certificate of no cluster CA this core trusts is refused (401, logged at
+  // debug level) before anything else, so a 503 is only ever answered to a
+  // member of this cluster. A renewal is recorded with its core id and the
+  // fingerprints and serial (`repeated: true` for the certificate already
+  // issued for that key, answered again).
   expressApp.post(Paths.System + '/admin/cores/cert', contentType.json, setMethodId('system.cores.cert'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const ip = clientIp(req);
@@ -613,20 +617,21 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       const tokensPath = config.get('cluster:tokens:path') || resolveContext.DEFAULT_TOKENS_PATH;
       const caDir = config.get('cluster:ca:path') || resolveContext.DEFAULT_CA_DIR;
       const ca = new ClusterCA({ dir: caDir });
+      const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
+      const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
       const handle = certRenewHandler.makeHandler({
         platformDB: require('storages').platformDB,
         ca,
         ledger: new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) }),
-        caProblem: () => {
-          const tls = config.get('storages:engines:rqlite:tls') as { caFile?: unknown } | null | undefined;
-          const caFile = tls != null && typeof tls === 'object' && typeof tls.caFile === 'string' && tls.caFile.length > 0 ? tls.caFile : null;
-          return cliOps.issuingCaProblem(ca, caFile);
-        },
+        caProblem: () => cliOps.issuingCaProblem(ca, caFile),
+        // Only a certificate of this cluster gets past the first checks (a core without Raft TLS has none).
+        trustedCa: () => nodeCertRenewer.trustedCaPem(caFile),
         renewContext: () => ({
-          nodeCertDays: resolveContext.resolveContext(config, {}).nodeCertDays,
+          nodeCertDays: nodeCertRenewer.nodeCertDaysOf(config),
           caHosts: nodeCertRenewer.renewalCaHosts(config)
         }),
         log: (msg: string) => logger.warn(msg),
+        logDebug: (msg: string) => logger.debug(msg),
         logFork: (msg: string) => logger.error(msg),
         logIssued: (msg: string) => logger.info(msg)
       });
@@ -636,7 +641,12 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         // Recorded without a subject (the node key is the credential). The core id only once the renewal is accepted.
         setAdminAct(res, {
           target: { coreId: shortText(req.body?.coreId) },
-          result: { certFingerprint: result.issued.fingerprint, certSerial: result.issued.serial, renewedFingerprint: result.issued.parent }
+          result: {
+            certFingerprint: result.issued.fingerprint,
+            certSerial: result.issued.serial,
+            renewedFingerprint: result.issued.parent,
+            ...(result.issued.repeated ? { repeated: true } : {})
+          }
         });
       }
       res.status(result.statusCode).json(result.body);

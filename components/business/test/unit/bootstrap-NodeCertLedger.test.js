@@ -58,22 +58,27 @@ describe('[NCLG] NodeCertLedger', () => {
     const core = ledger.get('core-b');
     assert.equal(core.certs.length, 1);
     assert.deepEqual({ ...core.certs[0], serial: undefined }, {
-      fingerprint: 'FP-k1-1', serial: undefined, notAfter: NOW + 30 * DAY, parent: null, parentNotAfter: null, keyHash: 'k1', issuedAt: NOW
+      fingerprint: 'FP-k1-1', serial: undefined, notAfter: NOW + 30 * DAY, parent: null, parentNotAfter: null, keyHash: 'k1', issuedAt: NOW, root: 'FP-k1-1'
     });
     assert.equal(core.denied, null);
+    assert.equal(core.root, 'FP-k1-1', 'the live root of core-b');
     assert.equal(fs.statSync(ledgerPath).mode & 0o777, 0o600);
     assert.equal(ledger.get('core-x'), null);
   });
 
   // Mutation caught: no fork rule.
-  it('[NCLG3] one child key per parent: the same key is signed again, another key is a fork and is not signed', () => {
+  it('[NCLG3] one child key per parent: the same key gets the certificate already issued, another key is a fork and is not signed', () => {
     const parent = { parent: 'FP-P', parentNotAfter: NOW + 300 * DAY };
-    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1')).ok, true);
-    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1')).ok, true, 'same key again');
+    const first = ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW }, signer('k1'));
+    assert.equal(first.ok, true);
+    const againSigner = signer('k1');
+    const again = ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k1', now: NOW + DAY }, againSigner);
+    assert.deepEqual(again, { ok: true, cert: first.cert, repeated: true }, 'same key again');
+    assert.equal(againSigner.calls(), 0, 'nothing signed again');
     const other = signer('k2');
     assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k2', now: NOW }, other), { ok: false, reason: 'node-cert-fork' });
     assert.equal(other.calls(), 0, 'nothing signed for the fork');
-    assert.equal(ledger.get('core-b').certs.length, 2);
+    assert.equal(ledger.get('core-b').certs.length, 1);
     // the child's own renewal is another parent: a new key is fine there
     const child = ledger.get('core-b').certs[0];
     assert.equal(ledger.issue({ coreId: 'core-b', kind: 'renewal', parent: child.fingerprint, parentNotAfter: child.notAfter, keyHash: 'k3', now: NOW }, signer('k3')).ok, true);
@@ -132,12 +137,13 @@ describe('[NCLG] NodeCertLedger', () => {
     ledger.issue({ coreId: 'core-c', kind: 'join', parent: null, keyHash: 'kc', now: NOW }, signer('kc', { days: 30 }));
     const later = NOW + 60 * DAY; // the children have expired, the parent of core-b's has not
     ledger.deny('core-x', { now: later }); // a write: prunes
-    assert.equal(ledger.get('core-c'), null, 'an expired root is pruned');
+    assert.deepEqual(ledger.get('core-c'), { certs: [], denied: null, root: 'FP-kc-1' }, 'an expired root entry is pruned, the core keeps its root');
     assert.equal(ledger.get('core-b').certs.length, 1, 'kept: its parent can still be presented');
     assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'renewal', ...parent, keyHash: 'k2', now: later }, signer('k2', { now: later })), { ok: false, reason: 'node-cert-fork' });
     const muchLater = NOW + 400 * DAY;
     ledger.deny('core-d', { now: muchLater });
-    assert.equal(ledger.get('core-b'), null, 'pruned once the parent expired too');
+    assert.deepEqual(ledger.get('core-b').certs, [], 'pruned once the parent expired too');
+    assert.equal(ledger.get('core-b').root, 'FP-P', 'the root is kept: no second unknown certificate becomes one');
   });
 
   it('[NCLG9] refuses a file of another version or shape', () => {

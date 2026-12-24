@@ -178,6 +178,8 @@ if (cluster.isPrimary) {
       } else {
         // The options from this core's configuration (shared with bin/keys.js,
         // which starts the rqlited of a core that is not running).
+        // A node certificate renewal cut between its renames is finished first: rqlited cannot start on a mismatched pair.
+        require('../components/business/src/bootstrap/nodeCertRenewer.ts').repairBeforeStart({ config, warn });
         await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(config, log, warn));
       }
     } else {

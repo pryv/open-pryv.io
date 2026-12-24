@@ -62,7 +62,10 @@ export function withFileLock<T> (filePath: string, { lockTimeoutMs, staleLockMs,
 
 /**
  * Write `content` to `filePath` atomically (temp file + rename), mode 0600
- * (or `mode`). The file is new: its modification time is now.
+ * (or `mode`). The file is new: its modification time is now. Its content
+ * is synced to disk before the rename (a power loss leaves the earlier file
+ * or the new one, never an empty one); sync the directory (`fsyncDir`) when
+ * the rename itself must survive one.
  * The writer may run as root (e.g. `docker exec` into a container whose
  * server runs as an unprivileged user): the file is then handed to the owner
  * of its directory, so the server can still read and rewrite it.
@@ -80,8 +83,20 @@ export function writeFileAtomic (filePath: string, content: string, mode: number
       const dirStat = fs.statSync(path.dirname(filePath));
       if (dirStat.uid !== 0) fs.fchownSync(fd, dirStat.uid, dirStat.gid);
     }
+    fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
   fs.renameSync(tmp, filePath);
+}
+
+/** Sync a directory's entries to disk (the renames done in it). Best effort: a platform that cannot open a directory skips it. */
+export function fsyncDir (dir: string): void {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch { /* not supported here */ } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
 }

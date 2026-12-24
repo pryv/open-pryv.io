@@ -179,12 +179,29 @@ export function certTiming (cert: X509Certificate, now: number = Date.now()): Ce
   };
 }
 
+/** The certificates of a PEM text (one or more blocks: a CA rotation trusts the old CA and the new). */
+export function caCertsOf (pemText: string): X509Certificate[] {
+  const blocks = pemText.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  const out: X509Certificate[] = [];
+  for (const pem of blocks) {
+    try { out.push(new crypto.X509Certificate(pem)); } catch { /* not a certificate */ }
+  }
+  return out;
+}
+
+/** The CA among `cas` that issued and signed `cert`, or null. */
+export function issuerAmong (cert: X509Certificate, cas: X509Certificate[]): X509Certificate | null {
+  return cas.find((c) => cert.checkIssued(c) && cert.verify(c.publicKey)) ?? null;
+}
+
 /**
  * Check a node certificate this core received (a renewal answer, a reissue)
- * before it is installed: it parses, is issued and signed by `caCertPem`,
- * names exactly `CN=<coreId>`, is for `keyPem` and is valid now (its start up
- * to 5 minutes ahead). The CA certificate of the answer, when given, must be
- * `caCertPem`. Throws `<what> refused: ...`; returns the certificate.
+ * before it is installed: it parses, is issued and signed by one of the CA
+ * certificates of `caCertPem` (the file this core trusts, one or more
+ * blocks), names exactly `CN=<coreId>`, is for `keyPem` and is valid now (its
+ * start up to 5 minutes ahead). The CA certificate of the answer, when given,
+ * must be the one that issued it. Throws `<what> refused: ...`; returns the
+ * certificate.
  */
 export function checkReceivedCert ({ certPem, answerCaCertPem, caCertPem, coreId, keyPem, now = Date.now(), what = 'node certificate' }: {
   certPem: unknown; answerCaCertPem?: unknown; caCertPem: string; coreId: string; keyPem: string; now?: number; what?: string
@@ -192,10 +209,11 @@ export function checkReceivedCert ({ certPem, answerCaCertPem, caCertPem, coreId
   const refuse = (message: string): never => { throw new Error(`${what} refused: ${message}`); };
   if (typeof certPem !== 'string') return refuse('no node certificate');
   let cert: X509Certificate;
-  let caCert: X509Certificate;
   try { cert = new crypto.X509Certificate(certPem); } catch { return refuse('the node certificate cannot be read'); }
-  try { caCert = new crypto.X509Certificate(caCertPem); } catch { return refuse('the cluster CA certificate of this core cannot be read'); }
-  if (!cert.checkIssued(caCert) || !cert.verify(caCert.publicKey)) return refuse('the node certificate is not issued by the cluster CA this core trusts');
+  const trusted = caCertsOf(caCertPem);
+  if (trusted.length === 0) return refuse('the cluster CA certificate of this core cannot be read');
+  const caCert = issuerAmong(cert, trusted);
+  if (caCert == null) return refuse('the node certificate is not issued by the cluster CA this core trusts');
   if (cert.subject !== `CN=${coreId}`) return refuse(`the node certificate is not for core ${coreId}`);
   if (!certMatchesKey(certPem, keyPem)) return refuse('the node certificate is not for the key this core generated');
   const from = Date.parse(cert.validFrom);

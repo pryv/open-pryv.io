@@ -31,6 +31,7 @@ const NodeCertLedger = require('./NodeCertLedger.ts').default;
 const DnsRegistration = require('./DnsRegistration.ts');
 const { sha256Fingerprint, renewalsText, RENEWALS_FILE_NAME } = require('./applyBundle.ts');
 const { platformSecretsOf } = require('./resolveContext.ts');
+const { writeFileAtomic } = require('./fileLock.ts');
 const { coreIdProblem, peerUrlProblem } = require('platform/src/coreIdentity.ts');
 
 // PlatformDB handle: passed through to DnsRegistration; read here only for
@@ -297,10 +298,12 @@ const REISSUE_TTL_MS = 60 * 60 * 1000;
  * (expired: down past its end, or the CA holder unreachable that long; or a
  * renewal refused). Mints a one-hour token of kind `reissue` (the names of
  * the certificate fixed now, as `new-core` fixes them: its row's IP, and
- * `<id>.<dns.domain>`) and writes it, with the join URL, to `outPath` (0600).
- * On the core, `bin/bootstrap.js request-cert --token-file <file>` uses it
- * through the join route, which answers a certificate only (no platform
- * secret). Refused for a core without a core-info row, a core the node
+ * `<id>.<dns.domain>`) and writes it, with the join URL, to `outPath` (a new
+ * file, 0600). On the core, `bin/bootstrap.js request-cert --token-file
+ * <file>` uses it through the join route, which answers a certificate only
+ * (no platform secret). The file is in clear: alone, it obtains a node
+ * certificate for that core id until it is used or expires (`revoke-token
+ * <coreId>` cancels it). Refused for a core without a core-info row, a core the node
  * certificate ledger denies, and on a core that does not hold the cluster CA.
  *
  * @param opts.platformDB
@@ -332,8 +335,8 @@ async function reissueCert ({ platformDB, caDir, tokensPath, dnsDomain = null, a
   const minted = new TokenStore({ path: tokensPath }).mintJoin({ coreId, san: { ip, hostname }, ttlMs, kind: 'reissue' });
   const joinUrl = ackUrlBase.replace(/\/+$/, '') + JOIN_PATH;
   const ticket = { version: 1, kind: 'reissue', coreId, joinUrl, joinToken: minted.token, expiresAt: minted.expiresAt };
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, JSON.stringify(ticket, null, 2) + '\n', { mode: 0o600 });
+  // A new file (0600), never written through an existing one or a link at that path: it is a credential until used.
+  writeFileAtomic(outPath, JSON.stringify(ticket, null, 2) + '\n', 0o600);
   return { outPath, joinUrl, expiresAt: minted.expiresAt };
 }
 

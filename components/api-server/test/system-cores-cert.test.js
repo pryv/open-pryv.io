@@ -23,6 +23,7 @@ const require = createRequire(import.meta.url);
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const timestamp = require('unix-timestamp');
 const { injectTestConfigSnapshot } = require('test-helpers');
 const { ClusterCA, NodeKey, CertRenewal, NodeCertLedger, nodeCertRenewer } = require('business/src/bootstrap/index.ts');
@@ -51,7 +52,11 @@ describe('[SCCR] node certificate renewal: POST /system/admin/cores/cert', funct
     ca.ensure();
     const tokensPath = path.join(tmp, 'tokens.json');
     ledger = new NodeCertLedger({ path: NodeCertLedger.pathFor(tokensPath) });
-    restoreConfig = injectTestConfigSnapshot({ cluster: { ca: { path: ca.dir, nodeCertDays: 30 }, tokens: { path: tokensPath } } });
+    // The CA this core's rqlited trusts (only the route reads it here): a certificate of no CA in it is refused first.
+    restoreConfig = injectTestConfigSnapshot({
+      cluster: { ca: { path: ca.dir, nodeCertDays: 30 }, tokens: { path: tokensPath } },
+      storages: { engines: { rqlite: { tls: { caFile: ca.caCertPath } } } }
+    });
     // A request is signed for one of this core's names.
     const host = nodeCertRenewer.renewalCaHosts(config)[0];
     assert.ok(host != null, 'this test core has a public URL');
@@ -128,11 +133,36 @@ describe('[SCCR] node certificate renewal: POST /system/admin/cores/cert', funct
   it('[SCCR3] one child key per certificate: the same key again is answered, another key for the certificate already renewed is refused', async () => {
     await coreJoinBudget.clear();
     assert.equal((await post(renewal())).status, 200, 'the same key again (a lost answer)');
+    assert.equal(ledger.get(coreId).certs.length, 1, 'the certificate already issued, answered again');
     const fork = await post(renewal({ csrPem: k3.csrPem }));
     assert.equal(fork.status, 401);
     assert.deepEqual(fork.body, REFUSED);
     assert.ok(ledger.get(coreId).certs.every((c) => c.keyHash === ledger.get(coreId).certs[0].keyHash), 'no certificate for the other key');
     await coreJoinBudget.clear();
+  });
+
+  it('[SCCR5] a certificate of no cluster CA this core trusts, on a core that cannot sign: the counted 401 (never a 503), then 429 past the budget', async () => {
+    await coreJoinBudget.clear();
+    const restore = injectTestConfigSnapshot({ cluster: { ca: { path: path.join(tmp, 'no-ca-here') } } });
+    try {
+      // Self-signed for the core id, its own signature valid: it proves possession of its key only.
+      const dir = fs.mkdtempSync(path.join(tmp, 'self-'));
+      fs.writeFileSync(path.join(dir, 'k.pem'), k3.keyPem, { mode: 0o600 });
+      execFileSync('openssl', ['req', '-x509', '-new', '-key', path.join(dir, 'k.pem'), '-subj', '/CN=' + coreId, '-days', '2', '-out', path.join(dir, 'c.pem')], { stdio: 'ignore' });
+      const own = fs.readFileSync(path.join(dir, 'c.pem'), 'utf8');
+      const body = CertRenewal.createRenewalRequest({ coreId, certPem: own, keyPem: k3.keyPem, csrPem: k2.csrPem, caUrl });
+      for (let i = 0; i < coreJoinBudget.REFUSALS_PER_WINDOW; i++) {
+        const res = await post(body);
+        assert.equal(res.status, 401, `request ${i + 1}: ` + JSON.stringify(res.body));
+        assert.deepEqual(res.body, REFUSED);
+      }
+      const spent = await post(body);
+      assert.equal(spent.status, 429);
+      assert.equal(spent.body.error.id, 'too-many-attempts');
+    } finally {
+      restore();
+      await coreJoinBudget.clear();
+    }
   });
 
   // The listing of these fields (GET /system/admin/cores) is [MCNC1] in reg-multicore.test.js.

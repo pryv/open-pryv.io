@@ -116,7 +116,20 @@
   route's refusal budget): checks in order (shape; the current certificate's subject and validity; the signature for
   one of this core's hosts, `nodeCertRenewer.renewalCaHosts`; the time; the CA usable; the chain to this CA; the
   core-info row; the request) then `issueRenewal` (names from the current certificate, parent its fingerprint) through
-  `NodeCertLedger` (`kind: 'renewal'`); a `node-cert-fork` refusal is logged at error level.
+  `NodeCertLedger` (`kind: 'renewal'`); a `node-cert-fork` or `node-cert-superseded` refusal is logged at error
+  level (`identityRefusalLine`). Review fixes: the first check, before any other, is the chain of the current
+  certificate to one of the CA certificates of `storages.engines.rqlite.tls.caFile` (`trustedCa`; none without Raft
+  TLS): a refusal there is a counted 401 logged at debug, so an unauthenticated caller never reaches the 503 nor a
+  warning line; `renewContext` reads `cluster.ca.nodeCertDays` only (`nodeCertRenewer.nodeCertDaysOf`), not the whole
+  bootstrap context. `CertRenewal.caCertsOf` / `issuerAmong`: a trusted CA file of several certificates is read
+  whole (`checkReceivedCert` too).
+- `NodeCertLedger`, review fixes: one live line of certificates per core id. Each entry records the root it descends
+  from and each core its live root (`root`: the certificate of its last join or reissue, kept when every entry is
+  pruned); a renewal from another root, or a second certificate unknown to the ledger for one core id, is refused as
+  `node-cert-superseded`; a join replay is refused once a later join or reissue moved the root (`rootForRenewal`,
+  `acceptsUnknownRoot`, `liveJoinOfKey`, `setLiveRoot`). A renewal keeps its certificate (public) in its entry: the
+  same key asking again for the same parent gets it back while less than a third of its lifetime has passed
+  (`repeated`), with no new signature and no new entry.
 - `business/src/bootstrap/nodeCertRenewer.ts` (new), started from `bin/master.js` (`startFromConfig`): runs when
   `storages.engines.rqlite.tls` is the bootstrap layout (`bootstrapLayout`); status line at boot, first run 15 to 30 s
   later, then every 12 h plus or minus an hour. `renewOnce`: finishes an interrupted install, renews when the key is not
@@ -131,6 +144,16 @@
   error; the core-info row's `nodeCertNotAfter` updated. `completeInterruptedInstall` / `interruptedInstallProblem`
   for an install cut between its renames. `coreInfoCertFields` (`nodeCertNotAfter`, `caHolder`, `caUrl`) written by
   `Platform.registerSelf`; `CoreInfo` declares the three fields (both platform engines store the row's JSON whole).
+- `nodeCertRenewer`, review fixes: `repairBeforeStart`, called by `bin/master.js` right before it spawns rqlited
+  (guarded, never stops the boot), finishes an install cut between its renames; `completeInterruptedInstall` removes a
+  left `node.crt.next` that is not of the trusted CA for this core id. `installNodeCert` syncs the directory before and
+  after the renames (`fileLock.fsyncDir`; `writeFileAtomic` now syncs each file before its rename) and records
+  `keyGeneratedHere: true` only once the new key is in place. The CA holder URLs are tried in turn (`caHolderUrls`:
+  `cluster.ca.url`, then each `caHolder` row by id, its `caUrl` through `peerUrlProblem`), moving on at a network
+  error, 404 or 503; transport trust is `tls.getCACertificates('default')` plus the cluster CA (`defaultCaCertificates`).
+  A 401 / 403, a refusal on the CA holder itself and "no CA holder known" are warnings at once. `startFromConfig`
+  never throws. `requestCert` keeps the pair the master's renewer installed for the same new key meanwhile.
+  `cliOps.reissueCert` writes the ticket with `writeFileAtomic` (a new file, never through a link).
 - Reissue: `TokenStore` join entries of kind `reissue` (`mintJoin({ kind })`; `getJoin`, `consumeJoin`,
   `releaseJoin` take both kinds; counted as join tokens by `usageByCoreId`); the join handler answers a reissue token
   with `{ kind: 'reissue', certPem, caCertPem }` (no secret read or sent), through the ledger as `reissue` (refused
