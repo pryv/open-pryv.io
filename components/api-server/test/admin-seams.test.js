@@ -40,7 +40,7 @@ describe('[ADSM] administration seams: inert until filled', function () {
 
   it('[ADSM1] default-config.yml holds the new keys with neutral defaults', () => {
     const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
-    assert.deepEqual(defaults.platform.configStore, { ignore: false, localOnly: [], secrets: true });
+    assert.deepEqual(defaults.platform.configStore, { ignore: false, localOnly: [], secrets: true, startWithoutStore: true });
     assert.deepEqual(defaults.portal.customCapabilities, []);
     assert.deepEqual(defaults.oauth.developerTerms, { url: null, version: null });
     assert.deepEqual(defaults.oauth.clientRegistration.limits, { appsPerAccount: 20, creationsPerDay: 5 });

@@ -34,6 +34,7 @@ const { buildAdapterIngress, attachAdapterContinueCheck, adapterAddressingFor } 
 const { getPlatform } = require('platform');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('business/src/acme/certUtils.ts');
 const { loadStoreConfigAndReaders } = require('./storeConfigBoot.ts');
+const { isPlatformUnreachable } = require('storages/interfaces/platformStorage/noAnswer.ts');
 type ApiSurface = { register: (...args: unknown[]) => void; getMethodKeys?: () => string[] };
 type AppInstance = {
   api: ApiSurface;
@@ -51,6 +52,11 @@ type HttpsOptions = { key: Buffer; cert: Buffer; ca?: Buffer[] };
 
 let app: AppInstance;
 
+/** A failure of the platform store to answer, in a process that may start without it (storages.init). */
+function storeDidNotAnswer (err: unknown): boolean {
+  return require('storages').platformStoreAtInit().mayNotAnswer === true && isPlatformUnreachable(err);
+}
+
 /**
  * Server class for api-server process. To use this, you would:
  *
@@ -61,6 +67,21 @@ class Server {
   logger!: Logger;
   config!: BoilerConfig;
   httpsServer: HttpsLike | undefined;
+  #startedWithoutStoreSent = false;
+
+  /**
+   * This worker started while the platform store did not answer and left out
+   * what needs it (the registration, the hosted sites, the adapter routes):
+   * told once to the master, which restarts its workers once the store
+   * answers (`bin/master.js`).
+   */
+  startedWithoutStore (): void {
+    if (this.#startedWithoutStoreSent) return;
+    this.#startedWithoutStoreSent = true;
+    if (typeof process.send === 'function') {
+      try { process.send({ type: 'store-down-worker' }); } catch { /* no master */ }
+    }
+  }
 
   async start () {
     this.logger = getLogger('server');
@@ -112,12 +133,25 @@ class Server {
     // left out on this core instead, its name withheld (neither advertised nor
     // taken for a site here: the account that holds it keeps its host).
     const platform = await getPlatform();
-    if (platformEarly) await platform.registerSelf();
+    if (platform.registrationDeferred) this.startedWithoutStore();
+    if (platformEarly && !platform.registrationDeferred) await platform.registerSelf();
     // The username-rewriter (expressApp.ts) skips the platform's names: keep
     // them current, so a DNS record written on another core is learnt within
     // the interval (unref'd timer, a failed read keeps the previous names).
     if (usernameInHost(config)) platform.startPlatformNamesRefresh();
-    const served = await hostedSitesToServe(config, await getUsersRepository(), platform);
+    // Started while the platform store does not answer (a worker may: see
+    // storages.init): the checks that read it cannot run, so the hosted sites
+    // and the adapter routes are not served by this worker (never served
+    // unchecked); the master restarts its workers once the store answers.
+    let served: Awaited<ReturnType<typeof hostedSitesToServe>>;
+    try {
+      served = await hostedSitesToServe(config, await getUsersRepository(), platform);
+    } catch (err) {
+      if (!storeDidNotAnswer(err)) throw err;
+      this.logger.warn('the hosted site checks need the platform store, which does not answer: no hosted site is served by this worker until it is restarted');
+      served = { problems: [], dropped: new Map(), sites: new Map(), guardedSites: new Set() } as unknown as typeof served;
+      this.startedWithoutStore();
+    }
     if (served.problems.length > 0) {
       throw new Error('Hosted sites cannot be served: ' + served.problems.join('; '));
     }
@@ -130,7 +164,14 @@ class Server {
     // written again when they differ (a withheld name, a new row site, a
     // stale name, also without a master).
     withholdSiteNames(served.dropped.keys());
-    await republishSiteNames(platform, config);
+    if (!platform.registrationDeferred) {
+      try {
+        await republishSiteNames(platform, config);
+      } catch (err) {
+        if (!storeDidNotAnswer(err)) throw err;
+        this.startedWithoutStore();
+      }
+    }
     // The dispatcher logs each site it serves, with the guarded ones marked.
     const sitesDispatch = buildHostedSitesIngress({
       sites: served.sites,
@@ -170,9 +211,19 @@ class Server {
     }
     let toAdapters = toSites;
     let adaptersDispatch: { refuseBeforeContinue: unknown } | null = null;
+    let adapterProblems: string[] = [];
+    if (adapterRoutes.size > 0) {
+      try {
+        adapterProblems = await checkAdapterRoutesAtBoot(adapterRoutes, await getUsersRepository());
+      } catch (err) {
+        if (!storeDidNotAnswer(err)) throw err;
+        this.logger.warn('the adapter route check needs the platform store, which does not answer: no adapter route is served by this worker until it is restarted');
+        adapterRoutes.clear();
+        this.startedWithoutStore();
+      }
+    }
     if (adapterRoutes.size > 0) {
       // Every route served has its upstream in this core's files: a problem stops the boot.
-      const adapterProblems = await checkAdapterRoutesAtBoot(adapterRoutes, await getUsersRepository());
       if (adapterProblems.length > 0) {
         throw new Error('Adapter routes cannot be served: ' + adapterProblems.join('; '));
       }

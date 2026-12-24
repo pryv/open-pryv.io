@@ -281,6 +281,23 @@ describe('[RQNA] rqlite writes without a result', () => {
     await assert.rejects(db.init(), /disk I\/O error/);
     assert.equal(calls, 1);
   });
+
+  it('[DBNL1] init in a process that may start without the store: false within its wait on no answer or no connection; true when answered; credentials or SQL refused still throw', async () => {
+    answer([503]);
+    const started = Date.now();
+    assert.equal(await db.init({ mayNotAnswer: true, waitMs: 200 }), false);
+    assert.ok(Date.now() - started < 2000);
+    global.fetch = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); };
+    assert.equal(await db.init({ mayNotAnswer: true, waitMs: 100 }), false);
+    // without the option a refused connection is thrown as before
+    await assert.rejects(db.init(), /fetch failed/);
+    answer([{ results: [{ time: 0.1 }] }]);
+    assert.equal(await db.init({ mayNotAnswer: true, waitMs: 100 }), true);
+    answer([401]);
+    await assert.rejects(db.init({ mayNotAnswer: true, waitMs: 100 }), { name: 'RqliteAuthError' });
+    answer([{ results: [{ error: 'disk I/O error' }] }]);
+    await assert.rejects(db.init({ mayNotAnswer: true, waitMs: 100 }), /disk I\/O error/);
+  });
 });
 
 // Reads that tolerate a short delay may be answered by this node's own copy

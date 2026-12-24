@@ -160,8 +160,19 @@ export const CLEAR_INTEGRITY_PENDING_MESSAGE = '[access-tokens-at-rest] access i
  * the platform store of this process and its configuration. The master runs
  * it before the schema migrations (`applyOrAnnounce`: some seal or hash rows
  * with keys derived from the root) and again here, a read that then matches.
+ * Answers the state of the comparison (`match`, `unreadable`, `no-root`: only
+ * `match` compared the root with the platform's), also kept for
+ * `lastKeyRootCheckState` (the boot cache's mark is written on `match` only).
  */
-export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (msg: string) => void): Promise<void> {
+let lastKeyRootState: string | null = null;
+
+/** The state the last `defaultKeyRootGuard` of this process answered (null: none ran, or it threw). */
+export function lastKeyRootCheckState (): string | null {
+  return lastKeyRootState;
+}
+
+export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (msg: string) => void): Promise<string> {
+  lastKeyRootState = null;
   // Loaded here, not at the top: the storages barrel loads this module.
   const { getConfigSync } = await import('@pryv/boiler');
   const { keyRootAtBoot } = await import('business/src/keys/keyRootGuard.ts');
@@ -173,11 +184,21 @@ export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (ms
     const { getAPIVersion } = await import('middleware/src/project_version.ts');
     release = String(await getAPIVersion());
   } catch { /* the progress row then names no release */ }
-  await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release });
+  const { dropCacheOfFormerRoot, revokeCheckedStart } = await import('business/src/platformConfig/bootCache.ts');
+  const cacheConfig = config as unknown as Parameters<typeof dropCacheOfFormerRoot>[0];
+  let state: string;
+  try {
+    state = (await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release })).state;
+  } catch (err) {
+    // A refused root: the boot cache keeps no mark of a checked start, so the next start needs the store too.
+    if ((err as Error)?.name === 'KeyRootMismatchError') revokeCheckedStart(cacheConfig);
+    throw err;
+  }
   // The boot cache was read before the store, so before this row: one signed under a key root the row no longer
   // records (after a finished change) is dropped now, before any worker is forked.
-  const { dropCacheOfFormerRoot } = await import('business/src/platformConfig/bootCache.ts');
-  dropCacheOfFormerRoot(config as unknown as Parameters<typeof dropCacheOfFormerRoot>[0]);
+  dropCacheOfFormerRoot(cacheConfig);
+  lastKeyRootState = state;
+  return state;
 }
 
 /**

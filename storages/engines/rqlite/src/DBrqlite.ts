@@ -18,6 +18,7 @@ import type {
 import { anyCaseLikePattern, TRIMMED_CHARS } from '../../../interfaces/platformStorage/anyCase.ts';
 import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKey.ts';
 import { keyPrefixUpperBound } from '../../../interfaces/platformStorage/keyPrefix.ts';
+import { isConnectionFailure } from '../../../interfaces/platformStorage/noAnswer.ts';
 import { authRefusedMessage, basicAuthHeader } from './auth.ts';
 
 // Rows of the `keyValue` table (key TEXT, value TEXT); the integrity check
@@ -255,18 +256,33 @@ class DBrqlite {
     this.#lastAnswerAt = Date.now();
   }
 
-  async init () {
-    // A cluster still electing its leader answers no write: wait for it, a
-    // process starting meanwhile must not fail at once.
-    const deadline = Date.now() + this.initWaitMs;
+  /**
+   * Creates the table when absent. A cluster still electing its leader
+   * answers no write: waits for it (`initWaitMs`), a process starting
+   * meanwhile must not fail at once. Answers true.
+   *
+   * `opts.mayNotAnswer` (a process starting while the store does not answer,
+   * on a platform that already ran, so the table exists): waits `waitMs`
+   * (default `initWaitMs`) and answers false instead of throwing when the
+   * store gave no answer; a refused or reset connection counts as no answer
+   * here and only here (the statement is idempotent). Credentials refused, an
+   * SQL error or any other failure still throw.
+   */
+  async init (opts: { mayNotAnswer?: boolean; waitMs?: number } = {}): Promise<boolean> {
+    const deadline = Date.now() + (opts.waitMs ?? this.initWaitMs);
     for (;;) {
       try {
         await this.execute(
           'CREATE TABLE IF NOT EXISTS keyValue (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
         );
-        return;
+        return true;
       } catch (err) {
-        if (!(err instanceof RqliteNoAnswerError) || Date.now() >= deadline) throw err;
+        const noAnswer = err instanceof RqliteNoAnswerError || (opts.mayNotAnswer === true && isConnectionFailure(err));
+        if (!noAnswer) throw err;
+        if (Date.now() >= deadline) {
+          if (opts.mayNotAnswer === true) return false;
+          throw err;
+        }
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }

@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import type { ConfigLike as BoilerConfig } from '@pryv/boiler';
 const require = createRequire(import.meta.url);
 
+const cluster = require('node:cluster');
 const pluginLoader = require('./pluginLoader.ts');
 const internals = require('./internals.ts');
 const { getConfig, getLogger } = require('@pryv/boiler');
@@ -95,15 +96,36 @@ let initializing = false;
 // before `instances` is assembled (engines get it as the `databasePG` internal).
 let _earlyDatabasePG: unknown = null;
 
+/** How long a worker forked by a master started on its boot cache waits for the platform store at its start. */
+const STORE_DOWN_INIT_WAIT_MS = 3000;
+
+/** What the first `init` was told about the platform store (see `init`). */
+let platformInitOpts: { platformStoreMayNotAnswer?: boolean; platformInitWaitMs?: number } = {};
+/** Whether the process may go on without the platform store, and whether it answered at init. */
+let platformStoreState: { mayNotAnswer: boolean; answered: boolean } = { mayNotAnswer: false, answered: true };
+
+/**
+ * Whether the platform store answered at `init` (`answered`), and whether
+ * this process may go on without it (`mayNotAnswer`: a worker of a running
+ * master, or a master starting on its boot cache).
+ */
+function platformStoreAtInit (): { mayNotAnswer: boolean; answered: boolean } {
+  return { ...platformStoreState };
+}
+
 /**
  * Initialize all storage subsystems eagerly.
- * Fail-fast if any backing store is down.
+ * Fail-fast if any backing store is down; except the platform store with
+ * `opts.platformStoreMayNotAnswer` (default: in a cluster worker), whose
+ * table is then not created and whose later calls fail until it answers
+ * (`platformStoreAtInit`). `opts.platformInitWaitMs`: how long to wait for it.
  *
  * @param [config] - @pryv/boiler config (fetched if omitted)
  */
-async function init (config?: BoilerConfig) {
+async function init (config?: BoilerConfig, opts: { platformStoreMayNotAnswer?: boolean; platformInitWaitMs?: number } = {}) {
   if (instances || initializing) return;
   initializing = true;
+  platformInitOpts = opts;
   try {
     await _doInit(config);
   } finally {
@@ -195,7 +217,18 @@ async function _doInit (config?: BoilerConfig) {
   const platEngine = pluginLoader.getEngineFor('platformStorage');
   const platModule = pluginLoader.getEngineModule(platEngine);
   const platformDB = platModule.createPlatformDB();
-  await platformDB.init();
+  // A worker of a running master, or a master starting on its boot cache
+  // (`bin/master.js`), may start while the platform store does not answer:
+  // the table exists (the platform already ran), the process goes on. A tool,
+  // a test or any other process fails fast, as before.
+  const mayNotAnswer = platformInitOpts.platformStoreMayNotAnswer ?? (cluster.isWorker === true);
+  const storeDownStart = cluster.isWorker === true && process.env.PRYV_STORE_DOWN_START != null && process.env.PRYV_STORE_DOWN_START !== '';
+  const waitMs = platformInitOpts.platformInitWaitMs ?? (storeDownStart ? STORE_DOWN_INIT_WAIT_MS : undefined);
+  const answered = await platformDB.init(mayNotAnswer ? { mayNotAnswer: true, waitMs } : undefined);
+  platformStoreState = { mayNotAnswer, answered: answered !== false };
+  if (answered === false) {
+    getLogger('storages').warn('the platform store did not answer at start: this process goes on without it (its reads and writes fail until it answers)');
+  }
   validatePlatformDB(platformDB);
 
   // 7.5 AuditStorage (optional: skipped when no engine is configured for auditStorage)
@@ -288,6 +321,8 @@ function reset () {
   }
   instances = null;
   initializing = false;
+  platformInitOpts = {};
+  platformStoreState = { mayNotAnswer: false, answered: true };
   _earlyDatabasePG = null;
   _refreshExports();
   internals.clearAll();
@@ -406,6 +441,7 @@ export {
   runMaintenance,
   isInMaintenance,
   getTokensAtRest,
+  platformStoreAtInit,
   pluginLoader,
   databasePG,
   connection,

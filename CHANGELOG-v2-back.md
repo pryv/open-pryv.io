@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Start on the boot cache while the platform store does not answer
+
+- `storages/engines/rqlite/src/rqliteProcess.ts`: `waitForStore` (the readiness wait, then, with
+  `mayStartWithoutLeader`, `/readyz?noleader` probed after the whole budget: `{ leader: false }`; an external rqlited
+  that never answers too); `start` (option `mayStartWithoutLeader`, honoured only for a node holding Raft state that
+  does not join) and `waitForExternal` answer `{ leader }`.
+- `DBrqlite.init({ mayNotAnswer, waitMs })` answers false on no answer (a refused or reset connection counts there);
+  `storages.init(config, { platformStoreMayNotAnswer, platformInitWaitMs })` (default: in a cluster worker; 3 s for a
+  worker of a master started on its cache, `PRYV_STORE_DOWN_START`), `platformStoreAtInit()`.
+  `platformStorage/noAnswer.ts`: `isConnectionFailure`, `isPlatformUnreachable`.
+- `platformConfig/bootCache.ts`: the mark `checked` (`noteCheckedStart`, `carryCheckedMark`, `revokeCheckedStart`,
+  `bootCacheMark`), the gate `storeDownStartRefusal`; `writeBootCache` writes an empty file at revision 0 instead of
+  removing it. `keys/keyPosture.ts` (new): `keyPostureOf`, an HMAC under a root-derived key of the key settings.
+  `defaultKeyRootGuard` revokes the mark on a `KeyRootMismatchError`.
+- `platformConfig/storeDownStart.ts` (new): the state, the warning, the worker environment, `startRecheck`.
+  `bin/master.js` wires it (the skipped steps, `completeStoreDownStart`, the `store-down-worker` message of a worker
+  that started without the store under a checked master: the workers restarted once the store answers).
+  `masterShutdown.shutdown(signal, exitCode)`.
+- `Platform`: a registration the store does not answer at init is deferred in a process allowed to start without
+  it (`registrationDeferred`, `completeDeferredRegistration`, retried every 5 s). API worker (`server.ts`): hosted
+  sites and adapter routes left out when their checks get no answer.
+- `oauth2/src/revokedClientsCache.ts`, `revokedKeysCache.ts`: fail closed before the first load that succeeded.
+- `platformConfig/localSwitch.ts`: `startWithoutStore`. `admin/setupChecks.ts`: `storeDownStartSince`.
+- boiler: `PRYV_BOILER_LATE_SYNC=1` runs the `lateSync` steps under `skipOverrideConfig` (a test of server processes
+  on their boot cache).
+- Tests: `api-server/test/master-store-down-seq.test.js` ([SDMS1]-[SDMS6], a master through a proxy of the
+  suite's rqlited: up, no leader, connections closed), [BCRC*], [KRSD*], [RQNL*], [DBNL1], [RKFC*], [SCSD1],
+  [MSEC1].
+
 ### Operator hardening
 
 - `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and

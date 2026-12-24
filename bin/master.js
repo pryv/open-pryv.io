@@ -167,7 +167,21 @@ if (cluster.isPrimary) {
       const authFile = rqliteAuthModule.authFilePath(absDataDir);
       if (rqliteAuthModule.removeAuthFile(authFile)) log(`Removed the rqlite credentials file ${authFile}: this core spawns no rqlited`);
     };
+    // A start while the platform store does not answer (the other cores out of
+    // reach, an external rqlited down): on the boot cache, when it carries the
+    // mark of a checked start of this release with the same key settings
+    // (platformConfig/bootCache.ts storeDownStartRefusal). The key root is then
+    // checked as soon as the store answers (platformConfig/storeDownStart.ts).
+    const storeDown = require('../components/business/src/platformConfig/storeDownStart.ts');
+    let storeDownStart = false;
     if (platformEngine === 'rqlite') {
+      const { storeDownStartRefusal, bootCacheState } = require('../components/business/src/platformConfig/bootCache.ts');
+      const storeDownRefusal = storeDownStartRefusal(config);
+      if (storeDownRefusal != null && bootCacheState().present) log(`[platform-config-cache] a start while the platform store does not answer is not possible: ${storeDownRefusal}`);
+      const withRefusal = (err) => {
+        if (storeDownRefusal != null && err instanceof Error) err.message += ` (this core cannot start without the platform store: ${storeDownRefusal})`;
+        return err;
+      };
       // Credentials on the HTTP API (storages.engines.rqlite.auth): sent on
       // every call when a password is set; required by the spawned rqlited
       // unless auth.enforce is false. An external rqlited gets them sent only.
@@ -175,16 +189,24 @@ if (cluster.isPrimary) {
       const rqliteAuth = readAuthConfig(rqliteConfig.auth);
       const cleartext = cleartextCredentialsWarning(rqliteConfig.url || 'http://localhost:4001', rqliteAuth);
       if (cleartext != null) warn(cleartext);
+      let ready;
       if (rqliteConfig.external) {
         removeLeftoverRqliteAuthFile();
         log(`Connecting to external rqlited at ${rqliteConfig.url || 'http://localhost:4001'}` +
           (rqliteAuth != null ? ' (sending HTTP API credentials)' : ''));
-        await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn,
-          rqliteAuth != null ? basicAuthHeader(rqliteAuth) : null);
+        ready = await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn,
+          rqliteAuth != null ? basicAuthHeader(rqliteAuth) : null, { mayStartWithoutLeader: storeDownRefusal == null }).catch((err) => { throw withRefusal(err); });
       } else {
         // The options from this core's configuration (shared with bin/keys.js,
         // which starts the rqlited of a core that is not running).
-        await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(config, log, warn));
+        ready = await rqliteProcess.start({ ...rqliteProcess.startOptionsFromConfig(config, log, warn), mayStartWithoutLeader: storeDownRefusal == null })
+          .catch((err) => { throw withRefusal(err); });
+      }
+      storeDownStart = ready.leader === false;
+      if (storeDownStart) {
+        storeDown.beginStoreDownStart({ warn });
+        // Nothing of the master is written to the store before the key-root verdict (completeStoreDownStart registers it).
+        require('../components/platform/src/index.ts').platform.holdDeferredRegistration();
       }
     } else {
       log(`Platform engine '${platformEngine}' — not starting rqlited`);
@@ -195,7 +217,7 @@ if (cluster.isPrimary) {
     // downstream step (migrations, DNS server, Let's Encrypt,
     // observability) gets platform/DB handles via `require('storages')`
     // and must not be ordering-dependent on any optional block.
-    await require('../storages/index.ts').init(config);
+    await require('../storages/index.ts').init(config, storeDownStart ? { platformStoreMayNotAnswer: true, platformInitWaitMs: 3000 } : {});
 
     // Platform-wide configuration held in the platform store: from here on the
     // master reads the store's values too (what it read above is the floor:
@@ -265,14 +287,23 @@ if (cluster.isPrimary) {
     // When `migrations.autoRunOnStart` is false the runner is still consulted
     // via `status()` so a loud WARNING surfaces any pending migrations: the
     // silent-skip footgun took down a demo deploy on 2026-05-13.
+    //
+    // Started without the platform store: none of it runs (the key-root check
+    // comes first, and some migrations seal or hash rows under keys derived
+    // from the root); the last checked start, of this same release, ran them.
     const autoRunMigrations = config.get('migrations:autoRunOnStart') ?? true;
-    const { createMigrationRunner, applyOrAnnounce } = require('../storages/interfaces/migrations/index.ts');
-    const migrationRunner = await createMigrationRunner({ logger: getLogger('migrations') });
-    await applyOrAnnounce({
-      runner: migrationRunner,
-      logger: { info: log, warn },
-      autoRun: autoRunMigrations
-    });
+    if (storeDownStart) {
+      warn('[migrations] neither run nor announced: this core started without the platform store' +
+        (autoRunMigrations ? ' (the last checked start of this release ran them)' : ' (migrations.autoRunOnStart is false: `node bin/migrate.js status` says what is pending)'));
+    } else {
+      const { createMigrationRunner, applyOrAnnounce } = require('../storages/interfaces/migrations/index.ts');
+      const migrationRunner = await createMigrationRunner({ logger: getLogger('migrations') });
+      await applyOrAnnounce({
+        runner: migrationRunner,
+        logger: { info: log, warn },
+        autoRun: autoRunMigrations
+      });
+    }
 
     // PostgreSQL audit storage: the index of audit records by access
     // (audit_event_streams) is filled before workers serve. The migration
@@ -282,7 +313,7 @@ if (cluster.isPrimary) {
     // until it is, reads of one access's audit trail keep the slower plan.
     {
       const auditStorage = require('../storages/index.ts').auditStorage;
-      if (auditStorage != null && typeof auditStorage.ensureStreamIndex === 'function') {
+      if (auditStorage != null && typeof auditStorage.ensureStreamIndex === 'function' && !storeDownStart) {
         if (autoRunMigrations) {
           // A failure leaves the state incomplete, which the readers handle
           // (the slower plan): it is reported, and the next start resumes.
@@ -305,54 +336,74 @@ if (cluster.isPrimary) {
     // a previous image wrote to after a rollback). A no-op probe otherwise.
     // With autoRunOnStart=false, refuse to start while rows wait for the
     // conversion (every token would be rejected).
-    await require('../storages/interfaces/_shared/tokenProtection.ts').tokensAtRestAtBoot({
-      tokensAtRest: require('../storages/index.ts').getTokensAtRest(),
-      autoRun: autoRunMigrations,
-      log,
-      warn
-    });
+    // Started without the platform store: no key-root check (it waits for the
+    // store) and no conversion; the read-only probe still refuses rows in clear.
+    {
+      const tokenProtection = require('../storages/interfaces/_shared/tokenProtection.ts');
+      try {
+        await tokenProtection.tokensAtRestAtBoot({
+          tokensAtRest: require('../storages/index.ts').getTokensAtRest(),
+          autoRun: storeDownStart ? false : autoRunMigrations,
+          keyRootGuard: storeDownStart ? null : undefined,
+          log,
+          warn
+        });
+      } catch (err) {
+        if (storeDownStart && err?.message === tokenProtection.CONVERSION_PENDING_MESSAGE) {
+          throw Object.assign(new Error('access tokens at rest: access tokens or session ids are stored in clear and wait for ' +
+            'their conversion, which needs the platform store: start this core once the store answers.'), { bootFatal: true });
+        }
+        throw err;
+      }
+    }
 
     // OAuth refresh tokens used to be stored with the raw token in the
     // platform-store key (replicated to every core). Move THIS core's rows to
     // hashed keys before workers serve /oauth2/token. Idempotent; a failure
     // is logged and retried at next boot (the legacy rows are then unusable
-    // for refresh, so their clients re-authorize).
-    try {
-      const { rekeyLegacyRefreshTokens } = require('../components/oauth2/src/storage.ts');
-      const moved = await rekeyLegacyRefreshTokens(
-        require('../storages/index.ts').platformDB, String(config.get('core:id') ?? 'single'));
-      if (moved > 0) log(`[oauth-refresh-rekey] moved ${moved} refresh-token row(s) to hashed keys`);
-    } catch (e) {
-      warn(`[oauth-refresh-rekey] failed: ${e.message}`);
-    }
+    // for refresh, so their clients re-authorize). These three conversions
+    // write the store: not run by a start without it (the last checked start
+    // of this release ran them).
+    if (storeDownStart) {
+      log('[oauth] the row conversions of the start are not run: this core started without the platform store');
+    } else {
+      try {
+        const { rekeyLegacyRefreshTokens } = require('../components/oauth2/src/storage.ts');
+        const moved = await rekeyLegacyRefreshTokens(
+          require('../storages/index.ts').platformDB, String(config.get('core:id') ?? 'single'));
+        if (moved > 0) log(`[oauth-refresh-rekey] moved ${moved} refresh-token row(s) to hashed keys`);
+      } catch (e) {
+        warn(`[oauth-refresh-rekey] failed: ${e.message}`);
+      }
 
-    // Refresh rows and consumed markers written before the username was
-    // dropped from them still carry it: remove it from THIS core's rows, after
-    // the re-key above and before workers serve /oauth2/token (a rewrite racing
-    // a rotation would resurrect the consumed row). Idempotent; a failure is
-    // logged and retried at next boot (rotation also rewrites rows without it).
-    try {
-      const { scrubUsernameFromRows } = require('../components/oauth2/src/storage.ts');
-      const scrubbed = await scrubUsernameFromRows(
-        require('../storages/index.ts').platformDB, String(config.get('core:id') ?? 'single'));
-      if (scrubbed > 0) log(`[oauth-username-scrub] removed the username from ${scrubbed} refresh row(s)`);
-    } catch (e) {
-      warn(`[oauth-username-scrub] failed: ${e.message}`);
-    }
+      // Refresh rows and consumed markers written before the username was
+      // dropped from them still carry it: remove it from THIS core's rows, after
+      // the re-key above and before workers serve /oauth2/token (a rewrite racing
+      // a rotation would resurrect the consumed row). Idempotent; a failure is
+      // logged and retried at next boot (rotation also rewrites rows without it).
+      try {
+        const { scrubUsernameFromRows } = require('../components/oauth2/src/storage.ts');
+        const scrubbed = await scrubUsernameFromRows(
+          require('../storages/index.ts').platformDB, String(config.get('core:id') ?? 'single'));
+        if (scrubbed > 0) log(`[oauth-username-scrub] removed the username from ${scrubbed} refresh row(s)`);
+      } catch (e) {
+        warn(`[oauth-username-scrub] failed: ${e.message}`);
+      }
 
-    // OAuth client rows written before they carried `accountUserId` store the
-    // app account's username: convert the rows of the accounts THIS core hosts
-    // (the only core that resolves them, and the only one that can serve their
-    // client_credentials grant). Before workers start; idempotent; a failure is
-    // logged and retried at next boot (the grant still reads the old shape).
-    try {
-      const { migrateClientAccountIds } = require('../components/oauth2/src/storage.ts');
-      const storagesBarrel = require('../storages/index.ts');
-      const converted = await migrateClientAccountIds(storagesBarrel.platformDB,
-        async (username) => (await storagesBarrel.usersLocalIndex.getUserId(username)) ?? null);
-      if (converted > 0) log(`[oauth-client-account-migrate] converted ${converted} client row(s) to the account user id`);
-    } catch (e) {
-      warn(`[oauth-client-account-migrate] failed: ${e.message}`);
+      // OAuth client rows written before they carried `accountUserId` store the
+      // app account's username: convert the rows of the accounts THIS core hosts
+      // (the only core that resolves them, and the only one that can serve their
+      // client_credentials grant). Before workers start; idempotent; a failure is
+      // logged and retried at next boot (the grant still reads the old shape).
+      try {
+        const { migrateClientAccountIds } = require('../components/oauth2/src/storage.ts');
+        const storagesBarrel = require('../storages/index.ts');
+        const converted = await migrateClientAccountIds(storagesBarrel.platformDB,
+          async (username) => (await storagesBarrel.usersLocalIndex.getUserId(username)) ?? null);
+        if (converted > 0) log(`[oauth-client-account-migrate] converted ${converted} client row(s) to the account user id`);
+      } catch (e) {
+        warn(`[oauth-client-account-migrate] failed: ${e.message}`);
+      }
     }
 
     // --- Hosted sites boot check ---
@@ -374,7 +425,12 @@ if (cluster.isPrimary) {
         const { redactUrl } = require('../components/utils/src/redactUrl.ts');
         let problems = checkStaticSiteFolders(sites);
         let served = null;
-        if (problems.length === 0) {
+        if (problems.length === 0 && storeDownStart) {
+          // The name checks read the platform store: the workers forked now
+          // serve no hosted site until they are restarted once it answers.
+          warn('[hosted-sites] the site name checks need the platform store, which did not answer: no hosted site is served until it answers');
+          served = { problems: [], dropped: new Map(), sites: new Map(), guardedSites: new Set() };
+        } else if (problems.length === 0) {
           const { getUsersRepository } = require('../components/business/src/users/index.ts');
           const { getPlatform } = require('../components/platform/src/index.ts');
           served = await hostedSitesToServe(config, await getUsersRepository(), await getPlatform());
@@ -399,7 +455,7 @@ if (cluster.isPrimary) {
       const { withholdSiteNames } = require('../components/business/src/hostedSites.ts');
       withholdSiteNames(withheld);
       const { platform: platformSingleton, getPlatform } = require('../components/platform/src/index.ts');
-      if (platformSingleton.initialized === true) {
+      if (platformSingleton.initialized === true && !storeDownStart) {
         const platform = await getPlatform();
         await platform.registerSelf();
         await platform.refreshPlatformNames();
@@ -419,7 +475,9 @@ if (cluster.isPrimary) {
       for (const name of adapterRoutesInputFromConfig(config).notServedHere) {
         warn(`[adapter-routes] ${name}: named by the platform store, no upstream in this core's files: not served on this core`);
       }
-      if (routes.size > 0) {
+      if (routes.size > 0 && storeDownStart) {
+        warn('[adapter-routes] the check of the routes needs the platform store, which did not answer: no adapter route is served until it answers');
+      } else if (routes.size > 0) {
         const { getUsersRepository } = require('../components/business/src/users/index.ts');
         const problems = await checkAdapterRoutesAtBoot(routes, await getUsersRepository());
         if (problems.length > 0) {
@@ -437,7 +495,7 @@ if (cluster.isPrimary) {
     // populate PlatformDB from a Pug directory if it holds no templates yet.
     // Idempotent: subsequent boots are a no-op (the admin CLI / admin API
     // own the edit path).
-    if (config.get('services:email:method') === 'in-process') {
+    if (config.get('services:email:method') === 'in-process' && !storeDownStart) {
       try {
         const platformDB = require('../storages/index.ts').platformDB;
         const { seedIfEmpty } = require('../components/mail/src/TemplateSeeder.ts');
@@ -489,23 +547,26 @@ if (cluster.isPrimary) {
     // that boots (see components/business/src/admin/setupBoot.ts); an existing
     // platform is recorded as already set up. Master only, before the workers
     // serve. A failure never blocks the boot: the code can be replaced later.
-    try {
-      const storagesBarrel = require('../storages/index.ts');
-      const coreId = String(config.get('core:id') ?? 'single');
-      const { runSetupBoot, platformInUseOf } = require('../components/business/src/admin/setupBoot.ts');
-      await runSetupBoot({
-        db: storagesBarrel.platformDB,
-        config,
-        coreId,
-        joining: bootstrapArgs.enabled === true,
-        platformInUse: platformInUseOf(storagesBarrel, coreId),
-        configDir: setupCodeDir(process.argv.slice(2)),
-        log,
-        warn,
-        print: (text) => process.stdout.write(text)
-      });
-    } catch (e) {
-      warn(`[setup] setup step failed: ${e.message}`);
+    // Not by a start without the store (a platform that already ran).
+    if (!storeDownStart) {
+      try {
+        const storagesBarrel = require('../storages/index.ts');
+        const coreId = String(config.get('core:id') ?? 'single');
+        const { runSetupBoot, platformInUseOf } = require('../components/business/src/admin/setupBoot.ts');
+        await runSetupBoot({
+          db: storagesBarrel.platformDB,
+          config,
+          coreId,
+          joining: bootstrapArgs.enabled === true,
+          platformInUse: platformInUseOf(storagesBarrel, coreId),
+          configDir: setupCodeDir(process.argv.slice(2)),
+          log,
+          warn,
+          print: (text) => process.stdout.write(text)
+        });
+      } catch (e) {
+        warn(`[setup] setup step failed: ${e.message}`);
+      }
     }
 
     // This core's local policy on administrator grants: one line, so an
@@ -684,6 +745,8 @@ if (cluster.isPrimary) {
           'address and restart.';
         log('FATAL: ' + dnsBootstrapFatal);
         log('       ACME orchestrator will NOT start (would burn the LE rate limit on a guaranteed-fail issuance).');
+      } else if (storeDownStart) {
+        log(`[dns-bootstrap] A core.${dnsDomain} not checked: the platform store did not answer at start`);
       } else {
         const { getPlatform } = require('../components/platform/src/index.ts');
         const bootstrapPlatform = await getPlatform();
@@ -789,6 +852,7 @@ if (cluster.isPrimary) {
     // Track worker types for targeted restart
     const workerTypes = new Map(); // worker.id → 'api' | 'hfs' | 'previews'
     let workersRestart = null; // the rolling restart of the workers (set below)
+    let stopRecheck = () => {}; // the re-check of a start without the platform store (set below)
     let apiWorkerId = 0;
     let hfsWorkerId = 0;
     // Replacements of workers that keep dying soon after they started are
@@ -825,29 +889,34 @@ if (cluster.isPrimary) {
       if (process.env.DEBUG) console.error(err.stack);
     }
 
-    // `core.hosting` may come from a row of this core in the platform store:
-    // the master writes this core's core-info row again when a load changes it.
-    try {
-      const { getPlatform } = require('../components/platform/src/index.ts');
-      (await getPlatform()).followHostingRow();
-    } catch (err) {
-      warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+    // The followers below write this core's core-info row: after a start
+    // without the store, installed once its key root is checked (completeStoreDownStart).
+    async function followCoreInfoRows () {
+      // `core.hosting` may come from a row of this core in the platform store:
+      // the master writes this core's core-info row again when a load changes it.
+      try {
+        const { getPlatform } = require('../components/platform/src/index.ts');
+        (await getPlatform()).followHostingRow();
+      } catch (err) {
+        warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+      }
+      // The hosted site names may come from a row of the platform store: the
+      // master writes the core-info row again (`sites`) when a load changes them,
+      // a row site its boot checks would not serve here left out (withheld).
+      try {
+        const { getPlatform } = require('../components/platform/src/index.ts');
+        const { getUsersRepository } = require('../components/business/src/users/index.ts');
+        const { followHostedSiteNames } = require('../components/business/src/platformConfig/siteSources.ts');
+        const { hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const platform = await getPlatform();
+        followHostedSiteNames(platform, config, {
+          withheld: async () => (await hostedSitesToServe(config, await getUsersRepository(), platform)).dropped.keys()
+        });
+      } catch (err) {
+        warn('[hosted-sites] a change of the site names in the platform store is not followed (the core-info row keeps the names read at start): ' + err.message);
+      }
     }
-    // The hosted site names may come from a row of the platform store: the
-    // master writes the core-info row again (`sites`) when a load changes them,
-    // a row site its boot checks would not serve here left out (withheld).
-    try {
-      const { getPlatform } = require('../components/platform/src/index.ts');
-      const { getUsersRepository } = require('../components/business/src/users/index.ts');
-      const { followHostedSiteNames } = require('../components/business/src/platformConfig/siteSources.ts');
-      const { hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
-      const platform = await getPlatform();
-      followHostedSiteNames(platform, config, {
-        withheld: async () => (await hostedSitesToServe(config, await getUsersRepository(), platform)).dropped.keys()
-      });
-    } catch (err) {
-      warn('[hosted-sites] a change of the site names in the platform store is not followed (the core-info row keeps the names read at start): ' + err.message);
-    }
+    if (!storeDownStart) await followCoreInfoRows();
 
     // Read once, before the API workers are forked: each API worker is told
     // whether the previews worker runs (PRYV_PREVIEWS_WORKER), so a worker
@@ -900,6 +969,7 @@ if (cluster.isPrimary) {
         // one starts its own after it (cmc/src/bootRetryLoop.ts).
         PRYV_CMC_LOOP_AFTER_PID: runsCmcLoop && replacing != null ? String(replacing.process.pid) : '',
         PRYV_PREVIEWS_WORKER: previewsEnabled ? '1' : '0',
+        ...storeDown.storeDownWorkerEnv(),
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'api');
@@ -925,6 +995,7 @@ if (cluster.isPrimary) {
       const worker = cluster.fork({
         PRYV_WORKER_TYPE: 'hfs',
         PRYV_BOILER_SUFFIX: `-hfs${id}`,
+        ...storeDown.storeDownWorkerEnv(),
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'hfs');
@@ -946,6 +1017,7 @@ if (cluster.isPrimary) {
       const worker = cluster.fork({
         PRYV_WORKER_TYPE: 'previews',
         PRYV_BOILER_SUFFIX: `-prev${id}`,
+        ...storeDown.storeDownWorkerEnv(),
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'previews');
@@ -1034,6 +1106,50 @@ if (cluster.isPrimary) {
     });
     cluster.on('message', restartRequestHandler(workersRestart, log));
 
+    // A worker that started while the platform store did not answer (under a
+    // master whose start was checked) left out what needs the store (its
+    // registration, the hosted sites, the adapter routes): the workers are
+    // restarted once, as soon as the store answers. A start without the store
+    // restarts them when its key root is checked (startStoreDownRecheck).
+    let storeDownWorkers = null;
+    cluster.on('message', (worker, msg) => {
+      if (msg?.type !== 'store-down-worker' || storeDown.storeDownStartActive() || storeDownWorkers != null) return;
+      log('[platform] a worker started while the platform store did not answer: the workers are restarted once it answers');
+      let busy = false;
+      storeDownWorkers = setInterval(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          await require('../components/business/src/platformConfig/index.ts').currentRev(require('../storages/index.ts').platformDB);
+        } catch {
+          return;
+        } finally {
+          busy = false;
+        }
+        clearInterval(storeDownWorkers);
+        storeDownWorkers = null;
+        restartWorkersOnce('[platform] the platform store answers: the workers are restarted once');
+      }, storeDown.DEFAULT_RECHECK_MS);
+      storeDownWorkers.unref();
+    });
+
+    /**
+     * A rolling restart of the workers; when one is already running (or
+     * cannot start yet), started again once it is over, until one starts or
+     * the master stops.
+     */
+    function restartWorkersOnce (line) {
+      log(line);
+      const tryStart = () => {
+        if (masterShutdown.isShuttingDown()) return;
+        if (workersRestart.start().started) return;
+        log('[restart-workers] a restart of the workers is running: this one starts once it is over');
+        const retry = setTimeout(tryStart, storeDown.DEFAULT_RECHECK_MS);
+        retry.unref?.();
+      };
+      tryStart();
+    }
+
     // Lost audit records: workers report each one, any worker can ask for the
     // totals of the core (GET /system/audit-status).
     require('audit/src/lossAggregator.ts').attach(cluster);
@@ -1082,6 +1198,7 @@ if (cluster.isPrimary) {
       beforeStop: () => workersRestart.stop(),
       otherWorkers: () => workersRestart.retiring(),
       stopServices: async () => {
+        stopRecheck();
         clearInterval(keepAlive);
         clearInterval(accessStateSweep);
         platformIntegrityMonitor.stop();
@@ -1151,6 +1268,101 @@ if (cluster.isPrimary) {
 
     process.on('SIGTERM', () => masterShutdown.shutdown('SIGTERM'));
     process.on('SIGINT', () => masterShutdown.shutdown('SIGINT'));
+
+    // The boot cache's mark of a checked start: a later start while the
+    // platform store does not answer needs it. Started without the store: the
+    // key root is checked as soon as it answers (a match completes what was
+    // deferred, then restarts the workers once; a refusal stops the core, exit 1).
+    if (!storeDownStart) {
+      // Only a start whose key-root check compared the root with the platform's
+      // (`match`): an unreadable row is no check.
+      const keyRootState = require('../storages/interfaces/_shared/tokenProtection.ts').lastKeyRootCheckState();
+      if (keyRootState === 'match') {
+        require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
+      } else if (platformEngine === 'rqlite') {
+        warn(`[platform-config-cache] no mark of a checked start written (the key-root check gave '${keyRootState}'): ` +
+          'a restart while the platform store does not answer needs the store');
+      }
+    } else {
+      startStoreDownRecheck();
+    }
+
+    function startStoreDownRecheck () {
+      let stopLoadTrigger = () => {};
+      const recheck = storeDown.startRecheck({
+        config,
+        // The table, when the store came back empty (an external rqlited restored blank): one attempt.
+        prepare: () => require('../storages/index.ts').platformDB.init({ mayNotAnswer: true, waitMs: 0 }),
+        check: () => require('../storages/interfaces/_shared/tokenProtection.ts').defaultKeyRootGuard(log, warn),
+        logger: { info: log, warn, error },
+        onRefused: async () => {
+          stopLoadTrigger();
+          try {
+            await masterShutdown.shutdown('key-root refusal', 1);
+          } catch (err) {
+            error(`the orderly stop failed (${err?.message}): exiting now`);
+            process.exit(1);
+          }
+        },
+        onMatch: async (_ranMs, verified) => {
+          stopLoadTrigger();
+          if (verified) require('../components/business/src/platformConfig/bootCache.ts').noteCheckedStart(config);
+          await completeStoreDownStart();
+        }
+      });
+      // At the first load of the platform configuration that succeeds: the store answers.
+      stopLoadTrigger = masterPlatformConfig.onLoad(() => recheck.trigger());
+      stopRecheck = () => { stopLoadTrigger(); recheck.stop(); };
+    }
+
+    /** What a start without the store deferred, once its key root is checked; then the workers are restarted once. */
+    async function completeStoreDownStart () {
+      const { getPlatform } = require('../components/platform/src/index.ts');
+      try {
+        const { hostedSitesBySource } = require('../components/business/src/platformConfig/siteSources.ts');
+        if (hostedSitesBySource(config).sites.size > 0) {
+          const { hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
+          const { getUsersRepository } = require('../components/business/src/users/index.ts');
+          const served = await hostedSitesToServe(config, await getUsersRepository(), await getPlatform());
+          for (const p of served.problems) error(`[hosted-sites] ${p} (found once the platform store answered: the workers restarted now refuse to start)`);
+          require('../components/business/src/hostedSites.ts').withholdSiteNames([...served.dropped.keys()]);
+        }
+      } catch (e) {
+        warn(`[hosted-sites] the site name checks deferred at start failed: ${e.message}`);
+      }
+      try {
+        const { parseAdapterRoutes, checkAdapterRoutesAtBoot } = require('../components/business/src/adapterRoutes.ts');
+        const routes = parseAdapterRoutes(config);
+        if (routes.size > 0) {
+          const { getUsersRepository } = require('../components/business/src/users/index.ts');
+          for (const p of await checkAdapterRoutesAtBoot(routes, await getUsersRepository())) error(`[adapter-routes] ${p} (found once the platform store answered)`);
+        }
+      } catch (e) {
+        warn(`[adapter-routes] the check deferred at start failed: ${e.message}`);
+      }
+      try {
+        const platform = await getPlatform();
+        await platform.completeDeferredRegistration();
+        await platform.refreshPlatformNames();
+      } catch (e) {
+        warn(`[platform] the registration deferred at start failed (tried again): ${e.message}`);
+      }
+      const publicIp = config.get('dns:publicIp');
+      if (config.get('dns:active') && config.get('dns:domain') && publicIp && require('node:net').isIPv4(String(publicIp))) {
+        try {
+          const platform = await getPlatform();
+          if (await platform.getDnsRecord('core') == null) {
+            await platform.setDnsRecord('core', { a: [publicIp] });
+            log(`[dns-bootstrap] published A core.${config.get('dns:domain')} -> ${publicIp}`);
+          }
+          if (dnsServer) await dnsServer.refreshFromPlatform();
+        } catch (e) {
+          warn(`[dns-bootstrap] deferred at start, failed: ${e.message}`);
+        }
+      }
+      await followCoreInfoRows();
+      restartWorkersOnce('[key-root] the workers started without the platform store are restarted once');
+    }
 
     log('Master process ready');
   })().catch(async err => {

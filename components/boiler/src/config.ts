@@ -269,9 +269,11 @@ class Config {
     // set `type: 'literal'` on the object itself, a stray root config key)
     store.defaults({ type: 'literal', store: defaults });
 
-    // late steps: the whole synchronous configuration is there, the logger not yet
+    // late steps: the whole synchronous configuration is there, the logger not yet.
+    // Skipped with skipOverrideConfig (tests), unless PRYV_BOILER_LATE_SYNC=1 under
+    // NODE_ENV=test (a test that starts server processes on their boot cache).
     const lateFailures: string[] = [];
-    if (options.skipOverrideConfig !== true) {
+    if (options.skipOverrideConfig !== true || (process.env.NODE_ENV === 'test' && process.env.PRYV_BOILER_LATE_SYNC === '1')) {
       for (const step of options.lateSync ?? []) {
         try {
           step(this);

@@ -22,6 +22,7 @@ const http = require('node:http');
 const {
   waitForReady,
   waitForExternal,
+  waitForStore,
   resolveReadyTimeoutMs,
   DEFAULT_READY_TIMEOUT_MS
 } = require('../src/rqliteProcess.ts');
@@ -180,5 +181,54 @@ describe('[RQREADY] rqliteProcess readiness wait', function () {
         return true;
       }
     );
+  });
+
+  /** A node whose store is open, without a leader: `/readyz` refuses, `/readyz?noleader` answers. */
+  function noLeader () {
+    return (req, res) => {
+      requestCount++;
+      res.writeHead(req.url.includes('noleader') ? 200 : 500);
+      res.end();
+    };
+  }
+
+  it('[RQNL1] a start that may go on without a leader: after the whole budget, a node answering /readyz?noleader resolves { leader: false }', async () => {
+    handler = noLeader();
+    const started = Date.now();
+    const ready = await waitForStore(baseUrl, 300, collector(), null, { mayStartWithoutLeader: true, pollIntervalMs: 20, probePauseMs: 10 });
+    assert.equal(ready.leader, false);
+    assert.equal(ready.reachable, true);
+    assert.ok(Date.now() - started >= 300, 'not before the budget');
+  });
+
+  it('[RQNL2] the same without the option: the readiness error, unchanged', async () => {
+    handler = noLeader();
+    await assert.rejects(() => waitForStore(baseUrl, 200, collector(), null, { pollIntervalMs: 20 }), /rqlited did not become ready within 200ms/);
+  });
+
+  it('[RQNL3] a leader within the budget: { leader: true } at once', async () => {
+    handler = readyAfter(2);
+    const ready = await waitForStore(baseUrl, 2000, collector(), null, { mayStartWithoutLeader: true, pollIntervalMs: 20 });
+    assert.equal(ready.leader, true);
+  });
+
+  it('[RQNL4] an external rqlited that never answers: { leader: false, reachable: false }; a spawned one: the error; credentials refused: the error at once', async () => {
+    const closed = 'http://127.0.0.1:9';
+    const ready = await waitForStore(closed, 200, collector(), null, { mayStartWithoutLeader: true, external: true, pollIntervalMs: 20, probePauseMs: 10 });
+    assert.deepEqual([ready.leader, ready.reachable], [false, false]);
+    await assert.rejects(() => waitForStore(closed, 200, collector(), null, { mayStartWithoutLeader: true, pollIntervalMs: 20, probePauseMs: 10 }), /did not become ready/);
+    handler = (req, res) => { res.writeHead(401); res.end(); };
+    await assert.rejects(() => waitForStore(baseUrl, 2000, collector(), null, { mayStartWithoutLeader: true, external: true, pollIntervalMs: 20 }), /HTTP 401/);
+    // a node that answers but not even ?noleader (its store not open): the error
+    handler = neverReady();
+    await assert.rejects(() => waitForStore(baseUrl, 200, collector(), null, { mayStartWithoutLeader: true, external: true, pollIntervalMs: 20, probePauseMs: 10 }), /did not become ready/);
+  });
+
+  it('[RQNL5] waitForExternal resolves { leader: false } with a warning naming the boot cache', async () => {
+    handler = noLeader();
+    const warn = collector();
+    const ready = await waitForExternal(baseUrl, 200, collector(), warn, null, { mayStartWithoutLeader: true });
+    assert.equal(ready.leader, false);
+    assert.match(warn.messages.at(-1), /answers without a leader .* starting on the boot cache/);
   });
 });
