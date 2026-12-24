@@ -491,6 +491,45 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath: null }, { uid: 0, ...deps }), null);
     });
 
+    it('[BCAH2] a cluster CA the server\'s user cannot read is said, with the fix; nothing without a CA or with a readable one', () => {
+      const caDir = path.join(tmp, 'ca-access');
+      const tokensPath = path.join(tmp, 'tokens-access', 'tokens.json');
+      const denied = (code) => () => { const e = new Error(code); e.code = code; throw e; };
+      // Not root: this process is the server's user, its own access is tried.
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 1000, gid: 1000, access: denied('ENOENT') }), null, 'no CA here');
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 1000, gid: 1000, access: () => {} }), null, 'readable');
+      const own = cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 1000, gid: 1001, access: denied('EACCES') });
+      assert.match(own, /the server's user \(uid 1000, this process\) cannot read the cluster CA in .*ca-access \(.*ca\.key: EACCES\)/);
+      assert.match(own, /signs no node certificate/);
+      assert.ok(own.includes(`chown -R 1000:1001 ${caDir}`), own);
+      assert.ok(own.includes(`docker exec <container> chown -R node:node ${caDir}`), own);
+      assert.match(own, /SINGLE-TO-MULTIPLE\.md, "Upgrading a multi-core platform to this release"/);
+      // Run as root: the server's user is the owner of the token store's directory, its access read from the mode bits.
+      const DIR = 0o040000;
+      const FILE = 0o100000;
+      const statWith = (layout) => (p) => {
+        if (p === path.dirname(tokensPath)) return layout.tokens ?? { uid: 1000, gid: 1000, mode: DIR | 0o755 };
+        if (p === caDir) return layout.dir;
+        if (p.startsWith(caDir + path.sep) && layout.file != null) return layout.file;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      };
+      const rootLeft = statWith({ dir: { uid: 0, gid: 0, mode: DIR | 0o700 }, file: { uid: 0, gid: 0, mode: FILE | 0o600 } });
+      const asRoot = cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, gid: 0, stat: rootLeft });
+      assert.ok(asRoot.includes(`the server's user (uid 1000, the owner of ${path.dirname(tokensPath)}) cannot read the cluster CA`), asRoot);
+      assert.ok(asRoot.includes(`${caDir}: owner uid 0, mode 700`), asRoot);
+      assert.ok(asRoot.includes(`chown -R 1000:1000 ${caDir}`), asRoot);
+      const keyOnly = statWith({ dir: { uid: 1000, gid: 1000, mode: DIR | 0o700 }, file: { uid: 0, gid: 0, mode: FILE | 0o600 } });
+      assert.match(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, stat: keyOnly }), /ca\.key: owner uid 0, mode 600; .*ca\.crt: owner uid 0, mode 600/);
+      const handed = statWith({ dir: { uid: 1000, gid: 1000, mode: DIR | 0o700 }, file: { uid: 1000, gid: 1000, mode: FILE | 0o600 } });
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, stat: handed }), null, 'handed over');
+      const byGroup = statWith({ dir: { uid: 0, gid: 1000, mode: DIR | 0o750 }, file: { uid: 0, gid: 1000, mode: FILE | 0o640 } });
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, stat: byGroup }), null, 'readable through its group');
+      const rootStore = statWith({ tokens: { uid: 0, gid: 0, mode: DIR | 0o755 }, dir: { uid: 0, gid: 0, mode: DIR | 0o700 }, file: { uid: 0, gid: 0, mode: FILE | 0o600 } });
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, stat: rootStore }), null, 'no server\'s user to name');
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath }, { uid: 0, stat: statWith({ dir: { uid: 0, gid: 0, mode: DIR | 0o700 } }) }), null, 'no ca.key: no CA here');
+      assert.equal(cliOps.caAccessProblem({ caDir, tokensPath: null }, { uid: 0, stat: rootLeft }), null);
+    });
+
     it('rejects ttlMs that is not a positive integer', async () => {
       await assert.rejects(
         cliOps.newCore({

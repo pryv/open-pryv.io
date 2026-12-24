@@ -180,6 +180,10 @@ reissue, the removal, and the tests across them.
 - `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
   returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
   `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
+- `cliOps.caAccessProblem` / `nodeCertRenewer.caAccessProblemOf`: a CA directory (`cluster.ca.path`) whose `ca.key`
+  or `ca.crt` the server's user cannot read (this process's access; run as root, the owner of the directory of
+  `cluster.tokens.path`, by mode bits). Said by the master at each start (`[node-cert]` error, from `startFromConfig`)
+  and by `bin/check-config.js` as a problem, with the `chown` that fixes it. Tests `[BCAH2]`, `[NCRCA]`, `[CKCA1]`.
 
 **Removal.**
 
@@ -224,17 +228,24 @@ reissue, the removal, and the tests across them.
 
 - `components/api-server/test/cluster-join-mtls-seq.test.js` (new, `[CJMT]`, sequential, a few seconds): three real
   rqlited processes over mutual TLS (`buildArgs`), the CA holder being the test core (its join and renewal routes in
-  process, a cluster CA in a temp directory, its own rqlited on the certificate `initCaHolder` wrote). Two cores join
-  with version 8 bundles through `consumer.consume` (key generated on the joining side, no secret in the bundle) and
-  their rqlited start on the files the join wrote; writes replicate both ways. A renewal through `POST
+  process, a cluster CA in a temp directory, its own rqlited on the certificate `initCaHolder` wrote), the rqlite HTTP
+  API credentials required on every node (`-auth`, `-join-as`; every call and `removeCore` send them). Two cores join
+  with version 8 bundles through `consumer.consume` (key generated on the joining side, no value of the platform
+  secrets in the bundle), one as a voter and one as a non-voter, and their rqlited start on the files the join wrote;
+  writes replicate both ways, read back from each follower's own copy (`level=none`). A renewal through `POST
   /system/admin/cores/cert` (`renewOnce`) is served by the running rqlited, same process, while writes keep
   replicating; the same key asking again gets the same certificate; a fork and a renewal from a line a reissue
-  replaced are refused, nothing signed; `reissueCert` + `requestCert` serve a new line at once, which renews;
-  `removeCore` on the CA holder while its rqlited is a follower (rqlite passes `DELETE /remove` to the leader: seen on
-  10.1.0; the forwarding code of 10.7.5 is the same, `proxy.Remove` without `redirect`) and while it is the leader;
-  the removed cores' renewals refused. Fails without rqlited unless `SKIP_2CORE=1`; ports from 14021 shifted by the
+  replaced are refused, nothing signed; `reissueCert` + `requestCert` serve a new line at once, which renews, also for
+  the CA holder's own id (its next renewal signed locally through the ledger); `removeCore` of the non-voter on the CA
+  holder while its rqlited is a follower (rqlite passes the authenticated `DELETE /remove` to the leader: seen on
+  10.1.0; the forwarding code of 10.7.5 is the same, `proxy.Remove` without `redirect`, not run here) and of the voter
+  while it is the leader; the removed cores' renewals refused by the ledger's deny (their rows put back, the refusal
+  read from the route's log). Fails without rqlited unless `SKIP_2CORE=1`, and refuses to start on a port already
+  taken; a node that exits before it is ready fails at once with its last lines; ports from 14021 shifted by the
   checkout's rqlite port offset (`CLUSTER_JOIN_PORT_BASE` overrides). Renewals are started by marking the key as not
-  generated on the core (certificate lifetimes are whole days; the timing rule is the renewer's unit tests').
+  generated on the core (certificate lifetimes are whole days; the timing rule is the renewer's unit tests'). The
+  master's wiring of the renewer and sockets between the cores' APIs are not in it (the test header lists what is
+  stubbed).
 - `storages/engines/rqlite/test/rqliteProcess-cert-reload-integration.test.js` (new, `[RQCRL]`, opt-in
   `RQLITE_CERT_RELOAD=1`, about a minute): rqlited reloads a renewed Raft TLS certificate and key at the next
   handshake without a restart (server and client side), serves the prior pair while key and certificate are renamed

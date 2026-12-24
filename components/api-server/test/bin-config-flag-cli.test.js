@@ -121,13 +121,18 @@ storages:
       refused('bootstrap.js', [...args, '--config', hostConfig, '--config=' + hostConfig], 1, /--config: given 2 times/);
       refused('bootstrap.js', args, 1, /--config: file not found: .*\(the environment's config\)/, { config: missing });
     }
-    // The file is read: remove-core stops at the platform engine it names.
+    // Wherever the flag stands (before the command, between the command and its core id), a missing file is refused.
+    refused('bootstrap.js', ['--config', missing, 'remove-core', 'core-x'], 1, /--config: file not found: .*no-such-file\.yml/);
+    refused('bootstrap.js', ['remove-core', '--config=' + missing, 'core-x'], 1, /--config: file not found: .*no-such-file\.yml/);
+    // The file is read: remove-core stops at the platform engine it names. The flag takes no positional with it.
     for (const flag of [['--config', hostConfig], ['--config=' + hostConfig]]) {
-      const res = runTool('bootstrap.js', ['remove-core', 'core-x', ...flag]);
-      const what = 'bootstrap.js remove-core ' + flag.join(' ') + ': ';
-      assert.strictEqual(res.status, 1, what + res.stdout + res.stderr);
-      assert.doesNotMatch(res.stderr, /not an option/, what + res.stderr);
-      assert.match(res.stderr, /Unknown storage engine "btcfnoengine"/, what + res.stderr);
+      for (const args of [['remove-core', 'core-x', ...flag], [...flag, 'remove-core', 'core-x'], ['remove-core', ...flag, 'core-x']]) {
+        const res = runTool('bootstrap.js', args);
+        const what = 'bootstrap.js ' + args.join(' ') + ': ';
+        assert.strictEqual(res.status, 1, what + res.stdout + res.stderr);
+        assert.doesNotMatch(res.stderr, /not an option|Usage:|needs a core id/i, what + res.stderr);
+        assert.match(res.stderr, /Unknown storage engine "btcfnoengine"/, what + res.stderr);
+      }
     }
   });
 });

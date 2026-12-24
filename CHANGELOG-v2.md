@@ -27,7 +27,14 @@ holder; `bin/bootstrap.js remove-core` takes a core out of the cluster.
 - **The CA holder's server reads the CA directory**: it signs the joining cores' certificates and the renewals, so the
   CA directory must be readable by the server's user. Run as root (in the Docker image, a `docker exec` without `-u
   node`), `new-core` and `init-ca-holder` hand it to the owner of the join-token store's directory and say so; a CA
-  the server cannot read answers the joining core `503 ca-unavailable` (the token is not used).
+  the server cannot read answers the joining core `503 ca-unavailable` (the token is not used). **On upgrade**, a
+  CA directory an earlier release's `bin/bootstrap.js` left to root (0700; the Docker image does not hand
+  `/etc/pryv/ca` over at start) is not handed over by the upgrade itself: on the CA holder, before upgrading the
+  other cores, run as root `docker exec <container> chown -R node:node /etc/pryv/ca` (native: `chown -R` to the
+  server's user and group). Until then the CA holder signs nothing, its own renewal included: the other cores'
+  renewals get `503 ca-unavailable` or find no CA holder, and no core replaces its one-year certificate. The CA
+  holder logs it as a `[node-cert]` error at each start and `bin/check-config.js` reports it as a problem
+  (`cluster.ca.path: ... cannot read the cluster CA`), both naming the fix.
 - **Back up `node-certs.json` and the token store with the CA directory** (both in the directory of
   `cluster.tokens.path`): the node certificate ledger records every certificate the CA holder signs, each core's live
   certificate and the removals. A CA restored without its ledger has forgotten every removal and which certificate of
@@ -170,8 +177,8 @@ holder; `bin/bootstrap.js remove-core` takes a core out of the cluster.
   holds their data.
 
 Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: lifetime, renewal and reissue",
-"Upgrading a multi-core platform to this release", "Removing a core", "Rollback"), `INSTALL.md` (prerequisites,
-"Cluster security").
+"Upgrading a multi-core platform to this release", "Removing a core", "Rolling back to a release before the join by
+certificate request"), `INSTALL.md` (prerequisites, "Cluster security", "Container user").
 
 ### Configuration history: values masked when read
 

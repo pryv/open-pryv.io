@@ -1085,6 +1085,18 @@ if (isMissingOrSentinel(get('serviceInfoUrl'))) {
   }
 }
 
+// cluster.ca.path, on the CA holder: its server signs the joins and every
+// renewal with the cluster CA, so the server's user must read it (a
+// bootstrap.js of an earlier release run as root left it to root). Same line
+// as the boot (business/src/bootstrap/nodeCertRenewer.ts, caAccessProblemOf).
+try {
+  const { caAccessProblemOf } = require('../components/business/src/bootstrap/nodeCertRenewer.ts');
+  const caAccess = caAccessProblemOf(configReader);
+  if (caAccess != null) problems.push('cluster.ca.path: ' + caAccess);
+} catch (e) {
+  warnings.push(`cluster.ca.path: the cluster CA's access could not be checked here (${e.message})`);
+}
+
 // storages.engines.rqlite.auth: credentials on the rqlite HTTP API. A set
 // password is a secret held to the optional-secret rule, the shape is read as
 // the engine reads it (mirrors checkOptionalSecrets and checkRqliteAuth in

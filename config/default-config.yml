@@ -1792,7 +1792,8 @@ cluster:
     # certificates of the other cores expire. Every core needs the openssl
     # command (keys and certificate requests). Before rolling back to a
     # release that renews nothing, set 365 and reissue the certificates
-    # (SINGLE-TO-MULTIPLE.md, "Rollback").
+    # (SINGLE-TO-MULTIPLE.md, "Rolling back to a release before the join by
+    # certificate request").
     nodeCertDays: 30
     # The CA holder's URL, where this core renews its node certificate.
     # Written by `bin/master.js --bootstrap` at the join; tried first, then

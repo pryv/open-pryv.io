@@ -1712,3 +1712,32 @@ describe('[CKDA] bin/check-config.js given config/default-config.yml as an argum
     assert.ok(res.stderr.includes(`Files read, lowest precedence first: config/default-config.yml, ${host}, ${override}.`), res.stderr);
   });
 });
+
+describe('[CKCA] bin/check-config.js cluster CA access', function () {
+  this.timeout(0);
+
+  it('[CKCA1] a cluster CA directory this user cannot read is a problem naming the fix; readable, nothing said', function () {
+    if (process.getuid?.() === 0) this.skip(); // root reads every file
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-config-ca-'));
+    const caDir = path.join(dir, 'ca');
+    fs.mkdirSync(caDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(caDir, 'ca.key'), 'key', { mode: 0o600 });
+    fs.writeFileSync(path.join(caDir, 'ca.crt'), 'cert', { mode: 0o644 });
+    const body = BASE + `cluster:\n  ca:\n    path: ${caDir}\n  tokens:\n    path: ${path.join(dir, 'tokens.json')}\n`;
+    try {
+      const readable = runCheck(body);
+      assert.strictEqual(readable.status, 0, readable.stdout + readable.stderr);
+      assert.doesNotMatch(readable.stdout + readable.stderr, /cannot read the cluster CA/);
+      fs.chmodSync(caDir, 0o000);
+      const res = runCheck(body);
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      const line = res.stderr.split('\n').find((l) => l.includes('cluster.ca.path: '));
+      assert.ok(line != null, res.stderr);
+      assert.match(line, /the server's user \(uid \d+, this process\) cannot read the cluster CA in .*ca \(.*ca\.key: EACCES\)/);
+      assert.ok(line.includes(`chown -R ${process.getuid()}:${process.getgid()} ${caDir}`), line);
+    } finally {
+      fs.chmodSync(caDir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -273,8 +273,17 @@ Each core's Raft identity is a node certificate from the cluster CA for a key ge
 ### Upgrading a multi-core platform to this release
 
 1. Upgrade the CA holder first, then the other cores one at a time. A core of this release asks the CA holder for its renewals: until the CA holder runs this release, those requests get `404` (retried at each run; a warning once inside the warning window).
-2. The `openssl` command must be on every core: each one creates its own keys and certificate requests with it (the Docker image ships it).
-3. Each core joined by an earlier release replaces its key and certificate at its first start on this release; the new certificate lives `cluster.ca.nodeCertDays`. Check `GET /system/admin/cores`: every `nodeCertNotAfter` within that lifetime.
+2. On the CA holder, before the other cores are upgraded, give the CA directory to the server's user: its server now signs every node certificate (the joins and the renewals, its own included). An earlier release ran `bin/bootstrap.js` as root and left the directory to root (mode 0700, `ca.key` 0600), and the Docker image does not hand `/etc/pryv/ca` over at start. As root on that host, with the default `cluster.ca.path`, in the Docker image (the server's user is `node`):
+   ```bash
+   docker exec <container> chown -R node:node /etc/pryv/ca
+   ```
+   On a native install, with the user and group the server runs as:
+   ```bash
+   chown -R <server user>:<its group> /etc/pryv/ca
+   ```
+   Then check it: `bin/check-config.js` on that core (as root or as the server's user) reports `cluster.ca.path: ... cannot read the cluster CA` as a problem while the server's user cannot read it, and the CA holder logs the same line as an error at each start. Otherwise the CA holder signs nothing: the other cores' renewals get `503 ca-unavailable` or find no CA holder (`[node-cert] renewal failed` in their logs), a joining core gets `503 ca-unavailable`, and no core replaces its one-year certificate. (`new-core`, `reissue-cert` and `init-ca-holder`, run as root, hand the directory over the same way, to the owner of the directory of `cluster.tokens.path`.)
+3. The `openssl` command must be on every core: each one creates its own keys and certificate requests with it (the Docker image ships it).
+4. Each core joined by an earlier release replaces its key and certificate at its first start on this release; the new certificate lives `cluster.ca.nodeCertDays`. Check `GET /system/admin/cores`: every `nodeCertNotAfter` within that lifetime.
 4. The one-year certificates issued before stay valid until their end. To close that window sooner, rotate the cluster CA once every core has renewed (step 7 of [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)).
 5. Back up `node-certs.json` and the token store (the directory of `cluster.tokens.path`) with the CA directory from now on.
 
@@ -375,7 +384,7 @@ If `--ip` is omitted, only the token is revoked; the DNS / PlatformDB pre-regist
 
 ### Removing a core (`remove-core`)
 
-On the CA holder, as the server's user, for a core that joined or not:
+When the host of `core-c` is under your control, stop that core first: a removed rqlited that keeps running stays outside the cluster but holds a valid certificate. Then, on the CA holder, as the server's user, for a core that joined or not:
 
 ```bash
 node bin/bootstrap.js remove-core core-c
@@ -385,7 +394,7 @@ Each step is reported, in this order:
 
 1. the node certificate ledger denies `core-c`: no renewal, no reissue, no join request answered again;
 2. its unused join tokens are revoked and its used ones closed;
-3. its Raft node is removed through this core's rqlite HTTP API; when this core's rqlited is a follower, rqlite passes the removal to the leader. When it cannot be done (rqlite or the leader not reachable, a refusal), the other steps are done all the same, the output names the leader and the removal to ask of its rqlite (`DELETE /remove` with `{"id":"core-c"}`), and the command exits with status 2: run it again (it is idempotent);
+3. its Raft node is removed through this core's rqlite HTTP API; when this core's rqlited is a follower, rqlite passes the removal to the leader. When it cannot be done (rqlite or the leader not reachable, a refusal), the other steps are done all the same, the output names the leader and the removal to ask of its rqlite (`DELETE /remove` with `{"id":"core-c"}`), and the command exits with status 2: run it again (it is idempotent). When the core removed was one of two voters and is down, the cluster has no leader, so neither its Raft node nor its rows can be removed by any run: recover a one-node cluster on the surviving core first ([Cluster availability & container orchestrators](#cluster-availability--container-orchestrators), the recovery runbook), then run the command again;
 4. its core-info row, its DNS name and its IP in `lsc` (unless another core's row has that IP) are removed, also for a core that had joined.
 
 The removal is recorded in the platform trail (`admin.cli.cores.removed`, with the core id and what each step did). It is refused for the CA holder itself, for a name the DNS answers itself (`lsc`, `reg`, `access`, `mfa`), and for a core to which accounts are still assigned unless `--force` (for a core no longer trusted, whose accounts' data is on its host: their routing rows and unique fields stay, and a later `new-core` for that id then needs `--keep-accounts`). `--ip <ip>` takes another IP out of `lsc`. The core's per-core configuration rows stay: `node bin/platform-config.js core prune core-c`.
@@ -518,7 +527,7 @@ No platform data migration is needed in either direction — it stays in rqlite 
 An earlier release reads the token store, runs on the node certificates in place and accepts no bundle of version 8, but renews no certificate: each core's certificate ends at most `cluster.ca.nodeCertDays` (30 days by default) after its last renewal, and a core whose certificate expired can no longer reach the others. Before rolling back for longer than that:
 
 1. On the CA holder, set `cluster.ca.nodeCertDays: 365` and restart it.
-2. Give every core a one-year certificate: `reissue-cert <coreId>` on the CA holder, then `request-cert --token-file <file>` on that core (its own renewal would only come once a third of its current certificate has passed, up to 10 days).
+2. Give every core a one-year certificate, the CA holder included (with its own core id): `reissue-cert <coreId>` on the CA holder, then `request-cert --token-file <file>` on that core (its own renewal would only come once a third of its current certificate has passed, up to 10 days).
 3. Roll back, CA holder last. Join no core meanwhile (an earlier release refuses the bundles `new-core` of this release writes, and writes the earlier form itself).
 
 Upgrading again later: the node certificate ledger (`node-certs.json`) is still there, untouched by the earlier release; a core whose certificate the earlier release issued replaces it at its first start, as at the first upgrade.
