@@ -43,6 +43,9 @@
 //                                               [--force]
 //   node bin/bootstrap.js applied-index
 //
+// Every command takes the core's configuration file as bin/master.js does:
+// --config <file> (or --config=<file>).
+//
 // All orchestration lives in business/src/bootstrap/cliOps.ts: this file
 // only handles argv parsing, config loading and operator-facing output.
 
@@ -516,6 +519,9 @@ function parseArgs (argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') continue;
+    // The configuration file, of every command: read by boiler, checked before it starts.
+    if (a === '--config') { i++; continue; }
+    if (a.startsWith('--config=')) continue;
     if (a.startsWith('--')) {
       const key = a.slice(2);
       flags.push(key);
@@ -570,6 +576,8 @@ function printUsage (stream = process.stderr) {
   node bin/bootstrap.js applied-index
 
 Flags:
+  --config <file>   every command: the core's configuration file, as given to bin/master.js
+                     (also --config=<file>); a missing file is refused
   --id              new core's identifier (required for new-core)
   --ip              new core's public IP   (required for new-core; optional for revoke-token;
                      for remove-core, an IP to take out of lsc besides its row's)
