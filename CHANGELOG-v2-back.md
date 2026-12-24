@@ -82,13 +82,13 @@
   store, under the same lock. Per core id, the certificates signed (fingerprint, serial, end of validity, parent
   certificate, key hash) and a deny mark. `issue` applies one child key per parent certificate (a second key on
   the same parent is refused as `node-cert-fork`, the same key is signed again) and refuses renewals, reissues and
-  join replays (`join-replay`, the same join request answered again) for a denied core (a first join lifts the
-  deny, a replay never does), then signs and records under the lock. An entry is kept until both it and its parent
+  join replays (`join-replay`, the same join request answered again) for a denied core (a first join with a token
+  minted after the deny lifts it, a replay never does), then signs and records under the lock. An entry is kept until both it and its parent
   have expired.
 - Config `cluster.ca.nodeCertDays` (new, default 30 since the renewer below, 1 to 3650): lifetime of the node certificates the CA holder
   signs, read by the join route (and by `bin/bootstrap.js init-ca-holder` for the CA holder's own certificate);
   checked at boot (`checkNodeCertDays`) and by `bin/check-config.js`.
-- Review fixes. `ClusterCA.signCsr` hands openssl the canonical PEM of the request DER it checked, never the text it
+- `ClusterCA.signCsr` hands openssl the canonical PEM of the request DER it checked, never the text it
   was given; `NodeKey.requestPemDer` (shared by `checkRequest` and the join request's MAC) accepts base64 padding at
   the end of the body only and refuses a body that is not canonical base64 (node and openssl decode padding inside a
   body differently). `cliOps.handCaToServerUser` hands each CA file over by descriptor (`O_NOFOLLOW | O_NONBLOCK`
@@ -117,13 +117,13 @@
   one of this core's hosts, `nodeCertRenewer.renewalCaHosts`; the time; the CA usable; the chain to this CA; the
   core-info row; the request) then `issueRenewal` (names from the current certificate, parent its fingerprint) through
   `NodeCertLedger` (`kind: 'renewal'`); a `node-cert-fork` or `node-cert-superseded` refusal is logged at error
-  level (`identityRefusalLine`). Review fixes: the first check, before any other, is the chain of the current
+  level (`identityRefusalLine`). The first check, before any other, is the chain of the current
   certificate to one of the CA certificates of `storages.engines.rqlite.tls.caFile` (`trustedCa`; none without Raft
   TLS): a refusal there is a counted 401 logged at debug, so an unauthenticated caller never reaches the 503 nor a
   warning line; `renewContext` reads `cluster.ca.nodeCertDays` only (`nodeCertRenewer.nodeCertDaysOf`), not the whole
   bootstrap context. `CertRenewal.caCertsOf` / `issuerAmong`: a trusted CA file of several certificates is read
   whole (`checkReceivedCert` too).
-- `NodeCertLedger`, review fixes: one live line of certificates per core id. Each entry records the root it descends
+- `NodeCertLedger`: one live line of certificates per core id. Each entry records the root it descends
   from and each core its live root (`root`: the certificate of its last join or reissue, kept when every entry is
   pruned); a renewal from another root, or a second certificate unknown to the ledger for one core id, is refused as
   `node-cert-superseded`; a join replay is refused once a later join or reissue moved the root (`rootForRenewal`,
@@ -144,9 +144,12 @@
   error; the core-info row's `nodeCertNotAfter` updated. `completeInterruptedInstall` / `interruptedInstallProblem`
   for an install cut between its renames. `coreInfoCertFields` (`nodeCertNotAfter`, `caHolder`, `caUrl`) written by
   `Platform.registerSelf`; `CoreInfo` declares the three fields (both platform engines store the row's JSON whole).
-- `nodeCertRenewer`, review fixes: `repairBeforeStart`, called by `bin/master.js` right before it spawns rqlited
-  (guarded, never stops the boot), finishes an install cut between its renames; `completeInterruptedInstall` removes a
-  left `node.crt.next` that is not of the trusted CA for this core id. `installNodeCert` syncs the directory before and
+- `nodeCertRenewer`: `repairBeforeStart`, called by `bin/master.js` right before it spawns rqlited
+  (guarded, never stops the boot), finishes an install cut between its renames, waiting out a lock on `node.crt` left
+  by a process killed mid-install until it is stale (`lockTimeoutMs` beyond `staleLockMs`) rather than giving up
+  after the usual 10 s, and warns with the `reissue-cert` way out when the pair in place does not match and nothing
+  can repair it; `completeInterruptedInstall` removes a left `node.crt.next` that is not of the trusted CA for this
+  core id, or that was issued before the matching pair in place. `installNodeCert` syncs the directory before and
   after the renames (`fileLock.fsyncDir`; `writeFileAtomic` now syncs each file before its rename) and records
   `keyGeneratedHere: true` only once the new key is in place. The CA holder URLs are tried in turn (`caHolderUrls`:
   `cluster.ca.url`, then each `caHolder` row by id, its `caUrl` through `peerUrlProblem`), moving on at a network
@@ -163,11 +166,17 @@
 - `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
   returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
   `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
-- Removal of a core: `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar, this
-  core's own id, `--ip` not an IP, `issuingCaProblem`, accounts assigned by `getAllUserCores` unless `force`; then
-  `NodeCertLedger.deny`, `TokenStore.closeByCoreId`, `removeRaftNode` (`/nodes?nonvoters` then `DELETE /remove` on
-  this core's rqlite HTTP API with its credentials, object or list form of `/nodes`; never throws, `failed` with the
-  reason), `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP and `--ip`);
+- Removal of a core: `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar,
+  `coreIdentity.reservedCoreIdProblem` (`DNS_SERVICE_NAMES`, now shared with `Platform`), this core's own id, `--ip`
+  not an IP, `issuingCaProblem`, accounts assigned by `getAllUserCores` unless `force`; then `NodeCertLedger.deny`,
+  `TokenStore.closeByCoreId` (a failure reported as `tokens.status: 'failed'`, the run then incomplete, the record
+  written), `removeRaftNode` (`/nodes?nonvoters` then `DELETE /remove` on this core's rqlite HTTP API with its
+  credentials, object or list form of `/nodes`, redirects not followed: a 3xx is `notForwarded` with the leader's
+  node id from `/nodes`; never throws, `failed` with the reason; `wasLeader` on a removal), then, only for a core
+  known to the platform (its row, a ledger entry or root, a token entry, or the Raft node),
+  `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP and `--ip`, else
+  `rows.status: 'not-a-core'`);
+  `otherCaHolders` (other `caHolder` core-info rows, named in the report); `accounts: null` reported as not checked;
   `removeCoreRecord` (the trail record: core id, deny time, counts, step outcomes, the fingerprints and end of the
   certificates still valid, never a token or an address) and `removeCoreReport` (the operator's lines). Trail act
   `admin.cli.cores.removed` (`audit/src/apiMethods/adminOps.ts` `CLI_ACTS`, source `bootstrap-cli`), written through
@@ -176,9 +185,17 @@
 - `TokenStore.closeByCoreId`: unused tokens of the core revoked (every kind), used join entries closed (`closedAt`,
   `answers` at its cap, `macKey` / `sealKey` blanked); `consumeJoin` answers `closed`, `releaseJoin` never reopens a
   closed entry, and the join handler refuses a closed entry (or one with a blank key) before computing any MAC.
-- `NodeCertLedger.deny` is idempotent (keeps the first time, returns `{ at, already }`); `issue` reports
-  `liftedDeny: { at }` for a `join` of a denied core; the join handler logs it and returns `issued.removedAt`; the join
-  route records `result.liftedRemovalAt`. `cliOps.newCore` returns `removedAt` (the CLI prints it).
+- `NodeCertLedger.deny` is idempotent (keeps the first time, returns `{ at, already }`); `issue` takes the token's
+  mint time for a `join` (`tokenIssuedAt`, passed by the join handler from the token entry) and lifts a deny only when
+  that token was minted after it, else refuses `denied` (the order of a join in flight and `remove-core` no longer
+  matters); it reports `liftedDeny: { at }` for such a join; the join handler logs it and returns
+  `issued.removedAt`; the join route records `result.liftedRemovalAt`. `cliOps.newCore` returns `removedAt` (the CLI
+  prints it), refuses a reserved name and, unless `keepAccounts` (`--keep-accounts`), a core id with no row to which
+  accounts are assigned. A reissue answered again is `reissue-replay` (as `join-replay`: signed only while the
+  certificate first answered to that key is the live root, which it keeps). `cliOps.initCaHolder` signs the CA
+  holder's own certificate through the ledger (`kind: 'holder'`, a new live root) when the directory of
+  `cluster.tokens.path` exists, and returns `ledgerKept` when a new CA was created over an existing ledger. The join
+  handler refuses a closed token entry at debug (`TokenStore.isClosedJoin`).
 - `DnsRegistration.unregisterNewCore` gains `evenIfJoined` (default false: the existing callers are unchanged): the
   core-info row whatever its state (refused on an engine without `deleteCoreInfo`), the core's own A record whatever it
   points at, its IP out of `lsc` unless another core's row has it; `ip` optional with the flag.

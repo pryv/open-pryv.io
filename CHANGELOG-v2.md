@@ -105,11 +105,18 @@
   disk before they are moved in.
 - **NEW** `bin/bootstrap.js remove-core <coreId> [--ip <ip>] [--force]` (on the CA holder): takes a core out of the
   cluster, joined or not. Its node certificate is no longer renewed nor reissued; its unused join tokens are revoked
-  and the used ones closed (the request that used a token is never answered again, not even as a retry); its Raft node
-  is removed through this core's rqlite (which passes it to the leader); its core-info row, its DNS name and its IP in
-  `lsc` are removed (an IP another core has stays). Recorded in the platform trail as `admin.cli.cores.removed` (the
-  core id and what each step did; never a token nor an address); refused, nothing done, when this process cannot write
-  the trail. Refused for this core itself and for a core to which accounts are still assigned unless `--force`.
+  and the used ones closed (the request that used a token is never answered again, not even as a retry); a join in
+  flight while the command runs cannot add it back (only a token minted after the removal can); its Raft node is
+  removed through this core's rqlite, which is expected to pass the removal to the leader when this core is a follower
+  (when it answers with a redirect instead, or the leader cannot be reached, the step is reported not done with the
+  leader's node id and the removal to ask of the leader's own rqlite); its core-info row, its DNS name and its IP in
+  `lsc` are removed (an IP another core has stays), only for a core the platform knows (a row, a certificate, a token
+  or a Raft node of that id): the DNS record of a name that is no core's is never touched. Recorded in the platform
+  trail as `admin.cli.cores.removed` (the core id and what each step did; never a token nor an address); refused,
+  nothing done, when this process cannot write the trail. Refused for this core itself, for a name the platform's DNS
+  answers itself (`lsc`, `reg`, `access`, `mfa`), and for a core to which accounts are still assigned unless
+  `--force` (their routing rows and unique fields stay, the report says so). The removal is known to this CA holder
+  only: the report names every other core that holds the CA, to run it there too.
   Idempotent: when the Raft leader cannot be reached the other steps are done, the Raft one is reported not done (exit
   status 2) and running the command again finishes it; exit status 3 when every step is done but the trail record
   could not be written. **What it does not undo**, and says so: the removed host keeps the platform secrets it
@@ -117,6 +124,15 @@
   end (at most `cluster.ca.nodeCertDays`, or up to a year for a certificate issued by an earlier release), with which it
   can still reach a Raft port that admits it: stop it and firewall its address. Its per-core configuration rows stay
   (`bin/platform-config.js core prune <coreId>`). `revoke-token` on a core whose token was used now points to it.
+- `bin/bootstrap.js new-core` refuses a name the platform's DNS answers itself (`lsc`, `reg`, `access`, `mfa`), and
+  a core id with no core-info row to which accounts are still assigned (left so by `remove-core --force`): a new core
+  under it would receive their requests without their data; **NEW** `--keep-accounts` adds it anyway, for a host that
+  holds their data.
+- `bin/bootstrap.js init-ca-holder` records the CA holder's own node certificate in the node certificate ledger
+  (`node-certs.json`, beside `cluster.tokens.path`) as that core's live certificate, also after a CA rotation or when
+  run again on a lost TLS directory (its renewals were refused otherwise), and says so when a new CA is created over
+  an existing ledger. **Back up `node-certs.json` and the token store with the CA directory**: a CA restored without
+  its ledger has forgotten every removal and which certificate of each core is the live one.
 - **A core removed can be added again**: `new-core` for the same id (its row is gone, no `--replace`) says it was
   removed; the first join with that new bundle lifts the removal (the join route logs it and records
   `liftedRemovalAt` with the accepted join).

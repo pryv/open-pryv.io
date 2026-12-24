@@ -95,7 +95,8 @@ describe('[CRNHD] node certificate renewal', function () {
   /** Sign through the ledger as the join route does (`join` or `reissue`): the new root of core-b. */
   function rootByJoinRoute (kind, key, at, days = 30) {
     const keyHash = NodeKey.checkRequest(key.csrPem, { coreId: 'core-b' }).keyHash;
-    const res = ledger.issue({ coreId: 'core-b', kind, parent: null, keyHash, now: at }, () => ca.signCsr({ csrPem: key.csrPem, coreId: 'core-b', days }));
+    // A join's token is minted at `at` (after any deny of the test).
+    const res = ledger.issue({ coreId: 'core-b', kind, parent: null, keyHash, tokenIssuedAt: at, now: at }, () => ca.signCsr({ csrPem: key.csrPem, coreId: 'core-b', days }));
     assert.equal(res.ok, true, JSON.stringify(res));
     return res.cert;
   }

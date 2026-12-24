@@ -39,7 +39,7 @@ const ROUTE_SEGMENT_NAMES = new Set(['users', 'oauth2', 'previews', 'series', 's
 // The service hosts the embedded DNS answers (`reg.`, `access.`, `mfa.`, and
 // `lsc.` for cluster discovery): an account under one of them would not be
 // reachable at `<username>.<domain>`.
-const DNS_SERVICE_NAMES = new Set(['reg', 'access', 'mfa', 'lsc']);
+const DNS_SERVICE_NAMES = new Set((require('./coreIdentity.ts') as typeof import('./coreIdentity.ts')).DNS_SERVICE_NAMES);
 // Ids the core uses for its own records, not accounts (`platform-trail`: the
 // trail of the administration acts, audit storage). Refused for new names only,
 // so the command-line tools that take an id or a name never meet both.

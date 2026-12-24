@@ -107,7 +107,8 @@ describe('[NCLG] NodeCertLedger', () => {
     ledger.issue({ coreId: 'core-r', kind: 'join', parent: null, keyHash: 'k5', now: NOW }, fresh);
     assert.equal(ledger.issue({ coreId: 'core-r', kind: 'join-replay', parent: null, keyHash: 'k5', now: NOW }, fresh).ok, true);
     assert.equal(ledger.get('core-r').certs.length, 2);
-    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k4', now: NOW }, signer('k4')).ok, true);
+    // A first join lifts the deny with a token minted after it only.
+    assert.equal(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash: 'k4', tokenIssuedAt: NOW + 1, now: NOW + 2 }, signer('k4')).ok, true);
     assert.equal(ledger.get('core-b').denied, null);
     // a deny of a core with no certificate is kept
     ledger.deny('core-z', { now: NOW });

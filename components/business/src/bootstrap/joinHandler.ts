@@ -10,6 +10,7 @@ import type { PlatformSecretsAssembled } from './Bundle.ts';
 import type { IssuedNodeCert } from './ClusterCA.ts';
 import type { IssueKind, IssueResult } from './NodeCertLedger.ts';
 import type { JoinTokenEntry, JoinConsumeResult } from './TokenStore.ts';
+import { isClosedJoin } from './TokenStore.ts';
 import { requestShapeProblem, requestDer, macInput, macMatches, requestHash, isFresh, grantSealer } from './JoinGrant.ts';
 import type { SealedGrant } from './JoinGrant.ts';
 /**
@@ -40,9 +41,11 @@ import type { SealedGrant } from './JoinGrant.ts';
  *    key EC P-256 (`NodeKey.checkRequest`); the key agreement of the answer
  *    (`JoinGrant.grantSealer`: an unusable ephemeral key is refused here).
  * 7. The token is used for this request (`TokenStore.consumeJoin`).
- * 8. Signed through the node certificate ledger (`kind: 'join'`, or
- *    `'join-replay'` for the same request again: refused for a core denied
- *    since, and never lifting a deny), names from the token entry and
+ * 8. Signed through the node certificate ledger (`kind: 'join'` with the
+ *    token's mint time: a denied core is added again only by a token minted
+ *    after its removal; `'reissue'`; `'join-replay'` / `'reissue-replay'`
+ *    for the same request again: refused for a core denied since, never
+ *    lifting a deny, never moving its live root), names from the token entry and
  *    lifetime from `cluster.ca.nodeCertDays`, never from the request. A
  *    signing failure gives the use back and is thrown.
  * 9. The grant (certificate, CA certificate, platform secrets read now, the
@@ -78,7 +81,7 @@ export type JoinCaLike = {
   getCACertPem: () => string;
 };
 export type JoinLedgerLike = {
-  issue: (opts: { coreId: string; kind: IssueKind; parent: string | null; keyHash: string; now?: number }, sign: () => IssuedNodeCert) => IssueResult;
+  issue: (opts: { coreId: string; kind: IssueKind; parent: string | null; keyHash: string; tokenIssuedAt?: number | null; now?: number }, sign: () => IssuedNodeCert) => IssueResult;
 };
 /** What the grant needs from this core's configuration, read at each join. */
 export type JoinGrantContext = {
@@ -159,8 +162,12 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
       logDebug(`cores/join refused for coreId ${JSON.stringify(r.coreId)} from ${consumerIp ?? 'unknown ip'}: token unknown`);
       return errResponse(401, 'join-refused', 'join request refused');
     }
-    // Closed by `remove-core`: its keys are blanked, so never let the MAC check run on them.
-    if (entry.closedAt != null || entry.macKey === '' || entry.sealKey === '') return refuse('token closed (the core was removed from the cluster)');
+    // Closed by `remove-core`: its keys are blanked, so never let the MAC check
+    // run on them. Anyone who knows the token id can cause this one: at debug.
+    if (isClosedJoin(entry)) {
+      logDebug(`cores/join refused for coreId ${JSON.stringify(r.coreId)} from ${consumerIp ?? 'unknown ip'}: token closed (the core was removed from the cluster)`);
+      return errResponse(401, 'join-refused', 'join request refused');
+    }
     // Before the MAC, so a retry of a used token is refused once the token's
     // own lifetime ended, even inside its 10 minutes of retries.
     if (entry.expiresAt <= at) return refuse('token expired');
@@ -216,12 +223,14 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
 
     // 8. Sign (names and lifetime from the token entry and this core's
     //    configuration). A replay is refused for a core denied since its
-    //    join, and never lifts a deny.
+    //    join, never lifts a deny and never moves the core's live root (a
+    //    reissue answered twice included). A first join lifts a deny only
+    //    with a token minted after it (the token's `issuedAt`).
     // A reissue is refused for a denied core, first use or not.
-    const kind: IssueKind = reissue ? 'reissue' : used.replay ? 'join-replay' : 'join';
+    const kind: IssueKind = reissue ? (used.replay ? 'reissue-replay' : 'reissue') : used.replay ? 'join-replay' : 'join';
     let issued: IssueResult;
     try {
-      issued = ledger.issue({ coreId: r.coreId, kind, parent: null, keyHash: check.keyHash, now: at },
+      issued = ledger.issue({ coreId: r.coreId, kind, parent: null, keyHash: check.keyHash, tokenIssuedAt: entry.issuedAt, now: at },
         () => ca.signCsr({ csrPem: r.csrPem, coreId: r.coreId, ip: entry.san.ip, hostname: entry.san.hostname, days: context.nodeCertDays }));
     } catch (err) {
       giveBack();
@@ -229,7 +238,9 @@ export function makeHandler ({ tokenStore, platformDB, ca, ledger, caProblem, gr
     }
     if (!issued.ok) {
       giveBack();
-      return refuse('node certificate ledger: ' + issued.reason);
+      return refuse('node certificate ledger: ' + issued.reason + (issued.reason === 'denied' && kind === 'join'
+        ? ' (the core was removed with remove-core after this token was minted: only a bundle of a later new-core adds it again)'
+        : ''));
     }
 
     // 9. The grant, sealed to the request.

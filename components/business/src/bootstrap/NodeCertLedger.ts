@@ -32,16 +32,22 @@ import type { IssuedNodeCert } from './ClusterCA.ts';
  *   is accepted as the root once per core id, only while the ledger holds
  *   nothing for that core; a second unknown certificate for the same core id
  *   is refused the same way. See `rootForRenewal`.
- * - **Denied cores** get no certificate by `renewal`, `reissue` or
- *   `join-replay`. A `join` (the first use of a token the operator issued)
- *   is never refused here and lifts an earlier deny: the operator chose to
- *   add that core again with `new-core` after `remove-core` (the result
- *   carries `liftedDeny`, which the join route logs and records; `remove-core`
- *   closed every token of the removed core, so only a token issued after it
- *   can do this). A `join-replay` (the same join request answered
+ * - **Denied cores** get no certificate by `renewal`, `reissue`, `holder`
+ *   or a replay. A `join` (the first use of a token the operator issued)
+ *   lifts an earlier deny only when its token was issued after the deny
+ *   (`tokenIssuedAt`): the operator chose to add that core again with
+ *   `new-core` after `remove-core` (the result carries `liftedDeny`, which
+ *   the join route logs and records). A join with a token issued at or
+ *   before the deny (one in flight while `remove-core` ran, before it closed
+ *   the tokens) is refused `denied`, whatever the order of the two steps.
+ *   A replay (`join-replay` or `reissue-replay`: the same request answered
  *   again, a lost answer) never lifts one: a core removed after its join
  *   cannot get a certificate back by sending its old request again. It is
- *   also refused once a later join or reissue moved the core's root.
+ *   signed only while the certificate first answered to that key is the
+ *   live root, and keeps that root: a replay never moves the live line.
+ * - **The CA holder's own certificate** (`holder`, `init-ca-holder`) is a
+ *   new live root, as a reissue: after a CA rotation or a lost TLS
+ *   directory, its renewals descend from it.
  *
  * File format:
  *   {
@@ -91,7 +97,18 @@ interface LedgerData {
   cores: Record<string, LedgerCore>;
 }
 
-export type IssueKind = 'join' | 'join-replay' | 'renewal' | 'reissue';
+/**
+ * `join` / `join-replay` and `reissue` / `reissue-replay`: a token's first
+ * use and the same request answered again; `renewal`: the holder of a
+ * certificate asking for the next; `holder`: the CA holder's own certificate
+ * (`init-ca-holder`).
+ */
+export type IssueKind = 'join' | 'join-replay' | 'renewal' | 'reissue' | 'reissue-replay' | 'holder';
+
+/** Kinds whose certificate becomes the core's live root. */
+const ROOT_KINDS: ReadonlySet<IssueKind> = new Set(['join', 'reissue', 'holder']);
+/** Kinds answering again a request already answered: they keep the live root. */
+const REPLAY_KINDS: ReadonlySet<IssueKind> = new Set(['join-replay', 'reissue-replay']);
 
 export type IssueResult =
   /**
@@ -133,14 +150,16 @@ class NodeCertLedger {
    * A `sign` that throws records nothing.
    *
    * @param opts.coreId
-   * @param opts.kind - `join` or `join-replay` (parent null), `renewal` or `reissue`
+   * @param opts.kind - see `IssueKind` (parent null for every kind but `renewal`)
    * @param opts.parent - fingerprint of the certificate presented (renewal), else null
    * @param [opts.parentNotAfter=null] - end of that certificate's validity (epoch ms), required with `parent`
    * @param opts.keyHash - SHA-256 (hex) of the requested public key (`checkRequest`)
+   * @param [opts.tokenIssuedAt=null] - for a `join`: when its token was minted (epoch ms); a join of a
+   *   denied core lifts the deny only with a token minted after it (without one: refused)
    * @param [opts.now=Date.now()]
    * @param sign - signs the certificate (e.g. `ClusterCA.signCsr`)
    */
-  issue ({ coreId, kind, parent, parentNotAfter = null, keyHash, now = Date.now() }: { coreId: string; kind: IssueKind; parent: string | null; parentNotAfter?: number | null; keyHash: string; now?: number }, sign: () => IssuedNodeCert): IssueResult {
+  issue ({ coreId, kind, parent, parentNotAfter = null, keyHash, tokenIssuedAt = null, now = Date.now() }: { coreId: string; kind: IssueKind; parent: string | null; parentNotAfter?: number | null; keyHash: string; tokenIssuedAt?: number | null; now?: number }, sign: () => IssuedNodeCert): IssueResult {
     if (!coreId) throw new Error('NodeCertLedger.issue: coreId is required');
     if (!keyHash) throw new Error('NodeCertLedger.issue: keyHash is required');
     if (kind === 'renewal' && !parent) throw new Error('NodeCertLedger.issue: a renewal names its parent certificate');
@@ -149,7 +168,7 @@ class NodeCertLedger {
       const data = this._load();
       prune(data, now);
       const core = data.cores[coreId] ?? { certs: [], denied: null, root: null };
-      if (kind !== 'join' && core.denied != null) return { ok: false, reason: 'denied' } as const;
+      if (core.denied != null && !(kind === 'join' && tokenMintedAfter(tokenIssuedAt, core.denied.at))) return { ok: false, reason: 'denied' } as const;
       // The root the new certificate descends from: null for a join or a reissue (its own).
       let root: string | null = null;
       if (parent != null) {
@@ -158,7 +177,7 @@ class NodeCertLedger {
         const again = recordedAnswer(core, parent, keyHash, now);
         if (again != null) return { ok: true, cert: again, repeated: true } as const;
         root = lineage.root;
-      } else if (kind === 'join-replay') {
+      } else if (REPLAY_KINDS.has(kind)) {
         const replayed = liveJoinOfKey(core, keyHash);
         if (replayed == null) return { ok: false, reason: 'node-cert-superseded' } as const;
         root = replayed;
@@ -176,7 +195,7 @@ class NodeCertLedger {
         root: root ?? cert.fingerprint,
         ...(parent != null ? { certPem: cert.certPem } : {})
       });
-      if (kind === 'join' || kind === 'reissue') setLiveRoot(core, cert.fingerprint);
+      if (ROOT_KINDS.has(kind)) setLiveRoot(core, cert.fingerprint);
       else if (root != null && liveRootOf(core) == null) setLiveRoot(core, root);
       const lifted = kind === 'join' && core.denied != null ? { at: core.denied.at } : null;
       if (kind === 'join') core.denied = null;
@@ -283,7 +302,16 @@ function rootForRenewal (core: LedgerCore, parent: string, keyHash: string): { r
   return root === liveRootOf(core) ? { root } : { refused: 'node-cert-superseded' };
 }
 
-/** A join replayed: the root of the join entry for `keyHash`, while it is the live root; else null. */
+/**
+ * Whether a token minted at `tokenIssuedAt` was minted after a deny of
+ * `deniedAt`: only such a token (from a `new-core` run after `remove-core`)
+ * may add the core again. Unknown: no.
+ */
+function tokenMintedAfter (tokenIssuedAt: number | null, deniedAt: number): boolean {
+  return typeof tokenIssuedAt === 'number' && Number.isFinite(tokenIssuedAt) && tokenIssuedAt > deniedAt;
+}
+
+/** A join or a reissue replayed: the live root, while the entry first answered to `keyHash` (no parent) is of it; else null. */
 function liveJoinOfKey (core: LedgerCore, keyHash: string): string | null {
   const live = liveRootOf(core);
   const joined = core.certs.find((c) => c.parent == null && c.keyHash === keyHash && rootOf(c) === live);

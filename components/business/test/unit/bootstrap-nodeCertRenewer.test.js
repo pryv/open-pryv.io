@@ -352,6 +352,85 @@ describe('[NCRNW] node certificate renewer', function () {
     assert.equal(fs.existsSync(path.join(files.tlsDir, 'node.crt.next')), true, 'kept while the CA cannot be read');
   });
 
+  // Mutation caught: the repair before rqlited gives up on a lock left by a killed install (rqlited then fails on the pair).
+  it('[NCRNO] before rqlited starts: a lock on node.crt left by a killed install is waited out until stale, then the cut is finished; a pair nothing can repair is named', () => {
+    const k2 = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const c2 = ca.signCsr({ csrPem: k2.csrPem, coreId: 'core-b' }).certPem;
+    fs.writeFileSync(files.keyFile, k2.keyPem, { mode: 0o600 });
+    fs.writeFileSync(path.join(files.tlsDir, 'node.crt.next'), c2);
+    // The lock of the killed install: no one releases it.
+    const lock = files.certFile + '.lock';
+    fs.writeFileSync(lock, '');
+    const warnings = [];
+    const t0 = Date.now();
+    assert.match(renewer.repairBeforeStart({ config: conf(tlsConf()), warn: (m) => warnings.push(m), staleLockMs: 1500 }) ?? warnings.join('\n'), /its key was in place/);
+    assert.ok(Date.now() - t0 >= 1400, 'waited until the lock was stale');
+    assert.equal(NodeKey.certMatchesKey(read('node.crt'), read('node.key')), true);
+    assert.equal(fs.existsSync(lock), false);
+    // A pair that does not match, with nothing left to move in: named, with the way out.
+    const k3 = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    fs.writeFileSync(files.keyFile, k3.keyPem, { mode: 0o600 });
+    warnings.length = 0;
+    assert.equal(renewer.repairBeforeStart({ config: conf(tlsConf()), warn: (m) => warnings.push(m) }), null);
+    assert.match(warnings.pop(), /is not the key of .*rqlited cannot start on this pair.*reissue-cert core-b, then request-cert here/);
+  });
+
+  it('[NCRNP] a node.crt.next issued before the matching pair in place (left by hand) is removed, not moved in', async () => {
+    const kOld = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const older = ca.signCsr({ csrPem: kOld.csrPem, coreId: 'core-b' }).certPem;
+    await new Promise((resolve) => setTimeout(resolve, 1100)); // certificate times are whole seconds
+    const kNew = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+    const newer = ca.signCsr({ csrPem: kNew.csrPem, coreId: 'core-b' }).certPem;
+    fs.writeFileSync(files.certFile, newer);
+    fs.writeFileSync(files.keyFile, kNew.keyPem, { mode: 0o600 });
+    fs.writeFileSync(path.join(files.tlsDir, 'node.key.next'), kOld.keyPem, { mode: 0o600 });
+    fs.writeFileSync(path.join(files.tlsDir, 'node.crt.next'), older);
+    assert.match(renewer.completeInterruptedInstall(files, { coreId: 'core-b' }), /issued before the matching pair in place/);
+    assert.equal(read('node.crt'), newer);
+    assert.equal(read('node.key'), kNew.keyPem);
+    assert.equal(fs.existsSync(path.join(files.tlsDir, 'node.crt.next')), false);
+  });
+
+  // Mutation caught: init-ca-holder signing outside the ledger (its renewals refused after a CA rotation or a lost TLS directory).
+  it('[NCRNN] init-ca-holder records its certificate as the live root: it renews after a re-run on a lost TLS directory and after a CA rotation; the earlier one does not', async () => {
+    fs.mkdirSync(path.dirname(tokensPath), { recursive: true });
+    const holderCa = path.join(tmp, 'holder-ca');
+    const tlsDir = path.join(tmp, 'holder-tls');
+    const init = () => cliOps.initCaHolder({ caDir: holderCa, tokensPath, tlsDir, coreId: 'core-a', writeConfig: false });
+    const certIn = () => new crypto.X509Certificate(fs.readFileSync(path.join(tlsDir, 'node.crt'), 'utf8'));
+    const [ka, kb, kc] = [1, 2, 3].map(() => NodeKey.createKeyAndRequest({ coreId: 'core-a' }));
+    const renew = (current, k, caObj) => certRenewHandler.issueRenewal({
+      ca: caObj, ledger, coreId: 'core-a', current, csrPem: k.csrPem, keyHash: NodeKey.checkRequest(k.csrPem, { coreId: 'core-a' }).keyHash, nodeCertDays: 30, now: Date.now()
+    });
+    const first = await init();
+    assert.equal(first.ledgerKept, null);
+    const c1 = certIn();
+    assert.equal(ledger.get('core-a').root, c1.fingerprint256, 'recorded as the live root');
+    const ca1 = new ClusterCA({ dir: holderCa });
+    assert.equal(renew(c1, ka, ca1).ok, true, 'its first renewal');
+    // A lost TLS directory: init-ca-holder run again, same CA.
+    fs.rmSync(tlsDir, { recursive: true });
+    assert.equal((await init()).tlsCreated, true);
+    const c2 = certIn();
+    assert.equal(ledger.get('core-a').root, c2.fingerprint256);
+    const r2 = renew(c2, kb, ca1);
+    assert.equal(r2.ok, true, JSON.stringify(r2));
+    assert.deepEqual(renew(c1, ka, ca1), { ok: false, reason: 'node-cert-superseded' }, 'the earlier certificate no longer renews');
+    // The documented CA rotation: the CA and TLS directories moved aside, the ledger kept.
+    fs.renameSync(holderCa, holderCa + '.old');
+    fs.renameSync(tlsDir, tlsDir + '.old');
+    const rotated = await init();
+    assert.equal(rotated.caCreated, true);
+    assert.equal(rotated.ledgerKept, NodeCertLedger.pathFor(tokensPath));
+    const r3 = renew(certIn(), kc, new ClusterCA({ dir: holderCa }));
+    assert.equal(r3.ok, true, 'renewed after the rotation: ' + JSON.stringify(r3));
+    // A core id the ledger denies: refused, nothing written.
+    ledger.deny('core-x');
+    await assert.rejects(cliOps.initCaHolder({ caDir: holderCa, tokensPath, tlsDir: path.join(tmp, 'x-tls'), coreId: 'core-x', writeConfig: false }),
+      /refuses core "core-x" \(denied/);
+    assert.equal(fs.existsSync(path.join(tmp, 'x-tls')), false);
+  });
+
   // Mutation caught: keyGeneratedHere written true before the renames.
   it('[NCRNF] an install whose key rename fails: renewals.json gains the fingerprint but does not record the key as generated here', () => {
     const next = renewer.prepareNextKey(files, 'core-b');

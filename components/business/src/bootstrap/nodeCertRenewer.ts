@@ -165,10 +165,13 @@ export function certStatus (cert: X509Certificate, now: number = Date.now()): { 
  * already in place), its fingerprint added to `renewals.json`. One that is
  * for no key there, or that is not a certificate of the CA this core trusts
  * for `coreId` (when given), is removed. Its time is not checked: an expired
- * pair that matches still lets rqlited start, and says so. Returns what was
- * done, or null. Throws when the CA file cannot be read (nothing moved).
+ * pair that matches still lets rqlited start, and says so. One issued before
+ * a matching pair in place is older than it: removed. Returns what
+ * was done, or null. Throws when the CA file cannot be read (nothing moved).
+ *
+ * @param [opts.lock] - the wait for the lock on `node.crt` (see `repairBeforeStart`)
  */
-export function completeInterruptedInstall (files: NodeTlsFiles, { coreId = null }: { coreId?: string | null } = {}): string | null {
+export function completeInterruptedInstall (files: NodeTlsFiles, { coreId = null, lock = {} }: { coreId?: string | null; lock?: { lockTimeoutMs?: number; staleLockMs?: number } } = {}): string | null {
   const certNext = path.join(files.tlsDir, NEXT_CERT);
   const keyNext = path.join(files.tlsDir, NEXT_KEY);
   if (!fs.existsSync(certNext)) return null;
@@ -183,6 +186,10 @@ export function completeInterruptedInstall (files: NodeTlsFiles, { coreId = null
     const nextKeyPem = fs.existsSync(keyNext) ? fs.readFileSync(keyNext, 'utf8') : null;
     const inPlaceKeyPem = fs.existsSync(files.keyFile) ? fs.readFileSync(files.keyFile, 'utf8') : null;
     const fingerprint = sha256Fingerprint(certPem);
+    if (inPlacePairIsNewer(files, inPlaceKeyPem, certPem)) {
+      fs.rmSync(certNext, { force: true });
+      return `removed ${certNext}: it was issued before the matching pair in place`;
+    }
     if (nextKeyPem != null && certMatchesKey(certPem, nextKeyPem)) {
       recordInChain(files, fingerprint, null);
       fsyncDir(files.tlsDir);
@@ -201,7 +208,19 @@ export function completeInterruptedInstall (files: NodeTlsFiles, { coreId = null
     }
     fs.rmSync(certNext, { force: true });
     return `removed ${certNext}: it is for no key in ${files.tlsDir}`;
-  });
+  }, lock);
+}
+
+/** Whether the pair in place matches and its certificate was issued after `leftCertPem` (a `node.crt.next` older than it; whole seconds, so the same second is not older). */
+function inPlacePairIsNewer (files: NodeTlsFiles, inPlaceKeyPem: string | null, leftCertPem: string): boolean {
+  if (inPlaceKeyPem == null || !fs.existsSync(files.certFile)) return false;
+  try {
+    const inPlacePem = fs.readFileSync(files.certFile, 'utf8');
+    if (!certMatchesKey(inPlacePem, inPlaceKeyPem)) return false;
+    return Date.parse(new crypto.X509Certificate(inPlacePem).validFrom) > Date.parse(new crypto.X509Certificate(leftCertPem).validFrom);
+  } catch {
+    return false;
+  }
 }
 
 /** Why a `node.crt.next` left behind is not a certificate of this core (issued by the trusted CA, `CN=<coreId>`), or null. */
@@ -218,13 +237,26 @@ function leftCertProblem (certPem: string, trustedCaPemText: string, coreId: str
  * (`completeInterruptedInstall`), so that rqlited never starts on a key and a
  * certificate of different generations. Does nothing without the bootstrap
  * layout; never throws (a failure is a warning, the start goes on).
+ *
+ * A lock on `node.crt` left by a process killed mid-install (no one releases
+ * it) is waited out until it is stale and broken, rather than given up on
+ * after the usual wait: the start is delayed once instead of rqlited failing
+ * on a mismatched pair until the lock is old enough. A pair that does not
+ * match and that nothing here can repair is named (reissue-cert).
+ *
+ * @param [opts.staleLockMs] - age after which the lock is broken (tests)
  */
-export function repairBeforeStart ({ config, warn }: { config: ConfigReader; warn: LogLine }): string | null {
+export function repairBeforeStart ({ config, warn, staleLockMs = TLS_STALE_LOCK_MS }: { config: ConfigReader; warn: LogLine; staleLockMs?: number }): string | null {
   try {
     const files = bootstrapLayout(config.get('storages:engines:rqlite:tls'));
     if (files == null) return null;
-    const done = completeInterruptedInstall(files, { coreId: stringOf(config.get('core:id')) });
+    const done = completeInterruptedInstall(files, { coreId: stringOf(config.get('core:id')), lock: { staleLockMs, lockTimeoutMs: staleLockMs + 5000 } });
     if (done != null) warn(`[node-cert] before starting rqlited: ${done}`);
+    const left = interruptedInstallProblem(files);
+    if (left != null) {
+      warn(`[node-cert] before starting rqlited: ${left}; rqlited cannot start on this pair: on the CA holder, ` +
+        `node bin/bootstrap.js reissue-cert ${stringOf(config.get('core:id')) ?? '<coreId>'}, then request-cert here`);
+    }
     return done;
   } catch (err) {
     warn(`[node-cert] could not check the node certificate files for an interrupted renewal before starting rqlited: ${messageOf(err)}`);
@@ -813,8 +845,13 @@ export function renewalCaHosts (config: ConfigReader): string[] {
 
 // --- helpers ---
 
-function lockTls<T> (files: NodeTlsFiles, work: () => T): T {
-  return withFileLock(files.certFile, { lockTimeoutMs: 10000, staleLockMs: 60000, label: 'node certificate install' }, work);
+/** How long an install waits for the lock on `node.crt` held by another process. */
+const TLS_LOCK_TIMEOUT_MS = 10000;
+/** Age after which that lock is broken (its holder died mid-install). */
+const TLS_STALE_LOCK_MS = 60000;
+
+function lockTls<T> (files: NodeTlsFiles, work: () => T, { lockTimeoutMs = TLS_LOCK_TIMEOUT_MS, staleLockMs = TLS_STALE_LOCK_MS }: { lockTimeoutMs?: number; staleLockMs?: number } = {}): T {
+  return withFileLock(files.certFile, { lockTimeoutMs, staleLockMs, label: 'node certificate install' }, work);
 }
 
 /**

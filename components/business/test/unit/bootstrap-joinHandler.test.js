@@ -363,10 +363,62 @@ describe('[JOINHD] join handler', function () {
       assert.match(logs.pop(), /node certificate ledger: denied/);
       assertUnused(minted.tokenId);
       assert.notEqual(ledger.get('core-b').denied, null);
-      // The operator chose to add the core again (new-core): a join lifts the deny.
-      const join = mint();
+      // The operator chose to add the core again (new-core, after the removal): a join lifts the deny.
+      const join = mint('core-b', { now: clock + 1 });
       assert.equal((await handler()({ body: joinRequest(join.token).request })).statusCode, 200);
       assert.equal(ledger.get('core-b').denied, null);
     });
+
+    // Mutation caught: a reissue answered again moves the live root (the certificate the core installed no longer renews).
+    it('[JHRI3] the same reissue request answered twice: the second answer keeps the live root, the certificate of the first still renews', async () => {
+      const { issueRenewal } = require('../../src/bootstrap/certRenewHandler.ts');
+      const minted = mint('core-b', { kind: 'reissue' });
+      const joiner = joinRequest(minted.token);
+      const first = await handler()({ body: joiner.request });
+      assert.equal(first.statusCode, 200, JSON.stringify(first.body));
+      const second = await handler()({ body: joiner.request });
+      assert.equal(second.statusCode, 200);
+      assert.equal(second.issued.replay, true);
+      assert.equal(ledger.get('core-b').root, first.issued.fingerprint, 'the live root is the first answer\'s certificate');
+      const installed = JoinGrant.openGrant(first.body, joiner).certPem;
+      const next = NodeKey.checkRequest(otherCsrPem, { coreId: 'core-b' }).keyHash;
+      const renewed = issueRenewal({ ca, ledger, coreId: 'core-b', current: new crypto.X509Certificate(installed), csrPem: otherCsrPem, keyHash: next, nodeCertDays: 30, now: clock + MIN });
+      assert.equal(renewed.ok, true, JSON.stringify(renewed));
+    });
+  });
+
+  // Mutation caught: the token's mint time ignored (a join in flight during remove-core lifts the deny it just wrote).
+  it('[JHDN1] a join whose token was minted before the core was removed is refused, whatever the order of the steps; a token minted after the removal adds it again', async () => {
+    const before = mint();
+    // remove-core runs while that join is being answered: its deny and the closing of the
+    // tokens land between the use of the token and the signing (two locks, two processes).
+    const racing = {
+      getJoin: (id) => tokenStore.getJoin(id),
+      consumeJoin: (id, opts) => {
+        const used = tokenStore.consumeJoin(id, opts);
+        ledger.deny('core-b', { now: clock });
+        tokenStore.closeByCoreId('core-b', { now: clock });
+        return used;
+      },
+      releaseJoin: (id, opts) => tokenStore.releaseJoin(id, opts)
+    };
+    const res = await handler({ tokenStore: racing })({ body: joinRequest(before.token).request });
+    assert.equal(res.statusCode, 401);
+    assert.match(logs.pop(), /node certificate ledger: denied \(the core was removed with remove-core after this token was minted/);
+    assert.deepEqual(ledger.get('core-b').denied, { at: clock }, 'still denied');
+    assert.equal(ledger.get('core-b').certs.length, 0, 'nothing signed');
+    assert.notEqual(tokenStore.getJoin(before.tokenId).closedAt, null, 'the entry stays closed');
+    // At the ledger: a token minted at the very time of the deny does not lift it; one minted after does.
+    const keyHash = NodeKey.checkRequest(csrPem, { coreId: 'core-b' }).keyHash;
+    const sign = () => ca.signCsr({ csrPem, coreId: 'core-b', days: 30 });
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, tokenIssuedAt: clock, now: clock + 1 }, sign), { ok: false, reason: 'denied' });
+    assert.deepEqual(ledger.issue({ coreId: 'core-b', kind: 'join', parent: null, keyHash, now: clock + 1 }, sign), { ok: false, reason: 'denied' }, 'no token time: refused');
+    // new-core after the removal.
+    clock += MIN;
+    const after = mint();
+    const ok = await handler()({ body: joinRequest(after.token).request });
+    assert.equal(ok.statusCode, 200, logs.join('\n'));
+    assert.equal(ok.issued.removedAt, clock - MIN);
+    assert.equal(ledger.get('core-b').denied, null);
   });
 });

@@ -26,7 +26,7 @@
 //                                  [--url <url>] [--hosting <h>]
 //                                  [--out <path>] [--token-ttl <ms>]
 //                                  [--ca-dir <path>] [--tokens-path <path>]
-//                                  [--replace]
+//                                  [--replace] [--keep-accounts]
 //   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
 //                                        [--no-write-config]
 //   node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
@@ -137,6 +137,7 @@ async function runNewCore (args) {
     ttlMs,
     allowInsecurePeerUrl: config.get('cluster:allowInsecurePeerUrl') === true,
     replace: args.replace === true,
+    keepAccounts: args['keep-accounts'] === true,
     isNameHeldByAccount: async (name) => (await require('platform').getPlatform()).isNameHeldByAccount(name),
     trustedCaFile: ctx.trustedCaFile
   });
@@ -275,10 +276,18 @@ async function runInitCaHolder (args) {
   } else {
     console.log('  override-config: skipped (--no-write-config)');
   }
+  if (result.ledgerKept != null) {
+    console.log('');
+    console.log('NOTE: a new cluster CA was created and the node certificate ledger ' + result.ledgerKept + ' is kept:');
+    console.log('its removals (remove-core) still apply, and this core\'s new certificate is recorded there. Every');
+    console.log('other core joins again with a bundle of new-core (its join starts its new line in the ledger).');
+  }
   if (result.caCreated) {
     console.log('');
-    console.log('BACK UP ' + caDir + ' on this host — losing the CA private');
-    console.log('key prevents adding any further cores.');
+    console.log('BACK UP ' + caDir + ' on this host, with the node certificate ledger and the join-token');
+    console.log('store beside ' + (config.get('cluster:tokens:path') || DEFAULT_TOKENS_PATH) + ' (node-certs.json, the tokens file):');
+    console.log('losing the CA private key prevents adding any further cores; a CA restored without its ledger');
+    console.log('has forgotten every removal (remove-core) and which certificate of each core is the live one.');
   }
 }
 
@@ -382,6 +391,8 @@ async function runRemoveCore (args) {
       recorded = false;
       console.error('remove-core: the platform-trail record of this act was not written: ' + ((err && err.message) || err));
     }
+  } else {
+    console.log('  (not recorded: this core keeps no platform trail)');
   }
   if (!result.complete) await exitOnceWritten(EXIT_STEPS_LEFT);
   if (!recorded) await exitOnceWritten(EXIT_RECORD_MISSING);
@@ -478,10 +489,10 @@ function parseTtl (raw) {
 function parseArgs (argv) {
   // Declared here: parseArgs runs before the module's later constants are initialized.
   // The flags that take no value (a word after one is a positional argument).
-  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config', 'trust-system-ca'];
+  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config', 'trust-system-ca', 'keep-accounts'];
   // The flags each command reads: any other is refused, never ignored.
   const COMMAND_FLAGS = {
-    'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace'],
+    'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace', 'keep-accounts'],
     'reissue-cert': ['out', 'ca-dir', 'tokens-path'],
     'request-cert': ['token-file', 'trust-system-ca'],
     'init-ca-holder': ['ca-dir', 'tls-dir', 'no-write-config'],
@@ -537,7 +548,7 @@ function printUsage (stream = process.stderr) {
                                  [--url <url>] [--hosting <h>]
                                  [--out <path>] [--token-ttl <ms>]
                                  [--ca-dir <path>] [--tokens-path <path>]
-                                 [--replace]
+                                 [--replace] [--keep-accounts]
   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
                                        [--no-write-config]
   node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
@@ -570,6 +581,10 @@ Flags:
                      (revokes its earlier join tokens, not given back if
                      issuing fails; a previous IP leaves lsc unless another
                      core has it)
+  --keep-accounts   new-core: add a core id that has no core-info row while
+                     accounts are still assigned to it (left by remove-core
+                     --force): they are routed to the new core, so only for
+                     a host that holds their data
   --ca-dir          CA directory (default: /etc/pryv/ca or cluster.ca.path)
   --tls-dir         TLS material dir for init-ca-holder (default: /etc/pryv/tls
                      or http.ssl.tlsDir)
@@ -578,6 +593,7 @@ Flags:
                      \`applied-index\` run on the target
   --force           promote-core: override the reachability / caught-up / 2-voter guards;
                      remove-core: remove a core to which accounts are still assigned
+                     (their routing rows and unique fields stay)
   --no-write-config init-ca-holder: do not merge rqlite.tls.* into override-config
   --tokens-path     token-store JSON file (default: /var/lib/pryv/bootstrap-tokens.json
                      or cluster.tokens.path)
@@ -590,7 +606,9 @@ new-core:
   On the new core, bin/master.js --bootstrap <file> generates the node key
   and asks this core (POST /system/admin/cores/join, which must be reachable)
   for its node certificate and the platform secrets. The new core runs this
-  release or a later one.
+  release or a later one. Refused for a name the platform's DNS answers
+  itself (lsc, reg, access, mfa), and for a core id with no core-info row
+  to which accounts are still assigned unless --keep-accounts.
 
 init-ca-holder:
   Run once on the existing (CA-holder) core before issuing the first
@@ -598,9 +616,13 @@ init-ca-holder:
   this core's own cluster-CA-signed node cert, writes ca.crt/node.crt/
   node.key into --tls-dir, and merges storages.engines.rqlite.tls.*
   (caFile/certFile/keyFile/verifyClient:true) into override-config.yml.
-  Run as root, hands the CA directory to the server's user (the owner of
-  the token store's directory): the server signs node certificates when a
-  core joins. Idempotent: safe to re-run.
+  The node certificate is recorded in the node certificate ledger
+  (node-certs.json beside the token store) as this core's live one, also
+  after a CA rotation or with a lost TLS directory; back up that ledger and
+  the token store with the CA directory. Run as root, hands the CA
+  directory to the server's user (the owner of the token store's
+  directory): the server signs node certificates when a core joins.
+  Idempotent: safe to re-run.
 
 reissue-cert / request-cert:
   Each core renews its node certificate (Raft TLS) by itself, through the
@@ -643,15 +665,24 @@ remove-core:
   Run on the CA holder to take a core out of the cluster, joined or not:
   its node certificate is no longer renewed nor reissued, its join tokens
   are revoked (unused) or closed (used: never answered again), its Raft node
-  is removed through this core's rqlite, and its core-info row, its DNS
-  name and its IP in lsc are removed. Recorded in the platform trail
-  (admin.cli.cores.removed). Refused for this core itself, and for a core
-  to which accounts are still assigned unless --force. Idempotent: run it
-  again when a step was not done (exit status 2, e.g. the Raft leader could
-  not be reached); exit status 3: every step done, the trail record not
-  written. It does not undo what the removed host holds: the platform
+  is removed through this core's rqlite (a follower is expected to pass it
+  to the leader; when it does not, the output names the leader and the
+  removal to ask of its rqlite), and its core-info row, its DNS name and
+  its IP in lsc are removed: only for a core the platform knows (its row,
+  a certificate, a token or a Raft node of that id), never the DNS record
+  of a name that is no core's. Recorded in the platform trail
+  (admin.cli.cores.removed). Refused for this core itself, for a name the
+  platform's DNS answers itself (lsc, reg, access, mfa), and for a core to
+  which accounts are still assigned unless --force (their rows stay; a
+  later new-core for that id then needs --keep-accounts). Idempotent: run
+  it again when a step was not done (exit status 2, e.g. the Raft leader
+  could not be reached); exit status 3: every step done, the trail record
+  not written. It does not undo what the removed host holds: the platform
   secrets (rotate them unless it is wiped under your control) and its node
   certificate until its end (at most cluster.ca.nodeCertDays). A later
-  new-core for the same id adds it again (its join lifts the removal, logged).
+  new-core for the same id adds it again (its join lifts the removal,
+  logged; a join with a token minted before the removal is refused). The
+  removal is known to this CA holder only: run it on any other core that
+  holds the CA too (the output names them).
 `);
 }

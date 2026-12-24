@@ -429,7 +429,9 @@ class TokenStore {
    * ones included) and close its used join entries: `closedAt` set, the
    * answer count at its cap and the derived keys blanked, so the request that
    * used a token is never answered again (no retry of a lost answer, no
-   * replay). A used entry is kept (`revoke-token` still reports it used).
+   * replay). A used entry is kept (`revoke-token` still reports it used)
+   * until `purge` drops it, 7 days after its use; its id then answers as an
+   * unknown token, the same refusal.
    * Returns the usage before, the number revoked, the number of entries
    * closed now and of those closed before.
    *
