@@ -1,6 +1,41 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.113 - 2026-12-27
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **A core restarted while the platform store does not answer now starts on its boot cache** (it stopped before),
+  once `storages.engines.rqlite.readyTimeoutMs` is over, when the cache holds the mark of a start of this same release
+  checked against the store with the same key settings. Until the store answers, the key root is not checked
+  (`[key-root] KEY ROOT NOT CHECKED`, setup check `key-root` blocking), OAuth sessions and DPoP-bound accesses are
+  refused (503), the schema migrations, the setup step and the mail template seed are skipped (a start with the
+  store runs them), and the DNS bootstrap, hosted sites and adapter routes wait for the store; a key root that does
+  not match then stops the core (exit 1). **Operator action: after the upgrade, each core needs
+  one start with the platform store up before it can start without it** (again after a change of a key setting or a
+  rollback). New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former
+  start (wait for the store, then stop).
+- **Run `bin/platform-config.js` as the server's OS user** (`docker exec --user node ...` in the image): a write whose
+  record goes to the core's platform trail is now refused, nothing written (exit 1), when the tool cannot write that
+  record; before, it was written with a warning (exit 3). `--force`, where the command takes it, writes without the
+  record and says so.
+- **`--config <file>`:** `bin/oauth-client.js` accepts it on every command (`bind`, `unbind`, `create`, `update` and
+  the others refused it), and the server and every `bin/` tool now refuse a configuration file that does not exist,
+  `--config` without a file and a repeated `--config`, in every form (`--config <file>`, `--config=<file>`, the
+  environment's `config`), before anything is opened.
+- **New warnings, nothing refused:** rqlite without a password on its HTTP API, and a multi-core node still sending
+  the admin key to the other cores (`cluster.peerAuth: adminKey`), are warned at boot, by `bin/check-config.js` and
+  by the setup check `cluster-credentials`.
+- **Configuration history:** the history routes mask each recorded value by the key's definition at the time of the
+  read; an entry kept in clear for a key that is now sensitive or secret is answered masked and is not revertible.
+- **Access usage counters:** a call made inside a batch is counted once (it was counted twice). Counters stored
+  before this release keep their values.
+- **Password-reset mail:** the link carries the account's username after the token. A custom template that rebuilds
+  the link from `RESET_URL` and `RESET_TOKEN` does not get it; use `RESET_LINK`.
+- **Platform portal 0.17.0** is the default of the `hostedSites` row a setup writes.
+- No schema migration, no package change. Pull the new image, or check out the tag and run `npm install`, then give
+  each core its one start with the platform store up (first point).
 
 ### A core starts on its boot cache while the platform store does not answer
 

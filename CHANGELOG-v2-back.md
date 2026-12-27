@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.113 - 2026-12-27
 
 ### Start on the boot cache while the platform store does not answer
 
