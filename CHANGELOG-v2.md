@@ -94,6 +94,11 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
   keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
   as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
+- Fixed: the per-core secret view (`GET /system/admin/core-config/:coreId` and the matching `bin/platform-config.js`
+  views) also takes a list or an object whose every leaf is empty for no value, such as the `smtp.auth` block
+  `{ user: '', pass: '' }` repeated in the core's own file: it was shown as this core's files' value with a
+  fingerprint, and `seed --with-secrets` now skips it as "no local value". A credential typed into
+  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
 
 ### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
 
@@ -265,10 +270,8 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
   `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
   shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
-  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none, and so is a list or an object whose
-  every leaf is empty, such as the `smtp.auth` block `{ user: '', pass: '' }` repeated in the core's own file);
-  `seed --with-secrets` skips an empty value the same way. What a core applies is unchanged; a credential typed into
-  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
+  value the same way. What a core applies is unchanged.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
