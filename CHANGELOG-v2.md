@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Event types 1.6.3: a concentration is never negative
+
+- The seven `concentration/*` types (`mmol-l`, `iu-l`, `g-dl`, `g-l`, `mg-l`, `ug-l`, `mg-dl`) gain `minimum: 0`:
+  an event of one of them with a negative `content` is refused. The bundled catalogue (the runtime seed used until
+  the published catalogue loads) and the test fixture follow the published catalogue 1.6.3.
+
 ### A core starts on its boot cache while the platform store does not answer
 
 - The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker
