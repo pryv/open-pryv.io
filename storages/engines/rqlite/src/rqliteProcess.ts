@@ -520,12 +520,13 @@ const JOIN_PENDING_FILE = 'join-pending';
 /**
  * What rqlited keeps in its data dir: the Raft log (`raft.db`), its
  * directory of Raft state (`raft`), the SQLite store and its sidecars
- * (`db.sqlite*`), the snapshot stores (`wsnapshots`, `rsnapshots`) and the
+ * (`db.sqlite*`), the snapshot stores (`wsnapshots`, `rsnapshots`), the
  * extensions directory (seen with rqlited 10.7.5 after a failed join:
- * `db.sqlite db.sqlite-shm db.sqlite-wal extensions raft raft.db wsnapshots`).
+ * `db.sqlite db.sqlite-shm db.sqlite-wal extensions raft raft.db wsnapshots`)
+ * and, since rqlite 10.11, the node metrics it keeps across restarts (`metrics`).
  */
 function isRqlitedEntry (name: string): boolean {
-  return ['raft.db', 'raft', 'wsnapshots', 'rsnapshots', 'extensions', JOIN_PENDING_FILE].includes(name) || /^db\.sqlite/.test(name);
+  return ['raft.db', 'raft', 'wsnapshots', 'rsnapshots', 'extensions', 'metrics', JOIN_PENDING_FILE].includes(name) || /^db\.sqlite/.test(name);
 }
 
 /**

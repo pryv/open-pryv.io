@@ -699,11 +699,11 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       try {
         const own = ['raft.db', 'db.sqlite', 'db.sqlite-shm', 'db.sqlite-wal', JOIN_PENDING_FILE];
         for (const name of own) fs.writeFileSync(path.join(dir, name), '');
-        for (const name of ['raft', 'wsnapshots', 'rsnapshots', 'extensions']) fs.mkdirSync(path.join(dir, name, 'sub'), { recursive: true });
+        for (const name of ['raft', 'wsnapshots', 'rsnapshots', 'extensions', 'metrics']) fs.mkdirSync(path.join(dir, name, 'sub'), { recursive: true });
         fs.writeFileSync(path.join(dir, 'other.txt'), 'x');
         fs.mkdirSync(path.join(dir, 'backups'));
         const removed = clearIncompleteJoin(dir);
-        assert.deepEqual(removed.sort(), [...own, 'raft', 'wsnapshots', 'rsnapshots', 'extensions'].sort());
+        assert.deepEqual(removed.sort(), [...own, 'raft', 'wsnapshots', 'rsnapshots', 'extensions', 'metrics'].sort());
         assert.deepEqual(fs.readdirSync(dir).sort(), ['backups', 'other.txt']);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
