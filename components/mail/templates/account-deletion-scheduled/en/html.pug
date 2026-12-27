@@ -7,28 +7,13 @@ if REACTIVATED
   if DATE_CLEARED
     p The deletion date you had chosen has passed, so it was removed. You can set a new one on your account page.
 if TRIGGER_DATE
-  if ACTION_TRANSFER
-    p Your account is now set to be transferred to #{BENEFICIARY} on #{DEADLINE}, in #{DAYS_LEFT} days.
-  else
-    p Your account is now set to be deleted on #{DEADLINE}, in #{DAYS_LEFT} days.
+  p Your account is now set to be deleted on #{DEADLINE}, in #{DAYS_LEFT} days.
 else if TRIGGER_INACTIVITY
-  if ACTION_TRANSFER
-    p Your account is now set to be transferred to #{BENEFICIARY} after #{INACTIVITY_DAYS} days without use. If nobody uses it until then, it will be transferred on #{DEADLINE}, in #{DAYS_LEFT} days; each use of the account (signing in, an app you connected) moves that date.
-  else
-    p Your account is now set to be deleted after #{INACTIVITY_DAYS} days without use. If nobody uses it until then, it will be deleted on #{DEADLINE}, in #{DAYS_LEFT} days; each use of the account (signing in, an app you connected) moves that date.
-else if ACTION_TRANSFER
-  p No transfer of your account is scheduled any more. Your account and your data stay as they are.
+  p Your account is now set to be deleted after #{INACTIVITY_DAYS} days without use. If nobody uses it until then, it will be deleted on #{DEADLINE}, in #{DAYS_LEFT} days; each use of the account (signing in, an app you connected) moves that date.
 else
   p No deletion of your account is scheduled any more. Your account and your data stay as they are.
 if SCHEDULED
-  if ACTION_TRANSFER
-    p #{BENEFICIARY} will then get an email inviting them to accept it and take over the management of your account.
-    if FALLBACK_DELETE
-      p If #{BENEFICIARY} does not accept it in time, your account and all its data will be deleted, and this cannot be undone.
-    else if FALLBACK_KEEP
-      p If #{BENEFICIARY} does not accept it in time, your account stays as it is.
-    p You will get reminders before that date.
-  else if SUSPENSION
+  if SUSPENSION
     p On that date your account will be suspended: it stops working until you sign in and reactivate it. Unless you do, it will be erased #{GRACE_DAYS} days later, around #{ERASE_DATE}, with all its data, and this cannot be undone. You will get reminders before that date.
   else
     p All the data of the account will then be erased, and this cannot be undone. You will get reminders before that date.

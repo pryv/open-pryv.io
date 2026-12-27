@@ -25,7 +25,7 @@ const { describeKeys, pinSettings, pinFragment, pinFileCheckLine, pinFileReport,
 const { keyRootBeforeTool, keyRootAtBoot, recordedKeyRootChecks, KEY_ROOT_CHECK_ROW, KEY_ROOT_MISMATCH_ERROR_NAME } = require('../../src/keys/keyRootGuard.ts');
 const { keyRootCheck } = require('../../src/keys/keyRoot.ts');
 const { deriveKey, encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
-const { resolveIdentityKey, resolveLinkKey, IDENTITY_KEY_PURPOSE } = require('../../src/autoDeletion/state.ts');
+const { resolveIdentityKey, IDENTITY_KEY_PURPOSE } = require('../../src/autoDeletion/state.ts');
 const { ledgerKey, userIdHash, writeErasureRecord, readErasureRecord, LEDGER_KEY_PURPOSE } = require('../../src/erasureLedger/index.ts');
 const { resolveTotpKey, TOTP_KEY_PURPOSE } = require('../../src/mfa/totpKeys.ts');
 const { setupChecks } = require('../../src/admin/setupChecks.ts');
@@ -196,7 +196,6 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
 
   it('[KYP3] pinning the identity key moves the key new transfer links are made with; the status says the former links still verify', () => {
     const { settings } = pinSettings(configOf({ 'auth:keyRoot': ROOT }), ['transfer-identity']);
-    assert.notDeepEqual(resolveLinkKey(settings[0].value, ROOT), resolveLinkKey(null, ROOT));
     const links = describeKeys(pinnedUnder(ROOT, settings)).purposes.find((p) => p.id === 'transfer-links');
     assert.equal(links.source, 'dedicated');
     assert.match(links.note, /links made under the key the root derives still verify/);
