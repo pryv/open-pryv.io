@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
@@ -721,7 +722,7 @@ function createUserEventsPG (tables: EventTables) {
 // (the engine's index.ts) and the managed store import the named export.
 const userEventsWithRow = Object.assign(userEvents, { rowToEvent });
 
-export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition, createUserEventsPG, LOCAL_EVENT_TABLES };
+export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition, createUserEventsPG, LOCAL_EVENT_TABLES, STREAM_PLAN_CACHE_TTL_MS };
 export type { EventTables };
 
 // ---- Query building helpers ----
@@ -775,6 +776,28 @@ const PER_EVENT_MAX_LISTS = 2;
 const PER_EVENT_MAX_COUNT_FACTOR = 10;
 const probesLogger = _internals.lazyLogger('events-pg');
 
+/**
+ * The probe's decision is kept for a minute per (tables, account, order, page
+ * bucket, `any` lists, other conditions), so a caller paging through the same
+ * read, polling it, or looking events up by key, pays for one probe a minute
+ * instead of one per read. The upper time bound of the key is rounded down to
+ * the minute (the API sets `toTime` to now when only `fromTime` is given), content
+ * and clientData conditions count by their shape, not their values, and
+ * `skip + limit` is rounded up to a power of two (the probe then measures for
+ * that page size; not for a read with a lower time bound, measured with its
+ * exact page). The decision is advisory: a stale one only changes the speed of
+ * a read, never its result.
+ */
+const STREAM_PLAN_CACHE_TTL_MS = 60_000;
+const STREAM_PLAN_CACHE_MAX = 1000;
+const STREAM_PLAN_TIME_STEP = 60;
+type PlanCacheEntry = { expires: number, decision: Promise<number[] | null> };
+const planCaches = new WeakMap<DbLike, Map<string, PlanCacheEntry>>();
+// Only the upper time bound (`toTime`, a condition on `time`) is rounded: the
+// lower bounds (`fromTime` on `end_time`, `modifiedSince` on `modified`) cannot
+// stop the walk, so a decision measured for one of them must not serve another.
+const ROUNDED_TIME_BOUND = { type: 'lowerOrEqual', field: 'time' };
+
 async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
   if (localOptions.limit == null) return NO_PER_EVENT;
   const streamsItem = localQuery.find((item) => item.type === 'streamsQuery');
@@ -782,37 +805,128 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   if (groups.length !== 1) return NO_PER_EVENT; // several stream queries: OR-ed, never turned into joins
   const anyLists = groups[0].map((item) => item.any).filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*'));
   if (anyLists.length === 0) return NO_PER_EVENT;
-  const probe = { sql: '' };
-  const probeDb: DbLike = Object.assign(Object.create(db), {
-    query: (sql: string, params: unknown[]) => { probe.sql = sql; return db.query(sql, params); }
-  });
+  const lists = anyLists.slice(0, PER_EVENT_MAX_LISTS);
+  const direction = localOptions.sort?.time === 1 ? 'ASC' : 'DESC';
+  const otherConditions = localQuery.filter((item) => item !== streamsItem);
+  // With a lower time bound the probe compares the slice's matches with the
+  // page itself (see measureStreamFilters): measured with the exact page size,
+  // a rounded-up one would keep the join for a page the walk serves.
+  const page = (localOptions.skip ?? 0) + (localOptions.limit ?? 0);
+  const wanted = hasFromTime(otherConditions) ? page : pageBucket(page);
+
+  const cache = planCaches.get(db) ?? new Map<string, PlanCacheEntry>();
+  planCaches.set(db, cache);
+  let key: string;
   try {
-    return await measureStreamFilters(t, probeDb, userId, localQuery, localOptions, streamsItem!, anyLists.slice(0, PER_EVENT_MAX_LISTS));
+    key = planCacheKey(t, userId, direction, wanted, lists, otherConditions);
+  } catch {
+    // Advisory: a key that cannot be built leaves the read uncached.
+    const decision = await probeStreamFilters(t, db, userId, otherConditions, direction, wanted, lists);
+    return decision == null || decision.length === 0 ? NO_PER_EVENT : new Set(decision.map((i) => lists[i]));
+  }
+  const now = Date.now();
+  let entry = cache.get(key);
+  if (entry != null) cache.delete(key); // re-inserted below: the Map's order is the LRU order
+  if (entry == null || entry.expires <= now) {
+    const created: PlanCacheEntry = {
+      expires: now + STREAM_PLAN_CACHE_TTL_MS,
+      decision: probeStreamFilters(t, db, userId, otherConditions, direction, wanted, lists).catch(() => null).then((decision) => {
+        if (decision == null && cache.get(key) === created) cache.delete(key); // a failed probe is not kept
+        return decision;
+      })
+    };
+    entry = created;
+  }
+  cache.set(key, entry);
+  while (cache.size > STREAM_PLAN_CACHE_MAX) cache.delete(cache.keys().next().value!);
+  const decision = await entry.decision;
+  if (decision == null || decision.length === 0) return NO_PER_EVENT;
+  return new Set(decision.map((i) => lists[i]));
+}
+
+/** The indices in `lists` of the lists to check per event, or null when the probe failed (logged). */
+async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[], direction: string,
+  wanted: number, lists: string[][]): Promise<number[] | null> {
+  const probe = { sql: '' };
+  try {
+    // One short transaction with JIT off: the probe's per-row EXISTS is costed
+    // above the JIT thresholds once the stream list is long, and the compilation
+    // then costs 100+ ms for a few ms of work. The page read is not affected.
+    const perEvent = await db.withTransaction(async (client) => {
+      await client.query('SET LOCAL jit = off', []);
+      const probeDb: DbLike = Object.assign(Object.create(db), {
+        query: (sql: string, params: unknown[]) => { probe.sql = sql; return client.query(sql, params); }
+      });
+      return await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists);
+    });
+    return lists.flatMap((any, i) => perEvent.has(any) ? [i] : []);
   } catch (err) {
     // Advisory: the read goes on as it was. Logged with the statement text and
     // the error code only (the message and the parameters may hold values).
     probesLogger.warn(`stream filter probe failed (${(err as { code?: string })?.code ?? (err as Error)?.name ?? 'error'}), the read keeps the join: ${probe.sql}`);
-    return NO_PER_EVENT;
+    return null;
   }
 }
 
-async function measureStreamFilters (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions,
-  streamsItem: LocalQueryItem, anyLists: string[][]): Promise<ReadonlySet<string[]>> {
-  const wanted = (localOptions.skip ?? 0) + (localOptions.limit ?? 0);
-  // A lower time bound (`fromTime`) is a condition on `end_time`, which the time
-  // index cannot stop a walk at: past the window the density is zero.
-  const hasFromTime = localQuery.some((item) => (item.type === 'greaterOrEqual' || item.type === 'greaterOrEqualOrNull') &&
+/** The smallest power of two at least `n` (and at least 1). */
+function pageBucket (n: number): number {
+  let bucket = 1;
+  while (bucket < n) bucket *= 2;
+  return bucket;
+}
+
+/**
+ * The cache key of a probe's decision: the upper time bound rounded down to the minute,
+ * a content or clientData condition by its shape only (field, path, operator,
+ * and for `in` the number of values rounded up to a power of two), so lookups
+ * by different keys of the same shape share one decision.
+ */
+function planCacheKey (t: EventTables, userId: string, direction: string, wanted: number, lists: string[][], otherConditions: LocalQueryItem[]): string {
+  const conditions = otherConditions.map((item) => {
+    if (item.type === 'jsonCondition') {
+      const condition = item.content as NormalizedCondition;
+      // `exists` keeps its boolean: `IS NULL` and `IS NOT NULL` select opposite rows.
+      const values = Array.isArray(condition.value)
+        ? pageBucket(condition.value.length)
+        : condition.op === 'exists' ? condition.value : null;
+      return { type: item.type, field: condition.field, path: condition.path, op: condition.op, values };
+    }
+    const content = item.content as { field?: string, value?: unknown } | null;
+    if (content != null && typeof content.value === 'number' && item.type === ROUNDED_TIME_BOUND.type && content.field === ROUNDED_TIME_BOUND.field) {
+      return { type: item.type, content: { field: content.field, value: Math.floor(content.value / STREAM_PLAN_TIME_STEP) } };
+    }
+    return item;
+  });
+  return createHash('sha256').update(JSON.stringify([t.events, t.eventStreams, userId, direction, wanted, lists, conditions])).digest('base64');
+}
+
+/**
+ * Whether the read has a lower time bound (`fromTime`): a condition on
+ * `end_time`, which the time index cannot stop a walk at (past the window the
+ * density is zero).
+ */
+function hasFromTime (conditions: LocalQueryItem[]): boolean {
+  return conditions.some((item) => (item.type === 'greaterOrEqual' || item.type === 'greaterOrEqualOrNull') &&
     (item.content as { field?: string })?.field === 'endTime');
+}
+
+async function measureStreamFilters (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[], direction: string,
+  wanted: number, anyLists: string[][]): Promise<ReadonlySet<string[]>> {
+  const fromTime = hasFromTime(otherConditions);
   const fewLinks = Math.max(2 * wanted, PER_EVENT_MIN_LINKS);
-  const otherConditions = localQuery.filter((item) => item !== streamsItem);
   // The slice: the account's first rows in the read's order, on the time index
   // (user, time, id), with the read's upper time bound only.
   const sliceItems = otherConditions.filter((item) => item.type === 'lowerOrEqual' && (item.content as { field?: string })?.field === 'time');
   const params: unknown[] = [userId];
   const sliceConditions = ['e.user_id = $1', ...conditionsOf(t, sliceItems, params)];
   const matchConditions = ['e.deleted IS NULL', 'e.head_id IS NULL', ...conditionsOf(t, otherConditions, params)];
-  const direction = localOptions.sort?.time === 1 ? 'ASC' : 'DESC';
-  const slice = `SELECT * FROM ${t.events} e WHERE ${sliceConditions.join(' AND ')} ORDER BY e.time ${direction}, e.id ${direction} LIMIT ${PER_EVENT_SLICE}`;
+  // The slice reads only the columns the conditions on it use (the texts hold
+  // column names and placeholders only), not `content` or `client_data` unless
+  // a condition reads them.
+  const columns = new Set(['user_id', 'id']);
+  for (const match of matchConditions.join(' ').matchAll(/\be\.([a-z_][a-z0-9_]*)/g)) columns.add(match[1]);
+  const slice = `SELECT ${[...columns].sort().map((c) => 'e.' + c).join(', ')} FROM ${t.events} e WHERE ${sliceConditions.join(' AND ')} ` +
+    `ORDER BY e.time ${direction}, e.id ${direction} LIMIT ${PER_EVENT_SLICE}`;
   const listParam = `$${params.length + 1}`;
 
   const perEvent = new Set<string[]>();
@@ -831,7 +945,7 @@ async function measureStreamFilters (t: EventTables, db: DbLike, userId: string,
     if (hits === 0) continue;
     // A `fromTime` window with fewer matches in the slice than the page: the
     // walk may never fill the page and read the whole account. Keep the join.
-    if (hasFromTime && hits < wanted) continue;
+    if (fromTime && hits < wanted) continue;
     const walkReads = Math.ceil(wanted * PER_EVENT_SLICE / (hits + 0.5));
     if (walkReads <= fewLinks) { perEvent.add(any); continue; }
     if (walkReads > PER_EVENT_MAX_COUNT_FACTOR * fewLinks) continue;

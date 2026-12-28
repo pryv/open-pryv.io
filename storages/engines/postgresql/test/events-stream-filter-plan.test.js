@@ -11,12 +11,15 @@
  * that reads fewer events than the streams hold, and left to the planner's
  * join otherwise. The plan shape is asserted, not a timing; the events read are
  * the same either way.
+ * [PGPC] The probe's cost: its slice names only the columns its conditions use,
+ * and its decision is kept for a minute per read shape. The [PGSF] tests share
+ * one handle, so one plan cache: each of their reads differs in its key.
  */
 
 import assert from 'node:assert';
 import * as helpers from '../../../test/helpers/index.js';
 import { DatabasePG } from '../src/DatabasePG.ts';
-import { userEvents } from '../src/dataStore/localUserEventsPG.ts';
+import { userEvents, STREAM_PLAN_CACHE_TTL_MS } from '../src/dataStore/localUserEventsPG.ts';
 
 const FILES = { removeAllForUser: async () => {}, removeAllForEvent: async () => {}, getFileStorageInfos: async () => 0 };
 
@@ -180,7 +183,14 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
         return db.query(sql, params);
       },
       queryIterable: (sql, params, batch) => { mains.push(sql); return db.queryIterable(sql, params, batch); },
-      withTransaction: (fn) => db.withTransaction(fn)
+      // The probe runs in its own transaction: its statements fail there.
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: (sql, params) => {
+          if (sql.startsWith('SET LOCAL')) return client.query(sql, params);
+          probes++;
+          return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+        }
+      }))
     }, FILES, {}, () => {}, {});
     const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
     const options = { sortAscending: false, skip: 0, limit: 20 };
@@ -209,6 +219,191 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
       assert.deepStrictEqual(ids, expected(null, 0, 20, { accept: () => true }));
       assert.doesNotMatch(main.sql, /event_streams/);
       assert.strictEqual(main.params.length, (main.sql.match(/\$\d+/g) ?? []).length, 'no parameter left over');
+    }
+  });
+
+  /**
+   * A store over its own database handle (so its own plan cache), and the statements it sends
+   * (those of its transactions too; `onTransactionQuery` sees each one with its client first).
+   */
+  function freshStore (onTransactionQuery = null) {
+    const sent = [];
+    const own = Object.create(userEvents);
+    own.init({
+      query: (sql, params) => { sent.push(sql); return db.query(sql, params); },
+      queryIterable: (sql, params, batch) => { sent.push(sql); return db.queryIterable(sql, params, batch); },
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: async (sql, params) => {
+          if (onTransactionQuery != null) await onTransactionQuery(client, sql);
+          sent.push(sql);
+          return client.query(sql, params);
+        }
+      }))
+    }, FILES, {}, () => {}, {});
+    const probes = () => sent.filter((sql) => !sql.startsWith('SELECT e.* ') && !sql.startsWith('SET LOCAL'));
+    return { own, sent, probes };
+  }
+
+  it('[PGPC9] the probe runs with JIT off, and the setting does not outlive it', async function () {
+    const jitOf = async (client) => (await client.query('SHOW jit', [])).rows[0].jit;
+    const before = await jitOf(db);
+    const seen = [];
+    const { own, probes } = freshStore(async (client, sql) => {
+      if (!sql.startsWith('SET LOCAL')) seen.push(await jitOf(client));
+    });
+    await own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, { sortAscending: false, skip: 0, limit: 20 });
+    assert.ok(probes().some((sql) => sql.includes('AS sliced')), 'the slice was measured');
+    assert.ok(seen.length > 0);
+    assert.deepStrictEqual([...new Set(seen)], ['off']);
+    // The pool's connections keep the server's setting.
+    for (let i = 0; i < 4; i++) assert.strictEqual(await jitOf(db), before);
+  });
+
+  it('[PGPC1] the probe slice reads only the columns its conditions use', async function () {
+    const { own, probes } = freshStore();
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    await own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, options);
+    const plain = probes().find((sql) => sql.includes('FROM (SELECT '));
+    assert.ok(plain, 'a slice was read');
+    assert.doesNotMatch(plain, /SELECT \*/);
+    assert.doesNotMatch(plain, /e\.content\b|e\.client_data\b/);
+    const got = await own.get(userId, {
+      state: 'default',
+      modifiedSince: 0,
+      types: ['note/txt'],
+      streams: [[{ any: ['big'] }]],
+      content: [{ field: 'content', path: null, op: 'exists', value: false }],
+      clientData: [{ field: 'clientData', path: ['k'], op: 'exists', value: false }],
+      fromTime: 1e9 + 4000,
+      toTime: 1e9 + 4200
+    }, options);
+    assert.deepStrictEqual(got.map((e) => e.id), expected('big', 0, 20, { accept: (i) => i >= 4000 && streamOf(i) === 'big' }));
+    const full = probes().filter((sql) => sql.includes('FROM (SELECT ')).pop();
+    const selected = full.match(/FROM \(SELECT (.*?) FROM events e/)[1].split(', ').map((c) => c.replace(/^e\./, '')).sort();
+    const outer = full.slice(0, full.indexOf('FROM (SELECT '));
+    const used = [...new Set([...outer.matchAll(/\be\.([a-z_]+)/g)].map((m) => m[1]))].sort();
+    assert.deepStrictEqual(selected, used, 'the slice selects the columns the outer conditions use');
+    for (const column of ['content', 'client_data', 'modified', 'type', 'trashed', 'end_time', 'time', 'deleted', 'head_id']) {
+      assert.ok(selected.includes(column), column + ' selected');
+    }
+  });
+
+  it('[PGPC2] the plan is kept: a second identical paged read sends no probe, another read does', async function () {
+    const { own, probes } = freshStore();
+    const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
+    await own.get(userId, query, { sortAscending: false, skip: 0, limit: 20 });
+    const first = probes().length;
+    assert.ok(first > 0, 'the first read probes');
+    await own.get(userId, query, { sortAscending: false, skip: 0, limit: 20 });
+    await own.get(userId, query, { sortAscending: false, skip: 10, limit: 20 }); // same page bucket (32)
+    assert.strictEqual(probes().length, first, 'no probe for the same read');
+    const ids = (await own.get(userId, query, { sortAscending: false, skip: 0, limit: 20 })).map((e) => e.id);
+    assert.deepStrictEqual(ids, expected('big', 0, 20), 'the cached plan reads the same events');
+    for (const [q, o] of [
+      [{ ...query, streams: [[{ any: ['sparse'] }]] }, { sortAscending: false, skip: 0, limit: 20 }],
+      [{ ...query, toTime: 1e9 + 3000 }, { sortAscending: false, skip: 0, limit: 20 }],
+      [query, { sortAscending: false, skip: 400, limit: 100 }],
+      [query, { sortAscending: true, skip: 0, limit: 20 }]
+    ]) {
+      const before = probes().length;
+      await own.get(userId, q, o);
+      assert.ok(probes().length > before, 'another read probes: ' + JSON.stringify([q, o]));
+    }
+  });
+
+  it('[PGPC4] lookups by key (a clientData `in`, state all, limit 1000) share one plan per shape', async function () {
+    const { own, probes } = freshStore();
+    const lookup = (path, keys, op = 'in') => own.get(userId, {
+      state: 'all',
+      streams: [[{ any: ['big'] }]],
+      clientData: [{ field: 'clientData', path, op, value: keys }]
+    }, { sortAscending: false, skip: 0, limit: 1000 });
+    assert.deepStrictEqual(await lookup(['sourceKey'], ['a', 'b', 'c']), []);
+    const first = probes().length;
+    assert.ok(first > 0, 'the first lookup probes');
+    await lookup(['sourceKey'], ['d', 'e', 'f', 'g']); // other keys, same bucket (4)
+    assert.strictEqual(probes().length, first, 'other keys of the same shape: no probe');
+    await lookup(['otherKey'], ['a', 'b', 'c']);
+    const second = probes().length;
+    assert.ok(second > first, 'another path probes');
+    // A single-value lookup (`eq`): its own shape, shared across values.
+    assert.deepStrictEqual(await lookup(['sourceKey'], 'x', 'eq'), []);
+    const third = probes().length;
+    assert.ok(third > second, 'eq is another shape than in');
+    await lookup(['sourceKey'], 'y', 'eq');
+    assert.strictEqual(probes().length, third, 'another value of the same eq shape: no probe');
+  });
+
+  it('[PGPC5] a `fromTime` read is measured with its exact page, and its exact bound', async function () {
+    // The 35 latest rows from 1e9 + 4166 hold 25 in `big`: 25 matches for a page of 20 walk per
+    // event (a page rounded up to 32 would keep the join). From 1e9 + 4190, in the same minute,
+    // about 8 matches: joined, as [PGSF10]; the first read's decision must not serve it.
+    const { own, sent } = freshStore();
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const query = (fromTime) => ({ state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]], fromTime });
+    const lastMain = () => sent.filter((sql) => sql.startsWith('SELECT e.* ')).pop();
+    const near = await own.get(userId, query(1e9 + 4166), options);
+    assert.deepStrictEqual(near.map((e) => e.id), expected('big', 0, 20, { accept: (i) => i >= 4166 && streamOf(i) === 'big' }));
+    assert.match(lastMain(), /OFFSET 0\)/, 'walked per event');
+    const far = await own.get(userId, query(1e9 + 4190), options);
+    assert.deepStrictEqual(far.map((e) => e.id), expected('big', 0, 20, { accept: (i) => i >= 4190 && streamOf(i) === 'big' }));
+    assert.doesNotMatch(lastMain(), /OFFSET 0\)/, 'joined');
+  });
+
+  it('[PGPC6] the upper time bound shares a plan within a minute, not across', async function () {
+    const { own, probes } = freshStore();
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const read = (toTime) => own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]], toTime }, options);
+    await read(1e9 + 3000); // minute 16666716
+    const first = probes().length;
+    await read(1e9 + 3010); // same minute
+    assert.strictEqual(probes().length, first, 'same minute: no probe');
+    await read(1e9 + 3040); // next minute
+    assert.ok(probes().length > first, 'next minute: probed');
+  });
+
+  it('[PGPC7] identical reads at the same time share one probe', async function () {
+    const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const alone = freshStore();
+    await alone.own.get(userId, query, options);
+    const together = freshStore();
+    const [a, b] = await Promise.all([together.own.get(userId, query, options), together.own.get(userId, query, options)]);
+    assert.deepStrictEqual(a.map((e) => e.id), b.map((e) => e.id));
+    assert.strictEqual(together.probes().length, alone.probes().length, 'one probe for both');
+  });
+
+  it('[PGPC8] `exists: true` and `exists: false` are two shapes', async function () {
+    const { own, probes } = freshStore();
+    const lookup = (value) => own.get(userId, {
+      state: 'default',
+      streams: [[{ any: ['big'] }]],
+      clientData: [{ field: 'clientData', path: ['k'], op: 'exists', value }]
+    }, { sortAscending: false, skip: 0, limit: 20 });
+    await lookup(false);
+    const first = probes().length;
+    await lookup(true);
+    assert.ok(probes().length > first, 'the other boolean probes');
+  });
+
+  it('[PGPC3] past its time to live the plan is measured again', async function () {
+    const { own, probes } = freshStore();
+    const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const realNow = Date.now;
+    try {
+      const start = realNow();
+      Date.now = () => start;
+      await own.get(userId, query, options);
+      const first = probes().length;
+      Date.now = () => start + STREAM_PLAN_CACHE_TTL_MS - 1;
+      await own.get(userId, query, options);
+      assert.strictEqual(probes().length, first);
+      Date.now = () => start + STREAM_PLAN_CACHE_TTL_MS;
+      await own.get(userId, query, options);
+      assert.ok(probes().length > first, 'probed again');
+    } finally {
+      Date.now = realNow;
     }
   });
 });
