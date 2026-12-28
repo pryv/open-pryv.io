@@ -842,6 +842,13 @@ UserDatabase.prototype.countLiveEvents = function (this: UserDatabaseInstance, q
   return (res?.count as number) || 0;
 };
 
+/** Whether a live event of `type` has no positive duration or ended by `now` (see the PostgreSQL engine's `_usersWithLapsed`). */
+UserDatabase.prototype.hasLapsedEvents = function (this: UserDatabaseInstance, type: string, now: number): boolean {
+  const row = this.db.prepare('SELECT 1 AS one FROM events WHERE type = ? AND headId IS NULL AND deleted IS NULL AND (trashed IS NULL OR trashed = 0) ' +
+    'AND (endTime IS NULL OR endTime <= time OR endTime <= ?) LIMIT 1').get(type, now);
+  return row != null;
+};
+
 /** Field sizes of the live events, against `caps` (bytes of the stored text; attachments counted). */
 UserDatabase.prototype.eventSizes = function (this: UserDatabaseInstance, caps: EventSizeCaps): EventSizes {
   const measures = {

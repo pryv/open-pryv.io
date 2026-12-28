@@ -22,18 +22,49 @@ import { createStoredEventChangeNotifier, notifierByUserId } from './eventChange
  * and moves every pending item past its expiry out of `pending` as a retrieval
  * would (status `discarded`, info `expired`, payload dropped). At most
  * MAX_SCRUBBED_PER_PASS items per pass; the rest wait for the next one.
+ *
+ * The accounts holding a pending item past its expiry are found first, in a
+ * few reads over all the accounts of the core (`usersWithLapsedLocalEvents`),
+ * and only those are read one by one. Where the local store cannot tell, or
+ * that read fails (logged), every account is read, as before.
  */
 
 export const MAX_SCRUBBED_PER_PASS = 1000;
+/** Accounts asked about at once for lapsed items. */
+const ACCOUNTS_PER_READ = 1000;
 
 type UsernameLookup = { getUsernameForUserId: (userId: string) => Promise<string | null | undefined> };
+type LapsedLookup = { usersWithLapsedLocalEvents?: (userIds: string[], type: string, now: number) => Promise<string[] | null> };
+
+/**
+ * Of `userIds` (in their order), those that may hold an expired pending item:
+ * the accounts with a live item of the shared-secret type that has no positive
+ * duration or ended by `now`. All of them when the store cannot tell or the
+ * read failed: no account is left out on a guess.
+ */
+async function accountsToRead (mall: LapsedLookup, userIds: string[], now: number, logger: { warn: (msg: string) => void }): Promise<string[]> {
+  if (typeof mall.usersWithLapsedLocalEvents !== 'function') return userIds;
+  const found = new Set<string>();
+  try {
+    for (let i = 0; i < userIds.length; i += ACCOUNTS_PER_READ) {
+      const some = await mall.usersWithLapsedLocalEvents(userIds.slice(i, i + ACCOUNTS_PER_READ), S.EVENT_TYPE, now);
+      if (some == null) return userIds;
+      for (const id of some) found.add(id);
+    }
+  } catch (err: unknown) {
+    logger.warn(`expired shared secrets: the accounts holding expired items could not be found at once, every account is read in this pass: ${err instanceof Error ? err.message : String(err)}`);
+    return userIds;
+  }
+  return userIds.filter((id) => found.has(id));
+}
 
 export async function scrubExpiredSharedSecrets (options: { now?: number; limit?: number; userIds?: string[]; usersRepository?: () => Promise<UsernameLookup> } = {}): Promise<{ accounts: number; scrubbed: number; failed: number }> {
   const logger = getLogger('shared-secrets');
-  const mall = await getMall() as unknown as ItemsMall;
+  const mall = await getMall() as unknown as ItemsMall & LapsedLookup;
   const limit = options.limit ?? MAX_SCRUBBED_PER_PASS;
   // Accounts whose erasure is under way (or stopped half way) are left to it.
-  const userIds = options.userIds ?? await cmcLoopUserIds();
+  const listed = options.userIds ?? await cmcLoopUserIds();
+  const userIds = await accountsToRead(mall, listed, options.now ?? timestamp.now(), logger);
   // A scrubbed item's listeners are told as an events write would tell them.
   // The users repository is reached per notification, inside the notifier
   // (which never throws): a failure there costs the signal, never the scrub.

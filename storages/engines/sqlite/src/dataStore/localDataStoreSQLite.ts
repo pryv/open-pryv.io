@@ -94,6 +94,10 @@ const dataStore = ds.createDataStore({
 
   async getLocalSizes (uid: string, caps: EventSizeCaps): Promise<EventSizes> {
     return await userEvents._getSizes(uid, caps);
+  },
+
+  async listUsersWithLapsedEvents (userIds: string[], type: string, now: number): Promise<string[]> {
+    return await userEvents._usersWithLapsed(userIds, type, now);
   }
 });
 

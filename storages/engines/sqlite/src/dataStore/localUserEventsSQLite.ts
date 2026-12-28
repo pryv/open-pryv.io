@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
  */
 type UpdateOpts = { onlyIfNotTrashed?: boolean; skipVersioning?: boolean };
 
+const fs = require('node:fs');
 const { createId: cuid } = require('@paralleldrive/cuid2');
 const ds = require('@pryv/datastore');
 const errors = ds.errors;
@@ -70,9 +71,10 @@ type UserDbLike = {
   sumAttachmentBytes: () => number;
   eventSizes: (caps: EventSizeCaps) => EventSizes;
   countLiveEvents: (query: EventCountQuery, max: number) => number;
+  hasLapsedEvents: (type: string, now: number) => boolean;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
-type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike> };
+type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike>; existingPathForUser: (userId: string) => string };
 type EventsFileStorageLike = {
   removeAllForEvent: (userId: string, eventId: string) => Promise<void>;
   removeAllForUser: (userId: string) => Promise<void>;
@@ -339,6 +341,21 @@ const USER_EVENTS_IMPL = {
   async _countLive (this: Store, userId: string, query: EventCountQuery, max: number): Promise<number> {
     const db = await this.storage.forUser(userId);
     return db.countLiveEvents(query, max);
+  },
+
+  /**
+   * See the PostgreSQL engine's `_usersWithLapsed`. Each account has its own
+   * file: one read per account, and none for an account without an events
+   * file (it holds no event; no file is created for it).
+   */
+  async _usersWithLapsed (this: Store, userIds: string[], type: string, now: number): Promise<string[]> {
+    const out: string[] = [];
+    for (const userId of userIds) {
+      if (!fs.existsSync(this.storage.existingPathForUser(userId))) continue;
+      const db = await this.storage.forUser(userId);
+      if (db.hasLapsedEvents(type, now)) out.push(userId);
+    }
+    return out;
   },
 
   /** See the PostgreSQL engine's `_getSizes`: the same figures, on the stored JSON text. */

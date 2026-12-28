@@ -650,6 +650,23 @@ const USER_EVENTS_IMPL = {
     return res.rows[0].cnt as number;
   },
 
+  /**
+   * Of `userIds`, those holding a live event (untrashed, head version) of
+   * `type` without a positive duration or ended by `now` (at most 1,000
+   * accounts per statement, served by the per-account type index).
+   */
+  async _usersWithLapsed (this: Store, userIds: string[], type: string, now: number): Promise<string[]> {
+    const out: string[] = [];
+    for (let i = 0; i < userIds.length; i += 1000) {
+      const res = await this.db.query(
+        `SELECT DISTINCT user_id FROM ${this.t.events} WHERE user_id = ANY($1::text[]) AND type = $2 AND head_id IS NULL AND deleted IS NULL ` +
+        'AND trashed IS NOT TRUE AND (end_time IS NULL OR end_time <= time OR end_time <= $3)',
+        [userIds.slice(i, i + 1000), type, now]);
+      for (const row of res.rows) out.push(row.user_id as string);
+    }
+    return out;
+  },
+
   /** Field sizes of the live events, against `caps` (the `jsonb` text form, attachments counted). */
   async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
     const measures = {

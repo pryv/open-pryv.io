@@ -30,7 +30,7 @@ const require = createRequire(import.meta.url);
  * Pattern C — initCore + coreRequest + getNewFixture + cuid.
  */
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid, sinon */
 
 const crypto = require('node:crypto');
 
@@ -1364,6 +1364,65 @@ describe('[SHS] shared secrets', function () {
       assert.strictEqual(stored.body.event.content.status, 'discarded');
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.ok(asked >= 1, 'the notification tried the repository and gave up');
+    });
+
+    it('[SSXS4] the local store names the accounts holding a live item without a positive duration or ended, and those only', async function () {
+      const { getMall } = require('mall');
+      const mall = await getMall();
+      const T = 'shared-secret/item';
+      const now = Date.now() / 1000;
+      const holder = async (events) => {
+        const u = await fixtures.user(cuid());
+        const s = await u.stream({ id: cuid(), name: 'ssxs4-' + cuid() });
+        for (const e of events) await s.event({ type: T, content: { status: 'pending' }, ...e });
+        return u.attrs.id;
+      };
+      const ended = await holder([{ time: now - 100, duration: 10 }]);
+      const live = await holder([{ time: now - 100, duration: 1000 }]);
+      const point = await holder([{ time: now - 10, duration: 0 }]);
+      const running = await holder([{ time: now - 10, duration: null }]);
+      const trashed = await holder([{ time: now - 100, duration: 10, trashed: true }]);
+      const otherType = await holder([{ time: now - 100, duration: 10, type: 'note/txt' }]);
+      const none = await holder([]);
+      const unknown = cuid();
+      const ids = [ended, live, point, running, trashed, otherType, none, unknown];
+      const found = await mall.usersWithLapsedLocalEvents(ids, T, now);
+      assert.ok(Array.isArray(found), 'the local store answers on this engine');
+      assert.deepStrictEqual([...found].sort(), [ended, point, running].sort());
+      assert.deepStrictEqual(await mall.usersWithLapsedLocalEvents([live], T, now + 1000), [live], 'ended by then');
+      assert.deepStrictEqual(await mall.usersWithLapsedLocalEvents([], T, now), []);
+    });
+
+    it('[SSXS5] a pass reads only the accounts holding an expired item; when they cannot be found at once, every account', async function () {
+      const { getMall } = require('mall');
+      const mall = await getMall();
+      const idle = [(await fixtures.user(cuid())).attrs.id, (await fixtures.user(cuid())).attrs.id];
+      await createOk(personalToken, validBody({ ttl: 1 }));
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      const userIds = [idle[0], user.attrs.id, idle[1]];
+      const spy = sinon.spy(mall.streams, 'get');
+      let r;
+      try {
+        r = await scrubExpiredSharedSecrets({ userIds });
+      } finally {
+        spy.restore();
+      }
+      assert.ok(r.scrubbed >= 1, JSON.stringify(r));
+      const read = spy.getCalls().map((c) => c.args[0]);
+      assert.ok(read.includes(user.attrs.id), 'the holder is read');
+      assert.ok(!read.includes(idle[0]) && !read.includes(idle[1]), 'the others are not: ' + JSON.stringify(read));
+
+      const failing = sinon.stub(mall, 'usersWithLapsedLocalEvents').rejects(new Error('ssxs5 read failure'));
+      const again = sinon.spy(mall.streams, 'get');
+      try {
+        r = await scrubExpiredSharedSecrets({ userIds });
+      } finally {
+        again.restore();
+        failing.restore();
+      }
+      assert.strictEqual(r.failed, 0, JSON.stringify(r));
+      const readAll = again.getCalls().map((c) => c.args[0]);
+      assert.ok(userIds.every((id) => readAll.includes(id)), 'every account read: ' + JSON.stringify(readAll));
     });
   });
 });

@@ -161,6 +161,21 @@ class Mall implements MallContract {
     }
   }
 
+  /**
+   * Of `userIds`, those holding in the local store a live event of `type`
+   * without a positive duration or ended by `now`; null when the local store
+   * cannot tell (the caller then looks at every account).
+   */
+  async usersWithLapsedLocalEvents (userIds: string[], type: string, now: number): Promise<string[] | null> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    if (typeof store.listUsersWithLapsedEvents !== 'function') return null;
+    try {
+      return await store.listUsersWithLapsedEvents(userIds, type, now);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
   /** Field sizes of the live events of the local store, against `caps`. */
   async localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes> {
     const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
