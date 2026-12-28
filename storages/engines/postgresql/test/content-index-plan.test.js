@@ -26,9 +26,10 @@ const FILES = { removeAllForUser: async () => {}, removeAllForEvent: async () =>
 const noopLogger = { debug () {}, info () {}, warn () {}, error () {} };
 
 // Per account: event i has the time 1e9 + i, the type `cq/heavy` (even i) or
-// `cq/other`, and a `sourceKey` unless i % 5 === 4.
+// `cq/other`, and a `sourceKey` and the number `n` = i unless i % 5 === 4.
 const SEEDED = 5000;
 const SOURCE_KEY = { field: 'clientData', path: 'sourceKey' };
+const NUMBER = { field: 'clientData', path: 'n' };
 const ROOT_CONTENT = { field: 'content', path: '$' };
 const md5 = (s) => createHash('md5').update(s).digest('hex');
 
@@ -55,7 +56,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
       await db.query(
         'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, client_data, trashed, created, created_by, modified, modified_by) ' +
         "SELECT $1, 'pgcq-' || i, '[\"cq\"]'::jsonb, 1e9 + i, 1e9 + i, CASE WHEN i % 2 = 0 THEN 'cq/heavy' ELSE 'cq/other' END, " +
-        "CASE WHEN i % 5 = 4 THEN NULL ELSE jsonb_build_object('sourceKey', 'imp-' || md5($1 || '-' || i)) END, " +
+        "CASE WHEN i % 5 = 4 THEN NULL ELSE jsonb_build_object('sourceKey', 'imp-' || md5($1 || '-' || i), 'n', i) END, " +
         "false, 1, 'a', 1, 'a' FROM generate_series(1, $2::int) i",
         [user, SEEDED]);
       await db.query("INSERT INTO event_streams (user_id, event_id, stream_id) SELECT $1, 'pgcq-' || i, 'cq' FROM generate_series(1, $2::int) i", [user, SEEDED]);
@@ -122,6 +123,16 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     return names;
   }
 
+  /**
+   * The patterns of a prefix read: the one on the value, then the one on the
+   * prefix index key, and whether that one is a parameter of its own.
+   */
+  function likeParameters ({ sql, params }) {
+    const [value, key] = [...sql.matchAll(/LIKE \$(\d+) ESCAPE/g)].map((m) => Number(m[1]));
+    assert.ok(/left\(.*, 256\) LIKE \$\d+ ESCAPE/.test(sql) && key != null, sql);
+    return [params[value - 1], { value: params[key - 1], own: key !== value }];
+  }
+
   const cd = (op, value, path = ['sourceKey']) => [{ field: 'clientData', path, op, value }];
   const seededIds = (accept) => Array.from({ length: SEEDED }, (_, k) => k + 1).filter(accept).map((i) => 'pgcq-' + i);
 
@@ -185,10 +196,18 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
         const short = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 40)) });
         assert.deepStrictEqual(short.ids, ['pgcq-big']);
         assert.ok((await indexesOf(short.main)).includes(base + '_tp searching'));
-        // Longer than the key: found by the condition alone.
-        const long = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 300)) });
-        assert.deepStrictEqual(long.ids, ['pgcq-big']);
-        assert.doesNotMatch(long.main.sql, /left\(/);
+        // Up to the key's 256 characters the key is matched with the
+        // condition's own pattern; past them, with the prefix's first 256
+        // characters. Found and served by the prefix index either way.
+        for (const length of [256, 257, 300]) {
+          const byPrefix = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, length)) });
+          assert.deepStrictEqual(byPrefix.ids, ['pgcq-big'], `prefix of ${length}`);
+          assert.ok((await indexesOf(byPrefix.main)).includes(base + '_tp searching'), `prefix of ${length}`);
+          const [onValue, onKey] = likeParameters(byPrefix.main);
+          assert.strictEqual(onValue, BIG.slice(0, length) + '%');
+          assert.strictEqual(onKey.value, BIG.slice(0, 256) + '%', `prefix of ${length}`);
+          assert.strictEqual(onKey.own, length > 256, `prefix of ${length}: a pattern of its own past the key`);
+        }
         const rootPrefix = await read(userId, { types, content: [{ field: 'content', path: null, op: 'prefix', value: BIG.slice(0, 300) }] });
         assert.deepStrictEqual(rootPrefix.ids, ['pgcq-big']);
       }
@@ -267,5 +286,23 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     assert.strictEqual(probes(), first, 'another key of the same shape: no probe');
     assert.deepStrictEqual(await lookup(BIG), []);
     assert.ok(probes() > first, 'a key the index cannot hold is another shape');
+  });
+
+  it('[PGCQ8] a narrow range on a declared number searches its value index, with no clause added', async function () {
+    const numberBase = buildIndexStatements(NUMBER)[0].name.slice(0, -3);
+    try {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT, NUMBER], noopLogger);
+      for (const [op, value, accept] of [['gt', SEEDED - 3, (i) => i > SEEDED - 3], ['lte', 3, (i) => i <= 3]]) {
+        for (const types of [['cq/heavy'], undefined]) {
+          const { ids, main } = await read(userId, { types, clientData: cd(op, value, ['n']) });
+          assert.deepStrictEqual(ids, seededIds((i) => hasKey(i) && (types == null || isHeavy(i)) && accept(i)), `${op} ${value}`);
+          assert.doesNotMatch(main.sql, /AND length\(|left\(/);
+          const used = await indexesOf(main);
+          assert.ok(used.includes(numberBase + '_ju searching'), `${op} ${value} plan: ` + used);
+        }
+      }
+    } finally {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
+    }
   });
 });

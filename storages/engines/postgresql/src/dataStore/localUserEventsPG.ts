@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
-import { indexClauseOf, valueIndexPredicate, prefixIndexKey } from '../contentIndexShape.ts';
+import { indexClauseOf, valueIndexPredicate, prefixIndexKey, prefixKeyStart } from '../contentIndexShape.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
@@ -1189,11 +1189,19 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
       };
     }
     case 'prefix': {
-      params.push((condition.value as string).replace(/[\\%_]/g, (m) => '\\' + m) + '%');
+      const likePattern = (prefix: string): string => prefix.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+      params.push(likePattern(condition.value as string));
       const pattern = `$${idx++}`;
       // On a declared path, a prefix no longer than the prefix index key
-      // matches the string exactly when it matches its key.
-      const onKey = indexClause === 'prefix' ? ` AND ${prefixIndexKey(textExpr)} LIKE ${pattern} ESCAPE '\\'` : '';
+      // matches the string exactly when it matches its key; a longer one
+      // keeps the index through the start of the prefix the key holds.
+      let onKey = '';
+      if (indexClause === 'prefix') {
+        onKey = ` AND ${prefixIndexKey(textExpr)} LIKE ${pattern} ESCAPE '\\'`;
+      } else if (indexClause === 'prefixStart') {
+        params.push(likePattern(prefixKeyStart(condition.value as string)));
+        onKey = ` AND ${prefixIndexKey(textExpr)} LIKE $${idx++} ESCAPE '\\'`;
+      }
       return {
         condition: `(${typeExpr} = 'string' AND ${textExpr} LIKE ${pattern} ESCAPE '\\'${onKey})`,
         nextIdx: idx

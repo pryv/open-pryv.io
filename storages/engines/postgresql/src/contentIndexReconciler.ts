@@ -143,8 +143,8 @@ function buildIndexStatements (declaration: IndexDeclaration): ManagedObject[] {
  * `advisoryLock.ts`), with no statement or lock time limit; the connection is
  * ended afterwards, which releases the lock whatever happened. The
  * declarations are checked first, then handed to the SQL compile of this
- * process (`setDeclaredPaths`), so its reads on declared paths are written
- * for the indexes.
+ * process with the database's encoding (`setDeclaredPaths`), so its reads on
+ * declared paths are written for the indexes.
  */
 async function reconcileContentIndexes (db: DbLike, declarations: unknown, logger: Logger): Promise<ReconcileSummary> {
   const declared = (declarations ?? []) as IndexDeclaration[];
@@ -157,10 +157,14 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
       desired.set(object.name, object);
     }
   }
-  setDeclaredPaths(declared.map(checkDeclaration));
+  const paths = declared.map(checkDeclaration);
 
   const client = await db.connectDedicated('open-pryv.io content-query indexes');
   try {
+    // The units `length` and `left` count in (bytes in a SQL_ASCII database),
+    // which the compile must count in too.
+    const encodingRes = await client.query('SHOW server_encoding');
+    setDeclaredPaths(paths, String(encodingRes.rows[0]?.server_encoding ?? 'UTF8'));
     await client.query('SET statement_timeout = 0');
     await client.query('SET lock_timeout = 0');
     await acquireAdvisoryLock(client, CONTENT_INDEXES_LOCK_KEY, logger, { label: LOCK_LABEL, holderDoing: 'reconciling them' });

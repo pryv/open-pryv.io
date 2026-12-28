@@ -55,6 +55,37 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
       const b = buildIndexStatements({ path: 'a.b', types: ['t/2', 't/1'] })[0].name;
       assert.strictEqual(a, b);
     });
+
+    it('[IX19] the compile counts the index bounds as the server does: characters, or UTF-8 bytes in a SQL_ASCII database', () => {
+      const shape = require('../engines/postgresql/src/contentIndexShape.ts');
+      const on = (op, value) => shape.indexClauseOf({ field: 'clientData', path: ['k'], op, value });
+      const e = (n) => 'é'.repeat(n); // 2 bytes in UTF-8
+      try {
+        shape.setDeclaredPaths([{ field: 'clientData', segments: ['k'] }], 'UTF8');
+        assert.strictEqual(shape.serverLength(e(300)), 300);
+        assert.strictEqual(on('eq', e(512)), 'value');
+        assert.strictEqual(on('eq', e(513)), null);
+        assert.strictEqual(on('in', ['a', e(300)]), 'value');
+        assert.strictEqual(on('prefix', e(256)), 'prefix');
+        assert.strictEqual(on('prefix', e(257)), 'prefixStart');
+        assert.strictEqual(shape.prefixKeyStart(e(300)), e(256));
+
+        shape.setDeclaredPaths([{ field: 'clientData', segments: ['k'] }], 'SQL_ASCII');
+        assert.strictEqual(shape.serverLength(e(300)), 600);
+        assert.strictEqual(on('eq', e(256)), 'value'); // 512 bytes
+        assert.strictEqual(on('eq', e(257)), null);
+        assert.strictEqual(on('in', ['a', e(300)]), null);
+        assert.strictEqual(on('prefix', e(128)), 'prefix'); // 256 bytes
+        assert.strictEqual(on('prefix', e(129)), 'prefixStart');
+        // Cut between characters, never inside one.
+        assert.strictEqual(shape.prefixKeyStart('a' + e(128)), 'a' + e(127));
+        assert.strictEqual(shape.prefixKeyStart('a'.repeat(254) + '\u{20000}'), 'a'.repeat(254));
+        assert.strictEqual(on('eq', 'x'), 'value');
+        assert.strictEqual(on('eq', 'x'.repeat(513)), null);
+      } finally {
+        shape.setDeclaredPaths([]);
+      }
+    });
   });
 
   describe('[IXDB] reconciliation against the test database', function () {
