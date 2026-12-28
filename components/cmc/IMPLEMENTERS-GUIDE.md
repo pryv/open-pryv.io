@@ -1724,7 +1724,7 @@ Contract and promises: [README.md](README.md#relationship-reach); flows: [INTERN
 Three switches, all needed:
 
 1. **The relationship.** The offer sets `content.request.features.reach: true` and the accept sets `content.features.reach: true`. Silent on either side is false; a membership never has it. The resolved value is stamped on both relationship accesses (`clientData.cmc.features.reach`), on the accept, its inbox mirror and the relationship record. The invite must ask `accessType: 'app'` (a delegable grant): the roster says so as `delegable`.
-2. **The caller.** The personal access, or an access holding `relationshipReach: allowed` (the one feature permission that is denied by default: an access without the entry does not have it, and a child gets it only from a creator that has it). Its entries at `read` or above on `:_cmc:apps:<app>[:<path>]` streams are its **anchors**: it reaches the relationships whose scope stream is an anchor or below one. An OAuth registry client gets the pair only when the operator registered it with `--allow-feature relationshipReach` (see `docs/oauth2.md`).
+2. **The caller.** The personal access, or an access holding `relationshipReach: allowed` (the one feature permission that is denied by default: an access without the entry does not have it, and a child gets it only from a creator that has it). Its entries at `read` or above on `:_cmc:apps:<app>[:<path>]` streams are its **anchors**: it reaches the relationships whose scope stream is an anchor or below one. An OAuth registry client gets the pair only when the operator registered it with `--allow-feature relationshipReach` (see `docs/oauth2.md`). This switch does not apply to `cmc.reachId`, which any access that reads the relationship record may call.
 3. **The cores.** `cmc:reach:enabled: true` on the requesting core and on the accepting core. Every core of a platform runs a release with reach before it is set on any of them.
 
 **Turning it off (accepting account).** Write `consent/scope-update-cmc` on the relationship's collectors stream with `features: { reach: false }` (alone or with `newPermissions`). The accepting core deletes the reach children of the grant, then tells the requesting core, whose copy follows (the roster shows `reach: false`). When some of them cannot be deleted, the trigger reads `status: 'failed'` with `failure.reason: 'cmc-scope-update-reach-children-left'` (the accesses left in `failure.detail.accessIds`) and is retried; reach is already off on the grant at that point (a new reach access is refused), and the requesting core is told once they are gone. `reach: true` or any other feature key in a scope update is refused (`cmc-scope-update-feature-refused`, 400); reach is on again only through a new accept of an offer that carries it. On the requesting side, an application loses reach when its access is deleted or updated without the feature (its children are deleted), and loses the relationships of an anchor it no longer holds.
@@ -1753,6 +1753,29 @@ Answer `{ scopes: [{ id, name }], entries: [...], next }`, each entry:
 
 Never an endpoint, a token, a username, a host, an access id or a stream id of the counterparty. A launch context's `reach.id` (OAuth) restricts the roster to that one counterparty.
 
+## `cmc.reachId`
+
+`GET /{username}/cmc/reach/id?relationshipEventId=` (or `{ method: 'cmc.reachId', params: { relationshipEventId } }` in a batch call), on the requesting account: the roster ids of one relationship, named by the id of its record event (`consent/relationship-cmc`, the `relationshipEventId` that `listRelationships` of `@pryv/cmc` returns). It is for an application that shows relationships from their records and hands one to a tool that reaches it by its roster id.
+
+| Parameter | Meaning |
+|---|---|
+| `relationshipEventId` | required, the id of a relationship record event (`cmcrl_` + 32 hexadecimal digits, with an optional `_1` to `_3` suffix); any other shape is `400 invalid-parameters-format` |
+
+Answer `{ entry: { id, scope, reach, sameCore } }`, the values `cmc.reachRoster` gives for that relationship:
+
+| Field | Meaning |
+|---|---|
+| `id` | the counterparty's roster `id` (`p` + 26 characters) |
+| `scope` | the roster `scope` (`g` + 26 characters) |
+| `reach` | this side's resolved value; always `true` today (a relationship without reach is answered 404) |
+| `sameCore` | the counterparty is hosted on this core |
+
+**Who may call it.** Any access that reads the record event, by the rule `events.getOne` applies: the personal access, an access with `read` on the relationship's scope stream (or an ancestor), a `shared` access limited by its managing access (`accesses.childClip: enforce`) as long as that one reads the stream too. `relationshipReach: allowed` is not needed. An access under an OAuth registry client's consent, and any OAuth session holding `relationshipReach`, does not read relationship records (its entries there are anchors): it is answered 404 and uses `cmc.reachRoster`. A launch context's `reach.id` restricts the answer to that counterparty; a launch context whose `reach` is present but holds no valid id answers 404.
+
+**One answer for every refusal.** `404 unknown-resource`, with the same message for the same id and no `data`, when the event does not exist, is not a relationship record (another type, a membership, not on its scope stream), is not readable by the caller, the relationship has no reach, or the caller's launch restriction names another counterparty. An ended relationship whose reach is still true, or one whose handshake is not completed, is answered 200: read `state` on the record.
+
+The call needs `cmc:reach:enabled: true` (`cmc-reach-disabled`) and takes one ask token of the caller's principal, as the roster does, before the record is read (`cmc-reach-rate-limited`, 429 with `Retry-After`). It creates no access and never answers an endpoint, a token, a username, a host or a stream id. Its first answered call on an account creates the account's reach key, as the roster's does; a call refused because the record is absent, not readable by the caller or without reach never does. Each call leaves the ordinary method-call audit row (the method, the access and the record event id).
+
 ## `cmc.reachAccess`
 
 `POST /{username}/cmc/reach/access` (or in a batch call), on the requesting account, body `{ id, scope?, permissions?, expireAfter? }`.
@@ -1773,7 +1796,8 @@ Answer `{ access: { id, apiEndpoint, expires }, reused }`. The endpoint (token i
 | `error.data.id` (HTTP) | Side | Meaning |
 |---|---|---|
 | `cmc-reach-disabled` (400) | requesting | `cmc:reach:enabled` is off on this core |
-| `cmc-reach-forbidden` (403) | requesting | the caller may not reach relationships (no `relationshipReach: allowed`) |
+| `cmc-reach-forbidden` (403) | requesting | the caller may not reach relationships (no `relationshipReach: allowed`); never answered by `cmc.reachId` |
+| `unknown-resource` (404, in `error.id`, no `data`) | requesting | `cmc.reachId` only: the record does not exist, is not a relationship record, is not readable by the caller, has no reach, or is outside the launch restriction. One answer, on purpose |
 | `cmc-reach-unavailable` (400) | requesting | this caller cannot reach this entry now: unknown id, not anchored, no reach, not delegable, handshake pending, another core with `sameCoreOnly`, outside the launch restriction. One answer, no detail, on purpose |
 | `cmc-reach-scope-required` (400) | requesting | the counterparty is reached in several scopes: name one |
 | `cmc-reach-permissions-not-subset` (400) | requesting | a permission that is not `read` on a named data stream, or one the grant does not read |

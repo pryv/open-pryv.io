@@ -2570,12 +2570,13 @@ cmc:
   # Relationship reach (components/cmc/README.md § "Relationship reach"): on a
   # relationship whose offer and accept both set `features.reach: true`, an
   # application the requesting account authorized obtains short-lived read-only
-  # accesses on the accepting account (`cmc.reachRoster`, `cmc.reachAccess`).
+  # accesses on the accepting account (`cmc.reachRoster`, `cmc.reachId`,
+  # `cmc.reachAccess`).
   # `enabled` covers both roles of this core: it serves the methods (requesting
   # side) and honours a reach stamp (accepting side). Every core of a platform
   # runs a release with reach before `enabled` is set on any of them.
   reach:
-    enabled: false                 # off: both methods answer cmc-reach-disabled and a reach stamp is refused
+    enabled: false                 # off: the three methods answer cmc-reach-disabled and a reach stamp is refused
     sameCoreOnly: true             # the requesting side reaches only counterparties hosted on this core
     minTtl: 60                     # smallest `expireAfter` accepted (seconds); a live access is reused while it has this left
     defaultTtl: 300                # seconds a reach access lives when the call sets none

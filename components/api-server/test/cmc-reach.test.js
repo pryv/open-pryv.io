@@ -108,10 +108,10 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
    * accepted by the patient. `offerReach` / `acceptReach`: what each side says
    * of reach (null: silent).
    */
-  async function relate (scope, { offerReach = true, acceptReach = true, accessType = 'app', permissions } = {}) {
+  async function relate (scope, { offerReach = true, acceptReach = true, accessType = 'app', permissions, requester = practice } = {}) {
     const inviteStream = APP_ROOT + ':' + scope;
-    await ensureStream(practice.streamsPath, practice.token, { id: inviteStream, parentId: APP_ROOT, name: scope });
-    const reqRes = await coreRequest.post(practice.eventsPath).set('Authorization', practice.token).send({
+    await ensureStream(requester.streamsPath, requester.token, { id: inviteStream, parentId: APP_ROOT, name: scope });
+    const reqRes = await coreRequest.post(requester.eventsPath).set('Authorization', requester.token).send({
       streamIds: [inviteStream],
       type: 'consent/request-cmc',
       content: {
@@ -125,7 +125,7 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
           permissions: permissions ?? [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }],
           features: { chat: false, ...(offerReach != null ? { reach: offerReach } : {}) },
         },
-        requesterMeta: { username: practice.username, appId: APP },
+        requesterMeta: { username: requester.username, appId: APP },
       },
     });
     assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
@@ -141,20 +141,20 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
     });
     assert.strictEqual(accRes.status, 201, JSON.stringify(accRes.body));
     const relationship = await pollUntil('practice relationship access', async () => {
-      const accesses = await accessesOf(practice);
+      const accesses = await accessesOf(requester);
       return accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === patient.username &&
         a.clientData.cmc.scopeStreamId === inviteStream && typeof a.clientData.cmc.counterparty.apiEndpoint === 'string');
     });
     const grant = await pollUntil('patient grant with the back-channel', async () => {
       const accesses = await accessesOf(patient);
-      return accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === practice.username &&
+      return accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === requester.username &&
         a.clientData.cmc.scopeStreamId === inviteStream && typeof a.clientData.cmc.counterparty.apiEndpoint === 'string');
     });
     return { inviteStream, relationship, grant, inviteEventId: reqRes.body.event.id, patientAcceptEventId: accRes.body.event.id };
   }
 
-  async function recordOf (inviteStream) {
-    const r = await coreRequest.get(practice.eventsPath).set('Authorization', practice.token)
+  async function recordOf (inviteStream, requester = practice) {
+    const r = await coreRequest.get(requester.eventsPath).set('Authorization', requester.token)
       .query({ streams: [inviteStream], types: ['consent/relationship-cmc'] });
     assert.strictEqual(r.status, 200, JSON.stringify(r.body));
     return r.body.events.find((e) => e.content?.counterparty?.username === patient.username) ?? null;
@@ -632,6 +632,301 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       const off = await roster(child.token);
       assert.strictEqual(off.status, 200, JSON.stringify(off.body));
       assert.strictEqual(off.body.entries.length, 1, JSON.stringify(off.body));
+    });
+  });
+
+  function reachId (token, relationshipEventId, requester = practice) {
+    return coreRequest.get('/' + requester.username + '/cmc/reach/id').set('Authorization', token)
+      .query(relationshipEventId == null ? {} : { relationshipEventId });
+  }
+
+  describe('[CMCRCH-ID] the roster id of one relationship', function () {
+    const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+    const UNKNOWN_ID = 'cmcrl_' + '0'.repeat(32);
+    let ridA, ridB, recA, recB;
+    before(async function () {
+      ridA = await relate('rid-a');
+      ridB = await relate('rid-b', { acceptReach: null });
+      recA = await recordOf(ridA.inviteStream);
+      recB = await recordOf(ridB.inviteStream);
+      assert.ok(recA != null && recB != null, 'fixture: the records');
+    });
+
+    /** A refusal, the id asked taken out: every refusal must give the same. */
+    function refusalShape (res, id) {
+      return JSON.stringify({ status: res.status, keys: Object.keys(res.body).sort(), error: res.body.error }).split(id).join('<id>');
+    }
+
+    /** An event planted storage-direct on the practice account, under a record-shaped id. */
+    async function plant (event) {
+      const mall = await require('mall').getMall();
+      const now = Date.now() / 1000;
+      const id = 'cmcrl_' + require('node:crypto').randomBytes(16).toString('hex');
+      await mall.events.create(practice.username, { id, time: now, created: now, createdBy: 'test', modified: now, modifiedBy: 'test', ...event });
+      return id;
+    }
+
+    /** An access row planted storage-direct (server-owned fields no API call writes). */
+    async function plantAccess (attrs) {
+      const row = { id: cuid(), token: cuid(), name: 'rid-planted-' + cuid().slice(-8), type: 'app', ...attrs };
+      await practice.fixture.access(row);
+      return row;
+    }
+
+    it('[CRID1] the personal token: the ids of the roster entry of that relationship; no username, host nor stream id in the answer', async function () {
+      const res = await reachId(practice.token, recA.id);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+      const text = JSON.stringify(res.body);
+      for (const s of [patient.username, recA.content.counterparty.host, ridA.inviteStream, APP_ROOT]) {
+        assert.ok(!text.includes(s), s + ' in ' + text);
+      }
+    });
+
+    it('[CRID2] an app access with read on the scope stream and no relationshipReach: the same ids; the roster still refuses it', async function () {
+      const app = await appAccess([{ streamId: ridA.inviteStream, level: 'read' }]);
+      const res = await reachId(app.token, recA.id);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+      const refused = await roster(app.token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+    });
+
+    it('[CRID3] one 404 for an unknown id, a record the caller does not read, no reach, a membership, another type; a malformed id is 400', async function () {
+      const appOnB = await appAccess([{ streamId: ridB.inviteStream, level: 'read' }]);
+      const membershipId = await plant({
+        streamIds: [ridA.inviteStream],
+        type: 'consent/relationship-cmc',
+        content: { ...recA.content, membership: true },
+      });
+      const otherTypeId = await plant({ streamIds: [ridA.inviteStream], type: 'note/txt', content: 'not a record' });
+      // A personal token reads the planted ones: only the shape refuses them.
+      const read = await coreRequest.get(practice.eventsPath + '/' + membershipId).set('Authorization', practice.token);
+      assert.strictEqual(read.status, 200, 'fixture: ' + JSON.stringify(read.body));
+      const cases = [
+        ['unknown', practice.token, UNKNOWN_ID],
+        ['not read by the caller', appOnB.token, recA.id],
+        ['no reach', practice.token, recB.id],
+        ['no reach, read by the caller', appOnB.token, recB.id],
+        ['a membership', practice.token, membershipId],
+        ['another type', practice.token, otherTypeId],
+      ];
+      const shapes = new Set();
+      for (const [label, token, id] of cases) {
+        const res = await reachId(token, id);
+        assert.strictEqual(res.status, 404, label + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'unknown-resource', label);
+        assert.strictEqual(res.body.error.data, undefined, label);
+        shapes.add(refusalShape(res, id));
+      }
+      assert.strictEqual(shapes.size, 1, [...shapes].join('\n'));
+      for (const bad of ['cmcrl_xyz', 'cmcrl_' + '0'.repeat(32) + '_9', 'cmcrl_' + 'A'.repeat(32), recA.id + 'x', null]) {
+        const res = await reachId(practice.token, bad);
+        assert.strictEqual(res.status, 400, bad + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-parameters-format', bad + ': ' + JSON.stringify(res.body));
+      }
+    });
+
+    it('[CRID4] an access in the anchor region (an OAuth session holding relationshipReach): 404, while its roster lists the entry', async function () {
+      const grant = await appAccess([{ streamId: ridA.inviteStream, level: 'read' }, reachPerm]);
+      const session = await plantAccess({
+        permissions: [{ streamId: ridA.inviteStream, level: 'read' }, reachPerm],
+        clientData: { oauth: { dataGrantId: grant.id } },
+      });
+      const list = await roster(session.token);
+      assert.strictEqual(list.status, 200, JSON.stringify(list.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.ok(list.body.entries.some((e) => e.id === entry.id && e.scope === entry.scope), 'fixture: the roster lists it ' + JSON.stringify(list.body));
+      const res = await reachId(session.token, recA.id);
+      assert.strictEqual(res.status, 404, JSON.stringify(res.body));
+      assert.strictEqual(refusalShape(res, recA.id), refusalShape(await reachId(practice.token, UNKNOWN_ID), UNKNOWN_ID));
+    });
+
+    it('[CRID5] a caller restricted by a launch: another id 404, its own id 200, a malformed launch 404', async function () {
+      const entry = await entryOf(practice.token, 'rid-a');
+      const grant = await appAccess([{ streamId: ridA.inviteStream, level: 'read' }]);
+      const launched = async (launch) => {
+        const row = await plantAccess({
+          permissions: [{ streamId: ridA.inviteStream, level: 'read' }],
+          clientData: { oauth: { dataGrantId: grant.id, lineage: 'cmc', launch } },
+        });
+        return reachId(row.token, recA.id);
+      };
+      const none = await launched(null);
+      assert.strictEqual(none.status, 200, 'fixture: the planted session reads the record ' + JSON.stringify(none.body));
+      assert.strictEqual((await launched({ reach: { id: 'p' + 'a'.repeat(26) } })).status, 404);
+      const own = await launched({ reach: { id: entry.id } });
+      assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      assert.strictEqual(own.body.entry.id, entry.id);
+      for (const reach of [{}, { id: 'not-a-reach-id' }]) {
+        const res = await launched({ reach });
+        assert.strictEqual(res.status, 404, JSON.stringify(reach) + ' ' + JSON.stringify(res.body));
+      }
+    });
+
+    it('[CRID6] accesses.childClip enforce: a shared child reads the record while its managing app does; the app narrowed off the scope: 404; setting off: 200 again', async function () {
+      const accessStorage = (await require('storage').getStorageLayer()).accesses;
+      const cache = require('cache').default;
+      const { fromCallback } = require('utils');
+      const timestamp = require('unix-timestamp');
+      const user = { id: practice.username, username: practice.username };
+      const app = await appAccess([{ streamId: ridA.inviteStream, level: 'read' }]);
+      const child = await plantAccess({
+        type: 'shared',
+        permissions: [{ streamId: ridA.inviteStream, level: 'read' }],
+        createdBy: app.id,
+        modifiedBy: app.id,
+      });
+      const restore = injectTestConfigSnapshot({ accesses: { childClip: 'enforce' } });
+      try {
+        const before = await reachId(child.token, recA.id);
+        assert.strictEqual(before.status, 200, JSON.stringify(before.body));
+        await fromCallback((cb) => accessStorage.updateOne(user, { id: app.id }, { permissions: [{ streamId: ridB.inviteStream, level: 'read' }], modified: timestamp.now() }, cb));
+        cache.unsetAccessLogic(user.id, app);
+        const clipped = await reachId(child.token, recA.id);
+        assert.strictEqual(clipped.status, 404, JSON.stringify(clipped.body));
+      } finally {
+        restore();
+      }
+      const off = await reachId(child.token, recA.id);
+      assert.strictEqual(off.status, 200, JSON.stringify(off.body));
+    });
+
+    it('[CRID7] cmc:reach:enabled false: 400 cmc-reach-disabled', async function () {
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: false } } });
+      try {
+        const res = await reachId(practice.token, recA.id);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.data?.id ?? res.body.error.id, 'cmc-reach-disabled');
+      } finally {
+        restore();
+      }
+    });
+
+    it('[CRID8] one ask token of the principal per call, a 404 included: past the budget 429 with Retry-After', async function () {
+      const app = await appAccess([{ streamId: ridA.inviteStream, level: 'read' }]);
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: true, askBurst: 2, askRatePerMinute: 1 } } });
+      try {
+        assert.strictEqual((await reachId(app.token, recA.id)).status, 200);
+        assert.strictEqual((await reachId(app.token, UNKNOWN_ID)).status, 404);
+        const refused = await reachId(app.token, recA.id);
+        assert.strictEqual(refused.status, 429, JSON.stringify(refused.body));
+        assert.strictEqual(refused.body.error.data?.id, 'cmc-reach-rate-limited');
+        assert.ok(Number(refused.headers['retry-after']) >= 1, JSON.stringify(refused.headers));
+      } finally {
+        restore();
+      }
+    });
+
+    it('[CRID9] first use of the key: a refused lookup creates none, an accepted one does and the roster then answers the same id; the batch form; the audit row names no one', async function () {
+      const practice2 = await makeActor('clinic2-' + cuid().slice(-8));
+      await ensureStream(practice2.streamsPath, practice2.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
+      const withReach = await relate('rid-k1', { requester: practice2 });
+      const without = await relate('rid-k2', { requester: practice2, acceptReach: null });
+      const recWith = await recordOf(withReach.inviteStream, practice2);
+      const recWithout = await recordOf(without.inviteStream, practice2);
+      const mall = await require('mall').getMall();
+      const key = async () => mall.events.getOne(practice2.username, 'cmcrk_v1');
+      assert.strictEqual(await key(), null, 'fixture: no key yet');
+      for (const id of [UNKNOWN_ID, recWithout.id]) {
+        const res = await reachId(practice2.token, id, practice2);
+        assert.strictEqual(res.status, 404, JSON.stringify(res.body));
+      }
+      assert.strictEqual(await key(), null, 'a refused lookup creates no key');
+      const batch = await coreRequest.post('/' + practice2.username).set('Authorization', practice2.token)
+        .send([{ method: 'cmc.reachId', params: { relationshipEventId: recWith.id } }]);
+      assert.strictEqual(batch.status, 200, JSON.stringify(batch.body));
+      const entry = batch.body.results[0].entry;
+      assert.ok(entry != null, JSON.stringify(batch.body));
+      assert.ok(await key() != null, 'the key, once a lookup is answered');
+      const list = await coreRequest.get('/' + practice2.username + '/cmc/reach/roster').set('Authorization', practice2.token);
+      assert.strictEqual(list.status, 200, JSON.stringify(list.body));
+      const listed = list.body.entries.find((e) => e.id === entry.id && e.scope === entry.scope);
+      assert.ok(listed != null && listed.reach === true, JSON.stringify(list.body));
+      const direct = await reachId(practice2.token, recWith.id, practice2);
+      assert.deepStrictEqual(direct.body.entry, entry);
+      // The method-call rows: the record event id, never the counterparty.
+      const rows = await pollUntil('reachId audit rows', async () => {
+        const res = await coreRequest.get(practice2.eventsPath).set('Authorization', practice2.token).query({ streams: [':_audit:'], limit: 1000 });
+        const found = (res.body.events ?? []).filter((e) => e.content?.action === 'cmc.reachId');
+        return found.some((e) => e.content.query?.relationshipEventId === recWith.id) ? found : null;
+      });
+      const text = JSON.stringify(rows);
+      for (const s of [patient.username, recWith.content.counterparty.host]) assert.ok(!text.includes(s), s + ' in ' + text);
+    });
+
+    it('[CRIDB] the token in the query string (`auth`) instead of the Authorization header: both reach GET routes answer', async function () {
+      const byQuery = await coreRequest.get('/' + practice.username + '/cmc/reach/id').query({ relationshipEventId: recA.id, auth: practice.token });
+      assert.strictEqual(byQuery.status, 200, JSON.stringify(byQuery.body));
+      assert.deepStrictEqual(byQuery.body.entry, (await reachId(practice.token, recA.id)).body.entry);
+      const rosterByQuery = await coreRequest.get('/' + practice.username + '/cmc/reach/roster').query({ auth: practice.token, limit: 1 });
+      assert.strictEqual(rosterByQuery.status, 200, JSON.stringify(rosterByQuery.body));
+      assert.strictEqual(rosterByQuery.body.entries.length, 1, JSON.stringify(rosterByQuery.body));
+    });
+
+    it('[CRIDC] an access of OAuth lineage that names no grant (no principal) and reads the scope: the same 404, and no budget token', async function () {
+      const row = await plantAccess({
+        permissions: [{ streamId: ridA.inviteStream, level: 'read' }],
+        clientData: { oauth: {} },
+      });
+      const read = await coreRequest.get(practice.eventsPath + '/' + recA.id).set('Authorization', row.token);
+      assert.strictEqual(read.status, 200, 'fixture: the row reads the record ' + JSON.stringify(read.body));
+      const expected = refusalShape(await reachId(practice.token, UNKNOWN_ID), UNKNOWN_ID);
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: true, askBurst: 1, askRatePerMinute: 1 } } });
+      try {
+        for (let i = 0; i < 3; i++) {
+          const res = await reachId(row.token, recA.id);
+          assert.strictEqual(res.status, 404, i + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(refusalShape(res, recA.id), expected, 'call ' + i);
+        }
+      } finally {
+        restore();
+      }
+    });
+
+    it('[CRIDD] `create-only` on the scope stream: 404; a record off its scope stream: 404 though events.getOne returns it; a trashed record: 200; a plain shared access: 200', async function () {
+      const createOnly = await appAccess([{ streamId: '*', level: 'read' }, { streamId: ridA.inviteStream, level: 'create-only' }]);
+      const refused = await reachId(createOnly.token, recA.id);
+      assert.strictEqual(refused.status, 404, JSON.stringify(refused.body));
+      // Moved off its scope stream (onto a plain stream an app reads).
+      const elsewhere = 'rid-elsewhere-' + cuid().slice(-6);
+      await ensureStream(practice.streamsPath, practice.token, { id: elsewhere, name: elsewhere });
+      const movedId = await plant({ streamIds: [elsewhere], type: 'consent/relationship-cmc', content: { ...recA.content } });
+      const onElsewhere = await appAccess([{ streamId: elsewhere, level: 'read' }]);
+      const got = await coreRequest.get(practice.eventsPath + '/' + movedId).set('Authorization', onElsewhere.token);
+      assert.strictEqual(got.status, 200, 'fixture: events.getOne gives it ' + JSON.stringify(got.body));
+      const moved = await reachId(onElsewhere.token, movedId);
+      assert.strictEqual(moved.status, 404, JSON.stringify(moved.body));
+      assert.strictEqual(refusalShape(moved, movedId), refusalShape(await reachId(practice.token, UNKNOWN_ID), UNKNOWN_ID));
+      // Trashed, still readable: answered as any record.
+      const trashedId = await plant({ streamIds: [ridA.inviteStream], type: 'consent/relationship-cmc', content: { ...recA.content }, trashed: true });
+      const trashed = await reachId(practice.token, trashedId);
+      assert.strictEqual(trashed.status, 200, JSON.stringify(trashed.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.strictEqual(trashed.body.entry.id, entry.id);
+      // A shared access the owner created, read on the scope, no managing app.
+      const shared = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token)
+        .send({ type: 'shared', name: 'rid-shared-' + cuid().slice(-8), permissions: [{ streamId: ridA.inviteStream, level: 'read' }] });
+      assert.strictEqual(shared.status, 201, JSON.stringify(shared.body));
+      const viaShared = await reachId(shared.body.access.token, recA.id);
+      assert.strictEqual(viaShared.status, 200, JSON.stringify(viaShared.body));
+      assert.deepStrictEqual(viaShared.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+    });
+
+    it('[CRIDA] reach turned off by the patient: the lookup turns 404; an app reading `*` with `none` on the scope stream: 404', async function () {
+      const rel = await relate('rid-off');
+      const rec = await recordOf(rel.inviteStream);
+      assert.strictEqual((await reachId(practice.token, rec.id)).status, 200, 'fixture: reach on');
+      const update = await scopeUpdate(rel, { features: { reach: false } });
+      assert.strictEqual((await settled(patient, update.body.event.id)).status, 'completed');
+      await pollUntil('lookup follows', async () => (await reachId(practice.token, rec.id)).status === 404);
+      const star = await appAccess([{ streamId: '*', level: 'read' }]);
+      assert.strictEqual((await reachId(star.token, recA.id)).status, 200, 'fixture: `*` reads the record');
+      const carved = await appAccess([{ streamId: '*', level: 'read' }, { streamId: ridA.inviteStream, level: 'none' }]);
+      const res = await reachId(carved.token, recA.id);
+      assert.strictEqual(res.status, 404, JSON.stringify(res.body));
     });
   });
 

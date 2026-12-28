@@ -166,6 +166,11 @@
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
 
+### Portal default version 0.17.1
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.17.1 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow.
+
 ## 2.0.0-rc.113 - 2026-12-27
 
 ### Start on the boot cache while the platform store does not answer

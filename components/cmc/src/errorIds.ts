@@ -422,7 +422,7 @@ const CmcErrorIds = {
   // not all be deleted: retried. Detail `{ accessId, accessIds }`.
   SCOPE_UPDATE_REACH_CHILDREN_LEFT: 'cmc-scope-update-reach-children-left',
 
-  // --- Relationship reach (cmc.reachRoster / cmc.reachAccess) ---
+  // --- Relationship reach (cmc.reachRoster / cmc.reachId / cmc.reachAccess) ---
   // `cmc:reach:enabled` is false on this core (400).
   REACH_DISABLED: 'cmc-reach-disabled',
   // The caller, or its principal (the grant of an OAuth session), may not

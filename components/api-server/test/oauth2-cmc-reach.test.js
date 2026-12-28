@@ -262,6 +262,22 @@ describe('[OAREACH] relationship reach through an OAuth registry session', funct
     assert.notStrictEqual(records.status, 200, JSON.stringify(records.body));
   });
 
+  it('[CRID4B] an OAuth registry session does not read the relationship records: cmc.reachId answers it 404, the personal token 200', async function () {
+    const token = await session();
+    const records = await coreRequest.get(practice.eventsPath).set('Authorization', practice.token)
+      .query({ streams: [relA.inviteStream], types: ['consent/relationship-cmc'] });
+    assert.strictEqual(records.status, 200, JSON.stringify(records.body));
+    const record = records.body.events.find((e) => e.content?.counterparty?.username === patient.username);
+    assert.ok(record != null, JSON.stringify(records.body));
+    const lookup = (t) => coreRequest.get('/' + practice.username + '/cmc/reach/id').set('Authorization', t).query({ relationshipEventId: record.id });
+    const own = await lookup(practice.token);
+    assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+    assert.strictEqual(own.body.entry.id, entryA.id);
+    const res = await lookup(token);
+    assert.strictEqual(res.status, 404, JSON.stringify(res.body));
+    assert.strictEqual(res.body.error.id, 'unknown-resource');
+  });
+
   it('[RAS7] a session with a launch reach id: the roster shows that entry only, the mint refuses another, an access the session created is held to the same id', async function () {
     const token = await session({ launch: newLaunch(entryA.id) });
     const list = await roster(token);
