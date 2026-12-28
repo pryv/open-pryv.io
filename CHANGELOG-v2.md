@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Event types 1.6.3: a concentration is never negative
+
+- The seven `concentration/*` types (`mmol-l`, `iu-l`, `g-dl`, `g-l`, `mg-l`, `ug-l`, `mg-dl`) gain `minimum: 0`:
+  an event of one of them with a negative `content` is refused. The bundled catalogue (the runtime seed used until
+  the published catalogue loads) and the test fixture follow the published catalogue 1.6.3.
+
 ### Key root: the account-transfer identities moved to a key of their own without loss
 
 - New: `node bin/keys.js rekey-envelopes` also moves the stored account-transfer identities (purpose

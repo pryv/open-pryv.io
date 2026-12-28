@@ -1,5 +1,5 @@
 {
-  "version": "1.6.2",
+  "version": "1.6.3",
   "types": {
     "absorbed-dose/gy": {
       "description": "Gray",
@@ -971,31 +971,38 @@
     },
     "concentration/mmol-l": {
       "description": "Millimoles per liter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/iu-l": {
       "description": "International Units per Liter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/g-dl": {
       "description": "Grams per deciliter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/g-l": {
       "description": "Grams per liter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/mg-l": {
       "description": "Milligrams per liter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/ug-l": {
       "description": "Micrograms per liter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "concentration/mg-dl": {
       "description": "Milligrams per deciliter",
-      "type": "number"
+      "type": "number",
+      "minimum": 0
     },
     "consent/request-cmc": {
       "description": "Cross-account consent request issued by a requester (`cmc/request-v1` lineage). The plugin mints a single-use capability access from this trigger, embeds the URL in `content.capabilityUrl`, and delivers the request to the recipient.",
