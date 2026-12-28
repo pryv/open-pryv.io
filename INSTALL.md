@@ -2308,13 +2308,22 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
 
 **Content-query indexes (`storages.contentIndexes`): the per-account shape.** On a PostgreSQL platform that declares
 paths, the first start of a core of the release that brings it (CHANGELOG-v2.md, issue 188) builds the new indexes of
-each declared path (led by the account, plus a statistics object), then drops the earlier ones. The build runs concurrently (writes go on) and the
-start waits for it: about 3 s per million events and per declared path on a development machine, more on a loaded or
-cold database; measure it with `\timing` on a copy of the database when the table is large. An interrupted build
-leaves an invalid index that the next start drops and rebuilds. Disk: about 50 MB per million events carrying the
-path (short keys), and about as much again for the prefix index. Platforms without a declaration
-build nothing. To speed up lookups by a key (an import that de-duplicates on `clientData.sourceKey`, for instance),
-declare the path the same way on every core, then restart:
+each declared path (two indexes led by the account, plus a statistics object), then drops the earlier ones. The build
+runs concurrently (writes go on) and the start waits for it: about 5 to 7 s per million events and per declared path
+on a development machine, more on a loaded or cold database; measure it with `\timing` on a copy of the database when
+the table is large. An interrupted build leaves an invalid index that the next start drops and rebuilds. Disk: about
+70 MB per million events carrying the path (keys of about 40 characters), and about as much again for the prefix
+index. Platforms without a declaration build nothing.
+
+Upgrade every process that uses the database together: a process of an earlier release that starts on the same
+database drops the new indexes and builds its own again (the next start of this release reverses it). To go back to
+an earlier release, remove the declaration first, then restart. With the declaration kept, the earlier release
+rebuilds its indexes at start, and if an event with a large value at a declared path was written meanwhile, that
+build fails and the core does not start (`index row requires ... bytes` in the log).
+
+Declare paths whose values are selective within an account (import keys, external ids): on a path with few distinct
+values, a small page can read slower with the declaration than without. To speed up lookups by a key (an import that
+de-duplicates on `clientData.sourceKey`, for instance), declare the path the same way on every core, then restart:
 ```yaml
 storages:
   contentIndexes:

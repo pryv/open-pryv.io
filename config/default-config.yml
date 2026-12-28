@@ -85,9 +85,12 @@ storages:
   # values) and range conditions on the path, and `prefix` conditions, are
   # then served by index. A `types` scope serves reads naming exactly those
   # types (not `type/*`). Values too large for an index (strings over 512
-  # characters; for `prefix`, past their first 256 characters) are still
-  # written and found, by scan. Declare identically on every core; the indexes are built
-  # at start, concurrently (writes go on), and the start waits for them.
+  # characters) are still written, and found by `eq` / `in` by scan; the
+  # `prefix` index holds the first 256 characters of every string. Declare
+  # paths whose values are selective within an account (import keys, external
+  # ids): on a path with few distinct values, a small page can read slower
+  # with the declaration. Declare identically on every core; the indexes are
+  # built at start, concurrently (writes go on), and the start waits for them.
   # Engines without index support (SQLite) ignore this and serve by scan.
   # In the configuration files only: read when the storages start, before the
   # platform store answers.
