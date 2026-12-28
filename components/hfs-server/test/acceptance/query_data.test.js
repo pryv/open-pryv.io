@@ -250,14 +250,21 @@ describe('[HFSQ] Querying data from a HF series', function () {
     const points = { format: 'flatJSON', fields: ['deltaTime', 'value'], points: [[0, 1]] };
     const read = (id) => server.request().get(`/${userId}/events/${id}/series`).set('authorization', starNoneToken);
     const write = (id) => server.request().post(`/${userId}/events/${id}/series`).set('authorization', starNoneToken).send(points);
+    // The batch route loads its events the same way.
+    const batch = (id) => server.request().post(`/${userId}/series/batch`).set('authorization', starNoneToken)
+      .send({ format: 'seriesBatch', data: [{ eventId: id, data: points }] });
+    // The answer with what legitimately differs taken out: the id named and the server's meta.
+    const shapeOf = (res, id) => {
+      const body = JSON.parse(JSON.stringify(res.body ?? {}).split(id).join('<id>'));
+      delete body.meta;
+      return { status: res.status, body };
+    };
     for (const id of [computableEventId, trashedComputableEventId]) {
-      for (const call of [read, write]) {
+      for (const [name, call] of [['read', read], ['write', write], ['batch', batch]]) {
         const denied = await call(id);
         const missing = await call(absentComputableEventId);
-        assert.strictEqual(missing.status, 404, 'control: ' + JSON.stringify(missing.body));
-        assert.strictEqual(denied.status, 404, id + ': ' + JSON.stringify(denied.body));
-        assert.strictEqual(denied.body.error?.id, missing.body.error?.id, 'same answer as an absent id');
-        assert.strictEqual(denied.body.error?.message, missing.body.error?.message.split(absentComputableEventId).join(id), 'same message as an absent id');
+        assert.strictEqual(missing.status, 404, 'control, ' + name + ': ' + JSON.stringify(missing.body));
+        assert.deepStrictEqual(shapeOf(denied, id), shapeOf(missing, absentComputableEventId), name + ' / ' + id);
       }
     }
     // A token that reads it is answered as before.

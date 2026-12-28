@@ -351,7 +351,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // A record with streams is filtered like a live event read, for every
     // access: reading the whole store does not reach hidden account fields,
     // the emails container (for a non-personal access) nor the hidden regions
-    // (for any access, the personal one included).
+    // (for any access, the personal one included). A record without streams at
+    // an id a caller can compute goes to the personal access only (see
+    // events.getOne).
     const personal = context.access.isPersonal();
     const wholeStore = await context.access.canReadWholeStore('local');
     if (!wholeStore && config.get('versioning:deletionMode') !== 'keep-everything') {
@@ -361,7 +363,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     const deletedEvents = await mall.events.getDeletionsStreamed('local', context.user.id, { deletedSince: params.modifiedSince },
       { limit: params.limit, skip: params.skip, sortAscending: params.sortAscending });
     const readable = utils.pipeThrough(deletedEvents,
-      new ReadableDeletionsStream(context.access, { keepRecordsWithoutStreams: personal || wholeStore }));
+      new ReadableDeletionsStream(context.access, { keepRecordsWithoutStreams: personal || wholeStore, keepComputableIdsWithoutStreams: personal }));
     // remove properties of events that shouldn't be exposed
     result.addStream('eventDeletions', utils.pipeThrough(readable, new CleanDeletedEventsStream()));
     next();
@@ -393,7 +395,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (event.streamIds == null) { // event might be deleted - limit result to deleted property
       // The deletions listing's rule: a record without streams is shown to an
       // access that reads the whole store only; to any other it is unknown.
-      if (!context.access.isPersonal() && !(await context.access.canReadWholeStore('local'))) {
+      // At an id a caller can compute, it is unknown to every access but the
+      // personal one: an access reading the whole store may still be kept out
+      // of where the live event was (a named-only or hidden region), and the
+      // record would tell that it existed.
+      if (!context.access.isPersonal() &&
+          (isComputableEventId(params.id) || !(await context.access.canReadWholeStore('local')))) {
         return next(errors.unknownResource('event', params.id));
       }
       context.auditRecordCount = 1; // disclosed one record's existence (breach-scope)

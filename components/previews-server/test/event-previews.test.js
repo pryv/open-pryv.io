@@ -394,10 +394,14 @@ describe('[EP01] event previews', function () {
       await createPicture({ id, streamIds: [testData.streams[0].id, testData.streams[0].children[0].id], type: 'picture/attached' });
       const denied = await getPreview(id, starNoneToken);
       const missing = await getPreview(absentId, starNoneToken);
+      // The answer with what legitimately differs taken out: the id named and the server's meta.
+      const shapeOf = (res, named) => {
+        const body = JSON.parse(JSON.stringify(res.body ?? {}).split(named).join('<id>'));
+        delete body.meta;
+        return { status: res.status, body };
+      };
       assert.strictEqual(missing.status, 404, 'control: ' + JSON.stringify(missing.body));
-      assert.strictEqual(denied.status, 404, JSON.stringify(denied.body));
-      assert.strictEqual(denied.body?.error?.id, missing.body?.error?.id, 'same answer as an absent id');
-      assert.strictEqual(denied.body?.error?.message, missing.body?.error?.message.split(absentId).join(id), 'same message as an absent id');
+      assert.deepStrictEqual(shapeOf(denied, id), shapeOf(missing, absentId), 'same answer as an absent id');
       const allowed = await getPreview(id, starReadToken);
       assert.strictEqual(allowed.status, 200, 'a token that reads it: ' + JSON.stringify(allowed.body));
     });

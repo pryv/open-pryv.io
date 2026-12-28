@@ -14,6 +14,11 @@
   given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
   403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
   key events) live in the hidden region and already answered 404; they are judged the same way.
+- Changed (status code): a deletion record at such an id (the owner deleted the relationship record) is answered
+  404 `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
+  `events.get` lists with `includeDeletions` for them. Before, an access reading the whole store got 200
+  `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
+  out of the CMC namespace). Deletion records at random ids are unchanged.
 
 ### Let's Encrypt: rotating the at-rest key
 

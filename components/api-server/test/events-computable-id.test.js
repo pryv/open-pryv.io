@@ -119,10 +119,29 @@ describe('[CPID] events with a computable id: no existence answer to an access t
     ids.random = random.id;
     files.random = random.attachments[0].id;
 
-    // `outsider` manages another stream and cannot read the scope; `scopeReader`
-    // reads it (and contributes to it).
+    // A record the owner deleted (a deletion record keeps no streams), and a
+    // deleted event with a random id.
+    ids.deletedRecord = recordIdOf(APP_SCOPE, counterparty('dave'));
+    await mall.events.create(userId, { id: ids.deletedRecord, streamIds: [APP_SCOPE], type: RELATIONSHIP, content: recordContent('dave') });
+    const randomToDelete = await mall.events.create(userId, { streamIds: [APP_SCOPE], type: 'note/txt', content: 'deleted' });
+    ids.deletedRandom = randomToDelete.id;
+    ids.beforeDeletions = Date.now() / 1000 - 1;
+    for (const id of [ids.deletedRecord, ids.deletedRandom]) {
+      for (let i = 0; i < 2; i++) { // trash, then delete
+        const res = await coreRequest.delete(eventPath(id)).set('Authorization', tokens.personal);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      }
+    }
+
+    // `outsider` manages another stream and cannot read the scope; `starNone`
+    // reads everything but the scope (`none` there); `wholeStore` reads the
+    // whole store; `scopeReader` reads the scope (and contributes to it).
     tokens.outsider = cuid();
     await fixturesUser.access({ token: tokens.outsider, type: 'app', permissions: [{ streamId: PLAIN, level: 'manage' }] });
+    tokens.starNone = cuid();
+    await fixturesUser.access({ token: tokens.starNone, type: 'app', permissions: [{ streamId: '*', level: 'read' }, { streamId: APP_SCOPE, level: 'none' }] });
+    tokens.wholeStore = cuid();
+    await fixturesUser.access({ token: tokens.wholeStore, type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
     tokens.scopeReader = cuid();
     await fixturesUser.access({ token: tokens.scopeReader, type: 'app', permissions: [{ streamId: APP_SCOPE, level: 'contribute' }] });
   });
@@ -151,23 +170,62 @@ describe('[CPID] events with a computable id: no existence answer to an access t
       { id: ids.recordWithFile, fileId: files.recordWithFile },
       { id: ids.trashedRecord, fileId: files.recordWithFile }
     ];
-    for (const { id, fileId } of cases) {
-      const existing = byIdCalls(tokens.outsider, id, fileId);
-      const absent = byIdCalls(tokens.outsider, ids.absent, fileId);
-      for (let i = 0; i < existing.length; i++) {
-        const label = existing[i].name + ' / ' + id;
-        const got = await existing[i].run();
-        const missing = await absent[i].run();
-        assert.strictEqual(missing.status, 404, 'control, absent id: ' + label + ': ' + JSON.stringify(missing.body));
-        assert.strictEqual(missing.body.error?.id, 'unknown-resource', 'control, absent id: ' + label);
-        assert.deepStrictEqual(shapeOf(got, id), shapeOf(missing, ids.absent), label);
+    // `outsider` holds no grant on the scope; `starNone` reads everything but
+    // the scope: on a write, the answer must not be the refusal of an event
+    // hidden by its grants (403), which is judged after this one.
+    for (const [who, token] of [['outsider', tokens.outsider], ['starNone', tokens.starNone]]) {
+      for (const { id, fileId } of cases) {
+        const existing = byIdCalls(token, id, fileId);
+        const absent = byIdCalls(token, ids.absent, fileId);
+        for (let i = 0; i < existing.length; i++) {
+          const label = existing[i].name + ' / ' + id + ' / ' + who;
+          const got = await existing[i].run();
+          const missing = await absent[i].run();
+          assert.strictEqual(missing.status, 404, 'control, absent id: ' + label + ': ' + JSON.stringify(missing.body));
+          assert.strictEqual(missing.body.error?.id, 'unknown-resource', 'control, absent id: ' + label);
+          assert.deepStrictEqual(shapeOf(got, id), shapeOf(missing, ids.absent), label);
+        }
       }
     }
-    // Nothing was changed through those calls.
-    const stored = await mall.events.getOne(userId, ids.recordWithFile);
-    assert.strictEqual(stored.description, undefined);
-    assert.ok(!stored.trashed);
-    assert.strictEqual(stored.attachments?.length, 1);
+    // Nothing was changed through those calls, on any of the records.
+    for (const id of [ids.record, ids.recordWithFile, ids.trashedRecord]) {
+      const stored = await mall.events.getOne(userId, id);
+      assert.ok(stored != null, id);
+      assert.strictEqual(stored.description, undefined, id);
+      assert.strictEqual(!!stored.trashed, id === ids.trashedRecord, id);
+      assert.strictEqual(stored.attachments?.length ?? 0, id === ids.recordWithFile ? 1 : 0, id);
+      assert.deepStrictEqual(stored.streamIds, [APP_SCOPE], id);
+    }
+  });
+
+  it('[CPI5] a deleted record at a computable id is unknown to every access but the personal one', async function () {
+    // An access reading the whole store may be kept out of where the record
+    // lived: its deletion would tell that it existed.
+    const got = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens.wholeStore);
+    const missing = await coreRequest.get(eventPath(ids.absent)).set('Authorization', tokens.wholeStore);
+    assert.strictEqual(missing.status, 404, 'control: ' + JSON.stringify(missing.body));
+    assert.deepStrictEqual(shapeOf(got, ids.deletedRecord), shapeOf(missing, ids.absent));
+    const personal = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens.personal);
+    assert.strictEqual(personal.status, 200, JSON.stringify(personal.body));
+    assert.strictEqual(personal.body.event?.id, ids.deletedRecord);
+    assert.ok(personal.body.event?.deleted != null, JSON.stringify(personal.body));
+    // A deleted event with a random id: answered as before.
+    const random = await coreRequest.get(eventPath(ids.deletedRandom)).set('Authorization', tokens.wholeStore);
+    assert.strictEqual(random.status, 200, JSON.stringify(random.body));
+    assert.strictEqual(random.body.event?.id, ids.deletedRandom);
+    // The deletions listing follows the same rule.
+    const query = { modifiedSince: ids.beforeDeletions, includeDeletions: true, state: 'all' };
+    const listed = async (token) => {
+      const res = await coreRequest.get('/' + username + '/events').query(query).set('Authorization', token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return (res.body.eventDeletions ?? []).map((d) => d.id);
+    };
+    const byWholeStore = await listed(tokens.wholeStore);
+    assert.ok(byWholeStore.includes(ids.deletedRandom), JSON.stringify(byWholeStore));
+    assert.ok(!byWholeStore.includes(ids.deletedRecord), JSON.stringify(byWholeStore));
+    const byPersonal = await listed(tokens.personal);
+    assert.ok(byPersonal.includes(ids.deletedRecord), JSON.stringify(byPersonal));
+    assert.ok(byPersonal.includes(ids.deletedRandom), JSON.stringify(byPersonal));
   });
 
   it('[CPI3] an access that reads the record gets the usual answers', async function () {
