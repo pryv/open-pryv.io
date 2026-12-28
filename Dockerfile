@@ -41,9 +41,9 @@ RUN apt-get update && \
 # tampered or MITM-able download fails the build instead of landing silently.
 # Update both checksums when bumping RQLITE_VERSION (they are per-arch):
 #   curl -fsSL <url> | sha256sum
-ARG RQLITE_VERSION=10.7.5
-ARG RQLITE_SHA256_amd64=08f93f72f72da681c37d014fecb61f209a92b8c3de8a683081b3ed93ebc49f80
-ARG RQLITE_SHA256_arm64=8b9482fae0b3321b50eae04ec8fd1f0edebbece2c44169e1fb72bb443bd293a5
+ARG RQLITE_VERSION=10.11.1
+ARG RQLITE_SHA256_amd64=5a6c6c7a8c7ad4cc11760cf6597497421ddd03fa2f8499162df2482af71e22a2
+ARG RQLITE_SHA256_arm64=83ddc20b2c8ee95035ac97f6782fa524d8171cc67ece564d2b1e862c40fa0ce6
 RUN ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
       amd64) RQLITE_SHA256="$RQLITE_SHA256_amd64" ;; \

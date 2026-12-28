@@ -292,6 +292,31 @@ reissue, the removal, and the tests across them.
   handshake without a restart (server and client side), serves the prior pair while key and certificate are renamed
   apart, and does not reload files older than the pair it holds (the CA file, by rqlite's source, is read only at
   its start). Run on rqlited 10.1.0 and 10.7.5.
+### Bundled rqlite 10.11.1
+
+- `Dockerfile`, `storages/engines/rqlite/scripts/setup`: rqlite 10.11.1 (was 10.7.5) and its per-arch sha256
+  (amd64 `5a6c6c7a…22a2`, arm64 `83ddc20b…0ce6`, checked against the release assets). The binary is built with
+  Go 1.27.5 (10.7.5: Go 1.27.4) and `x/net` 0.65.0 (was 0.63.0); Grype reports nothing on either architecture's
+  `rqlited` (10.7.5: the Go 1.27.5 standard library advisories and `x/net` GO-2026-7051). 10.11.1 also fixes a
+  temporary-view creation by users with query-only rqlite permissions; the core's credentials file grants `all` to
+  its own user and `ready` to anyone, so it was not exposed.
+- Behaviour changes between 10.7.5 and 10.11.1, none touching what the core uses: `ATTACH`, `VACUUM INTO`,
+  `PRAGMA optimize` and `query_only` changes refused; pprof off unless `-http-pprof`; time and random functions and
+  automatic row ids made identical on every node (the platform SQL uses none of them); the leader's automatic
+  `ANALYZE` (every 24 h) and `VACUUM` (off by default) sent through the Raft log as ordinary writes; given file paths
+  and the TLS certificate / key pair checked at start; node metrics kept in a new `metrics` entry of the data dir.
+- `rqliteProcess.ts` `isRqlitedEntry`: `metrics` is one of rqlited's own entries (cleared with an incomplete join);
+  `just clean-test-data` wipes it too. Test `[DLJNE]` covers it.
+- Operators of existing platforms: no data-directory step in either direction. Upgrade one core at a time, the
+  non-voters first and the leader last, checking each core (`/status` version and role, the leader's
+  `/nodes?nonvoters`, `integrity_check` and the `keyValue` count with `level=none`); roll back in the same order on
+  the previous binary or image. Numbered steps in INSTALL.md ("From 10.7.5 to 10.11.1"). Native installs replace
+  `bin-ext/rqlited` themselves (`scripts/setup` never replaces an existing binary).
+- Checked on Linux (x86_64) with the release binaries: the rqlite engine suite and the two-core suites, and a
+  cluster of three voters and a non-voter with Raft mutual TLS and enforced credentials upgraded one node at a time
+  from 10.7.5 to 10.11.1 and rolled back the same way (snapshots in both directions, a 10.7.5 follower applying the
+  `ANALYZE` of a 10.11.1 leader, a kill and restart), plus a single node moved between the two versions after a
+  clean stop and after a kill.
 
 ### Start on the boot cache while the platform store does not answer
 
