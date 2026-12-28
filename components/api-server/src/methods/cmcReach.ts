@@ -9,12 +9,15 @@
  * Relationship reach (CMC), on the requesting account: `cmc.reachRoster`
  * lists the relationships the caller may reach, by ids that carry no
  * identity; `cmc.reachAccess` returns a short-lived read-only access on the
- * accepting account, made through the consent grant.
+ * accepting account, made through the consent grant; `cmc.reachId` answers
+ * the roster ids of one relationship named by its record event.
  *
- * Both need `cmc:reach:enabled` on this core and an access that may reach
- * relationships (`relationshipReach: allowed`, or the personal access); for an
- * access of OAuth lineage its consent grant is judged too, read live (see
- * cmc/src/reachRoster.ts).
+ * All need `cmc:reach:enabled` on this core. The roster and the reach access
+ * need an access that may reach relationships (`relationshipReach: allowed`,
+ * or the personal access); for an access of OAuth lineage its consent grant is
+ * judged too, read live (see cmc/src/reachRoster.ts). `cmc.reachId` needs the
+ * read permission on the record event instead, and answers one 404 for every
+ * refusal.
  */
 
 import type { MethodNext as Next, ResultBag } from './_types.ts';
@@ -38,6 +41,8 @@ import { cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
 import { createMemberMintRegistry } from 'cmc/src/memberMintRegistry.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { createId as cuid } from '@paralleldrive/cuid2';
+import { canReadEvent } from 'business/src/accesses/canReadEvent.ts';
+import type { CanReadEventAccess } from 'business/src/accesses/canReadEvent.ts';
 
 type Api = { register: (...args: unknown[]) => void };
 
@@ -252,6 +257,45 @@ export default async function (api: Api) {
         result.scopes = page.scopes;
         result.entries = page.entries;
         result.next = page.next;
+        next();
+      } catch (err) {
+        next(asApiError(err));
+      }
+    }
+  );
+
+  // The roster ids of one relationship, named by its record event. Judged by
+  // the record's own read permission (the rule of events.getOne), not by
+  // `relationshipReach`; one 404 for every refusal, with no storage read
+  // between "absent" and "not readable".
+  api.register('cmc.reachId',
+    basicAccessAuthorizationCheck,
+    getParamsValidation(methodsSchema.id.params),
+    async function reachIdMethod (context: MethodContext, params: { relationshipEventId: string }, result: ResultBag, next: Next) {
+      const notFound = () => errors.unknownResource('relationship', params.relationshipEventId);
+      try {
+        if (!cmcReachSettings(config).enabled) {
+          return next(errors.invalidOperation('Relationship reach is not enabled on this core.', { id: CmcErrorIds.REACH_DISABLED }));
+        }
+        const userId = userIdOf(context);
+        const caller = context.access as unknown as (ReachCaller & CanReadEventAccess) | null;
+        if (caller == null || typeof caller.isPersonal !== 'function') return next(notFound());
+        const principal = reachRoster.reachPrincipalOf(caller);
+        if (principal == null) return next(notFound());
+        // One ask token of the principal, before the event is read: a prober
+        // is paced before it touches storage.
+        const ask = await registry.reserve('ask', userId + '/' + principal.key);
+        if (!ask.ok) {
+          return next(reachError({ status: 429, id: CmcErrorIds.REACH_RATE_LIMITED, message: 'Too many reach requests; retry later.', retryAfterSeconds: ask.retryAfterSeconds }));
+        }
+        const mall = await buildMallForCmc();
+        const entry = await reachRoster.lookupEntry({
+          mall: mall as unknown as reachRoster.RosterDeps['mall'],
+          isLocalCounterparty: isLocalCounterpartyFor(config),
+          canRead: (event: unknown) => canReadEvent(caller, event as Parameters<typeof canReadEvent>[1]),
+        }, userId, params.relationshipEventId, reachRoster.launchRestrictionOf(caller));
+        if (entry == null) return next(notFound());
+        result.entry = entry;
         next();
       } catch (err) {
         next(asApiError(err));

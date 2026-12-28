@@ -934,7 +934,11 @@ The `accesses.delete` route calls it with the rows it already read for its check
 
 # 17. Relationship reach: key, ledger, principal, sweeps
 
-Contract: `README.md` § "Relationship reach"; wire shapes: `IMPLEMENTERS-GUIDE.md` § "Reference: Relationship reach". Modules: `reachIds.ts` (key and ids), `reachRoster.ts` (anchors, principal, roster), `handleReachAccess.ts` (the mint), `reachLedger.ts` (records), `reachSweep.ts` (what ends a child), `reachStamp.ts` (the accepting core), `reachOff.ts` (reach turned off), `api-server/src/methods/cmcReach.ts` (the two methods).
+Contract: `README.md` § "Relationship reach"; wire shapes: `IMPLEMENTERS-GUIDE.md` § "Reference: Relationship reach". Modules: `reachIds.ts` (key and ids), `reachRoster.ts` (anchors, principal, roster, the lookup of one relationship), `handleReachAccess.ts` (the mint), `reachLedger.ts` (records), `reachSweep.ts` (what ends a child), `reachStamp.ts` (the accepting core), `reachOff.ts` (reach turned off), `api-server/src/methods/cmcReach.ts` (the three methods).
+
+## The ids of one relationship (`cmc.reachId`)
+
+`lookupEntry` reads one event by id through the plugin mall, keeps it only when it is a relationship record on its own scope stream (`lookupRecordOf`: the roster's checks, the `cmcrl_` id, `streamIds` holding `content.scopeStreamId`), then asks the caller's read permission on that event with `canReadEvent`, the function `events.getOne` uses; the anchor region, `accesses.childClip`, forced streams and `none` grants are judged there and nowhere else. Only for a record the caller reads does it load the accesses (the live relationship access gives `reach`, `reachOf`, shared with the roster), the key (created at first use, never for a refused call), the ids and the local-index lookup. `null` is the method's single 404. The method takes the principal's ask token before the read, and never judges `canReachRelationships()`. A launch restriction (`launchRestrictionOf`) is applied on the computed counterparty id; a `reach` without a valid id restricts to nothing.
 
 ## The key and the ids
 

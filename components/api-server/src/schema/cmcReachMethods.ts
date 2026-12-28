@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import * as helpers from './helpers.ts';
+import { ID_PREFIX, MAX_SUFFIX } from 'cmc/src/relationshipRecord.ts';
 
 /**
  * JSON Schema specification of the relationship reach methods.
@@ -44,3 +45,18 @@ const access = {
   })
 };
 export { access };
+
+// The id of a relationship record event: the prefix, 32 hex digits, an
+// optional suffix 1 to MAX_SUFFIX (relationshipRecord.ts).
+const suffixes = Array.from({ length: MAX_SUFFIX }, (_v, i) => String(i + 1)).join('|');
+const RECORD_EVENT_ID = { type: 'string', pattern: '^' + ID_PREFIX + '[0-9a-f]{32}(_(' + suffixes + '))?$' };
+
+const id = {
+  params: helpers.object({
+    relationshipEventId: RECORD_EVENT_ID,
+  }, {
+    required: ['relationshipEventId'],
+    additionalProperties: false
+  })
+};
+export { id };

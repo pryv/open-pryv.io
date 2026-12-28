@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### The roster id of one relationship (`cmc.reachId`)
+
+- New method `cmc.reachId` (`GET /{username}/cmc/reach/id?relationshipEventId=`, batch included) on the requesting
+  account: the relationship reach ids of one relationship, named by the id of its record event
+  (`consent/relationship-cmc`). Answer `{ entry: { id, scope, reach, sameCore } }`, the values `cmc.reachRoster`
+  gives for that relationship. It is for an application that shows relationships from their records and hands one
+  to a tool that reaches it by its roster id.
+- Any access that reads the record may call it (the personal access, or an access with `read` on the
+  relationship's scope stream); `relationshipReach: allowed` is not needed. One answer, `404 unknown-resource`,
+  when the record does not exist, is not readable by the caller, is a membership, or the relationship has no
+  reach. It needs `cmc.reach.enabled: true` (`cmc-reach-disabled`) and takes one request token of the caller's
+  reach budget (`cmc-reach-rate-limited`).
+- The answer never carries an endpoint, a token, a username, a host or a stream id, and the method creates no
+  access. An access under an OAuth registry client's consent does not read relationship records: it uses
+  `cmc.reachRoster`.
+
 ### A core starts on its boot cache while the platform store does not answer
 
 - The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker

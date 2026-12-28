@@ -6,8 +6,8 @@
  */
 
 /**
- * Relationship reach (per-user routes): the roster and the reach access of
- * the requesting account.
+ * Relationship reach (per-user routes): the roster, the roster ids of one
+ * relationship and the reach access of the requesting account.
  */
 
 import type { AppLike, PryvRequest } from './_types.ts';
@@ -21,6 +21,9 @@ export default function (expressApp: ExpressApp, app: AppLike): void {
   const loadAccessMiddleware = loadAccess(app.storageLayer);
 
   expressApp.get(CmcReach + '/roster', setMethodId('cmc.reachRoster'), loadAccessMiddleware, function (req: PryvRequest, res: Response, next: NextFunction) {
+    api.call(req.context, req.query, methodCallback(res, next, 200));
+  });
+  expressApp.get(CmcReach + '/id', setMethodId('cmc.reachId'), loadAccessMiddleware, function (req: PryvRequest, res: Response, next: NextFunction) {
     api.call(req.context, req.query, methodCallback(res, next, 200));
   });
   expressApp.post(CmcReach + '/access', setMethodId('cmc.reachAccess'), loadAccessMiddleware, function (req: PryvRequest, res: Response, next: NextFunction) {
