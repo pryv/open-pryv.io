@@ -31,6 +31,7 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
   const C = require('cmc');
   const APP_CODE = 'cpsnapp';
   const APP_SCOPE = C.NS_APPS + ':' + APP_CODE;
+  const APP_SCOPE_2 = C.NS_APPS + ':cpsnother';
   const PLAIN = 'cpsn-plain';
   const HIDDEN = 'cpsn-hidden';
 
@@ -59,8 +60,17 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
       { name: 'streams.delete', run: () => coreRequest.delete('/' + username + '/streams/' + encodeURIComponent(id)).set('Authorization', token) },
       { name: 'events.create', run: () => coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [id], type: 'note/txt', content: 'x' }) },
       { name: 'events.update streamIds', run: () => coreRequest.put('/' + username + '/events/' + ids.ownEvent).set('Authorization', token).send({ streamIds: [PLAIN, id] }) },
-      { name: 'accesses.create permission', run: () => coreRequest.post('/' + username + '/accesses').set('Authorization', token).send({ name: 'cpsn-' + cuid(), permissions: [{ streamId: id, level: 'read' }] }) }
+      { name: 'accesses.create permission', run: () => coreRequest.post('/' + username + '/accesses').set('Authorization', token).send({ name: 'cpsn-' + cuid(), permissions: [{ streamId: id, level: 'read' }] }) },
+      { name: 'accesses.update permission', run: () => updateOwnAccess(token, [{ streamId: PLAIN, level: 'read' }, { streamId: id, level: 'read' }]) }
     ];
+  }
+  // `accesses.update` of a fresh access the token creates (an update changes
+  // the head id); a token that may not create one updates an unknown id.
+  async function updateOwnAccess (token, permissions) {
+    const own = await coreRequest.post('/' + username + '/accesses').set('Authorization', token)
+      .send({ name: 'cpsn-own-' + cuid(), permissions: [{ streamId: PLAIN, level: 'read' }] });
+    const accessId = own.status === 201 ? own.body.access.id : 'cpsnnone';
+    return await coreRequest.put('/' + username + '/accesses/' + accessId).set('Authorization', token).send({ permissions });
   }
 
   before(async function () {
@@ -91,16 +101,29 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
     }
     ids.absentChat = C.chatStreamUnder(APP_SCOPE, slugOf('nobody'));
     ids.absentCollector = C.collectorStreamUnder(APP_SCOPE, slugOf('nobody'));
+    // A second scope with no relationship: its `chats` / `collectors` parents
+    // do not exist (the parent judged from the id, two steps up).
+    const scope2 = await coreRequest.post('/' + username + '/streams').set('Authorization', tokens.personal)
+      .send({ id: APP_SCOPE_2, parentId: C.NS_APPS, name: 'cpsn app 2' });
+    assert.strictEqual(scope2.status, 201, JSON.stringify(scope2.body));
+    ids.absentChatsParent = C.chatsParentUnder(APP_SCOPE_2);
+    ids.absentCollectorsParent = C.collectorsParentUnder(APP_SCOPE_2);
 
     // `outsider` manages another stream only; `starNone` manages everything
-    // but the scope (`none` there); `scopeReader` reads and contributes to the
-    // scope.
+    // but the two scopes (`none` there); `anchored` manages everything but is
+    // a registry OAuth session, kept out of `:_cmc:` by the anchor region;
+    // `scopeReader` reads and contributes to the scope; `createOnly` may only
+    // create events in it (it lists its streams).
     tokens.outsider = cuid();
     await fixturesUser.access({ token: tokens.outsider, type: 'app', permissions: [{ streamId: PLAIN, level: 'manage' }] });
     tokens.starNone = cuid();
-    await fixturesUser.access({ token: tokens.starNone, type: 'app', permissions: [{ streamId: '*', level: 'manage' }, { streamId: APP_SCOPE, level: 'none' }] });
+    await fixturesUser.access({ token: tokens.starNone, type: 'app', permissions: [{ streamId: '*', level: 'manage' }, { streamId: APP_SCOPE, level: 'none' }, { streamId: APP_SCOPE_2, level: 'none' }] });
+    tokens.anchored = cuid();
+    await fixturesUser.access({ token: tokens.anchored, type: 'app', permissions: [{ streamId: '*', level: 'manage' }], clientData: { oauth: { lineage: 'registry' } } });
     tokens.scopeReader = cuid();
     await fixturesUser.access({ token: tokens.scopeReader, type: 'app', permissions: [{ streamId: APP_SCOPE, level: 'contribute' }] });
+    tokens.createOnly = cuid();
+    await fixturesUser.access({ token: tokens.createOnly, type: 'app', permissions: [{ streamId: APP_SCOPE, level: 'create-only' }] });
     const own = await coreRequest.post('/' + username + '/events').set('Authorization', tokens.personal)
       .send({ streamIds: [PLAIN], type: 'note/txt', content: 'own' });
     assert.strictEqual(own.status, 201, JSON.stringify(own.body));
@@ -123,28 +146,40 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
   });
 
   it('[CPS2] an existing channel the access cannot read answers each call exactly as an absent channel id', async function () {
-    for (const token of [tokens.outsider, tokens.starNone]) {
-      for (const [id, absentId] of [[ids.chat, ids.absentChat], [ids.collector, ids.absentCollector]]) {
+    const pairs = [
+      [ids.chat, ids.absentChat], [ids.collector, ids.absentCollector],
+      [ids.chatsParent, ids.absentChatsParent], [ids.collectorsParent, ids.absentCollectorsParent]
+    ];
+    for (const who of ['outsider', 'starNone', 'anchored']) {
+      const token = tokens[who];
+      for (const [id, absentId] of pairs) {
         const existing = byStreamIdCalls(token, id);
         const absent = byStreamIdCalls(token, absentId);
         for (let i = 0; i < existing.length; i++) {
-          const label = existing[i].name + ' / ' + id + ' / ' + (token === tokens.outsider ? 'outsider' : 'starNone');
+          const label = existing[i].name + ' / ' + id + ' / ' + who;
           const got = await existing[i].run();
           const missing = await absent[i].run();
-          assert.ok(missing.status >= 400, 'control, absent id: ' + label + ': ' + JSON.stringify(missing.body));
-          assert.deepStrictEqual(shapeOf(got, id), shapeOf(missing, absentId), label);
+          if (missing.status < 400) {
+            // Only an access-creating call may pass (an anchored session may
+            // name a channel in a permission; what it creates is anchored too):
+            // then it passes on both ids alike.
+            assert.ok(/^accesses\./.test(existing[i].name), 'control, absent id: ' + label + ': ' + JSON.stringify(missing.body));
+            assert.strictEqual(got.status, missing.status, label + ': ' + JSON.stringify(got.body));
+          } else {
+            assert.deepStrictEqual(shapeOf(got, id), shapeOf(missing, absentId), label);
+          }
         }
       }
     }
     // Nothing was changed through those calls.
-    for (const id of [ids.chat, ids.collector]) {
+    for (const id of [ids.chat, ids.collector, ids.chatsParent, ids.collectorsParent]) {
       const stored = await mall.streams.getOneWithNoChildren(userId, id, 'local');
       assert.ok(stored != null, id);
       assert.notStrictEqual(stored.name, 'renamed', id);
       assert.ok(!stored.trashed, id);
-      assert.strictEqual(stored.parentId, id === ids.chat ? ids.chatsParent : ids.collectorsParent);
+      assert.strictEqual(stored.parentId, id.slice(0, id.lastIndexOf(':')), id);
     }
-    for (const id of [ids.absentChat, ids.absentCollector]) {
+    for (const id of [ids.absentChat, ids.absentCollector, ids.absentChatsParent, ids.absentCollectorsParent]) {
       assert.strictEqual(await mall.streams.getOneWithNoChildren(userId, id, 'local'), null, id);
     }
   });
@@ -163,6 +198,15 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
     assert.strictEqual(rename.status, 403, JSON.stringify(rename.body));
     const personal = await coreRequest.get('/' + username + '/events').query({ streams: JSON.stringify([ids.collector]) }).set('Authorization', tokens.personal);
     assert.strictEqual(personal.status, 200, JSON.stringify(personal.body));
+  });
+
+  it('[CPS5] an access that lists a channel without reading it (create-only) keeps the refusal', async function () {
+    const refused = await coreRequest.get('/' + username + '/events').query({ streams: JSON.stringify([ids.chat]) }).set('Authorization', tokens.createOnly);
+    assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+    assert.strictEqual(refused.body.error?.id, 'forbidden');
+    const absent = await coreRequest.get('/' + username + '/events').query({ streams: JSON.stringify([ids.absentChat]) }).set('Authorization', tokens.createOnly);
+    assert.strictEqual(absent.status, 400, JSON.stringify(absent.body));
+    assert.strictEqual(absent.body.error?.id, 'unknown-referenced-resource');
   });
 
   it('[CPS4] a stream with any other id the access cannot read keeps its answers', async function () {
@@ -203,16 +247,46 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
           assert.deepStrictEqual(shapeOf(got, name), shapeOf(missing, absentName), name);
         }
       }
-      // Renaming an access into the family: the same refusal.
-      const own = await coreRequest.post('/' + username + '/accesses').set('Authorization', tokens.outsider)
-        .send({ type: 'shared', name: 'cpsn-own-' + cuid(), permissions: [{ streamId: PLAIN, level: 'read' }] });
-      assert.strictEqual(own.status, 201, JSON.stringify(own.body));
-      const rename = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', tokens.outsider)
-        .send({ name: backChannelName('alice') });
-      const renameAbsent = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', tokens.outsider)
-        .send({ name: backChannelName('nobody') });
-      assert.strictEqual(renameAbsent.status, 400, JSON.stringify(renameAbsent.body));
-      assert.deepStrictEqual(shapeOf(rename, backChannelName('alice')), shapeOf(renameAbsent, backChannelName('nobody')));
+      // Renaming an access into the family: the same refusal, app and personal tokens.
+      for (const token of [tokens.outsider, tokens.personal]) {
+        const own = await coreRequest.post('/' + username + '/accesses').set('Authorization', token)
+          .send({ type: 'shared', name: 'cpsn-own-' + cuid(), permissions: [{ streamId: PLAIN, level: 'read' }] });
+        assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+        const rename = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', token)
+          .send({ name: backChannelName('alice') });
+        const renameAbsent = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', token)
+          .send({ name: backChannelName('nobody') });
+        assert.strictEqual(renameAbsent.status, 400, JSON.stringify(renameAbsent.body));
+        assert.deepStrictEqual(shapeOf(rename, backChannelName('alice')), shapeOf(renameAbsent, backChannelName('nobody')));
+      }
+    });
+
+    it('[CPN3] the name an accept asks for its data grant is refused in the same shapes', async function () {
+      // An accept trigger (the scope's app, the personal token): refused when
+      // written, before anything is read or minted.
+      for (const token of [tokens.scopeReader, tokens.personal]) {
+        for (const [name, absentName] of [[backChannelName('alice'), backChannelName('nobody')], [dataGrantName('alice'), dataGrantName('nobody')]]) {
+          const accept = (n) => coreRequest.post('/' + username + '/events').set('Authorization', token).send({
+            streamIds: [APP_SCOPE], type: C.ET_ACCEPT, content: { capabilityUrl: 'https://cap@cpsn-peer.example.com/', accessName: n }
+          });
+          const got = await accept(name);
+          const missing = await accept(absentName);
+          assert.strictEqual(missing.status, 400, 'absent name: ' + JSON.stringify(missing.body));
+          assert.strictEqual(missing.body.error?.data?.id, 'cmc-reserved-access-name', JSON.stringify(missing.body));
+          assert.deepStrictEqual(shapeOf(got, name), shapeOf(missing, absentName), name);
+        }
+      }
+      // The same name carried by an access request's invites.
+      const request = (accessName) => coreRequest.post('/reg/access').send({
+        requestingAppId: 'cpsn-app',
+        requestedPermissions: [{ streamId: 'diary', level: 'read' }],
+        cmcInvites: [{ capabilityUrl: 'https://cap@cpsn-peer.example.com/', accessName }]
+      });
+      const refused = await request(backChannelName('alice'));
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error?.data?.id, 'cmc-reserved-access-name', JSON.stringify(refused.body));
+      const taken = await request('cpsn study grant');
+      assert.strictEqual(taken.status, 201, JSON.stringify(taken.body));
     });
 
     it('[CPN2] other names, and an update keeping a stored name of the family, go on as before', async function () {

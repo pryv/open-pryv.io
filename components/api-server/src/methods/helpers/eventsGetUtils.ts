@@ -37,6 +37,7 @@ const { getLogger, ready } = require('@pryv/boiler');
 
 type AccessLike = {
   canGetEventsOnStream: (streamId: string, storeId: string | undefined) => Promise<boolean> | boolean;
+  canListStream: (streamId: string) => Promise<boolean> | boolean;
   getStoresPermissions: (storeId: string | undefined) => Array<{ streamId: string }>;
   getForcedStreamsGetEventsStreamIds: (storeId: string | undefined) => string[];
   getForbiddenGetEventsStreamIds: (storeId: string | undefined) => string[];
@@ -377,9 +378,11 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
     }
     if (!(await context.access.canGetEventsOnStream(cleanStreamId, storeId))) {
       // A stream id a caller can compute (a CMC channel, named after a
-      // counterparty) is answered as an absent one: a refusal would tell that
-      // it exists.
-      if (storeId === storeDataUtils.LocalStoreId && isComputableStreamId(cleanStreamId)) {
+      // counterparty) that this access cannot list either is answered as an
+      // absent one: a refusal would tell that it exists. An access that lists
+      // it (`create-only`) knows it exists and keeps the refusal.
+      if (storeId === storeDataUtils.LocalStoreId && isComputableStreamId(cleanStreamId) &&
+          !(await context.access.canListStream(cleanStreamId))) {
         unAccessibleStreamIds.push(cleanStreamId);
       } else {
         unAuthorizedStreamIds.push(cleanStreamId);

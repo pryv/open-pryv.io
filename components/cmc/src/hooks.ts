@@ -197,6 +197,13 @@ function createCmcContentValidationHook (deps: Deps): Middleware {
         { id: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED }
       ));
     }
+    // The name an accept asks for its data grant: never one of the names the
+    // plugin derives for a relationship's accesses (they are computable; see
+    // `createAccessReservedNameGuardHook`), refused on the shape, as
+    // `accesses.create` refuses it.
+    if (type === C.ET_ACCEPT && C.isDerivedAccessName((event.content as { accessName?: unknown } | undefined)?.accessName)) {
+      return next(reservedAccessNameError(deps));
+    }
     const validation = validators.validate(type as string, event.content, { knownFeaturesOnly: ownWrite, boundRequesterMeta: ownWrite });
     if (!validation.valid) {
       return next(deps.errors.invalidOperation(
@@ -1547,11 +1554,16 @@ function createAccessReservedNameGuardHook (deps: Deps, method: 'create' | 'upda
     const name = method === 'create' ? params?.name : params?.update?.name;
     if (!C.isDerivedAccessName(name)) return next();
     if (method === 'update' && name === (params?.targetAccess as { name?: unknown } | null | undefined)?.name) return next();
-    return next(deps.errors.invalidOperation(
-      'This name has the form the CMC plugin gives to relationship accesses: choose another one',
-      { id: CmcErrorIds.RESERVED_ACCESS_NAME }
-    ));
+    return next(reservedAccessNameError(deps));
   };
+}
+
+/** The one refusal of a reserved access name (`C.isDerivedAccessName`), wherever it is asked for. */
+function reservedAccessNameError (deps: Deps): ApiError {
+  return deps.errors.invalidOperation(
+    'This name has the form the CMC plugin gives to relationship accesses: choose another one',
+    { id: CmcErrorIds.RESERVED_ACCESS_NAME }
+  );
 }
 
 /**

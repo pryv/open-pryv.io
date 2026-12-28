@@ -292,6 +292,22 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(r.reason, 'cmc-handler-missing-capability-url');
     });
 
+    it('[HA3R] mints nothing under an accessName of the reserved shapes (a trigger stored before the write refusal)', async () => {
+      for (const accessName of ['cmc-back-channel-app--bob--example-com', 'cmc:app:bob@example.com', 'cmc-member:app:bob@example.com']) {
+        const mall = fakeMall();
+        const { fetch, calls } = fakeFetch({});
+        const r = await handleAccept({
+          userId: 'u1',
+          triggerEvent: { id: 'x', type: 'consent/accept-cmc', content: { capabilityUrl: 'https://cap@requester.example.com/', accessName } },
+          selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+          deps: { mall, fetch },
+        });
+        assert.equal(r.ok, false, accessName);
+        assert.equal(r.reason, 'cmc-reserved-access-name', accessName);
+        assert.equal(calls.length, 0, 'the offer is not even read: ' + accessName);
+      }
+    });
+
     it('[HA04] surfaces capability HTTP error from offer-read (403 = unknown/expired capability)', async () => {
       const mall = fakeMall();
       const { fetch } = fakeFetch({ status: 403, body: { error: 'forbidden' } });
