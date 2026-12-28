@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### CMC: no existence answer for a relationship record the caller cannot read
+
+- Changed (status code): an event whose id a caller can compute, the CMC relationship record
+  (`consent/relationship-cmc`, id `cmcrl_` + a digest of the scope stream and the counterparty), now answers
+  404 `unknown-resource` (`Unknown event "<id>"`), exactly as an id that holds nothing, to an access that cannot
+  read it, on every call that names an event by id: `events.getOne`, `events.update`, `events.delete`,
+  `events.deleteAttachment`, the attachment download, the preview and the HF series reads and writes. Before,
+  these answered 403 `forbidden` (or, for a series write, the trashed refusal), so any access of the account, one
+  without read on the scope included, could tell whether the account had a relationship with a given person on a
+  given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
+  403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
+  key events) live in the hidden region and already answered 404; they are judged the same way.
+
 ### Let's Encrypt: rotating the at-rest key
 
 - New: `letsEncrypt.atRestKeyPrevious` (optional, empty by default; a secret like `letsEncrypt.atRestKey`: base64 of

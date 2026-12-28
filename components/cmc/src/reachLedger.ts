@@ -53,7 +53,7 @@ type ReachLedgerRecord = {
 type StoredReachRecord = ReachLedgerRecord & { eventId: string };
 type ReachLedgerDeps = { mall: { events: MallEventsLike; streams?: MallStreamsLike }; logger?: CmcLogger; now?: () => number };
 
-const RECORD_ID_PREFIX = 'cmcrh_';
+const RECORD_ID_PREFIX = C.REACH_LEDGER_ID_PREFIX;
 
 function nowSeconds (deps: ReachLedgerDeps): number {
   return (deps.now ?? (() => Date.now() / 1000))();

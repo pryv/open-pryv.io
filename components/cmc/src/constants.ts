@@ -286,6 +286,28 @@ const ANCHOR_REGION = Object.freeze({
   },
 });
 
+// --- Derived event ids ---
+
+// The event ids the plugin derives instead of drawing at random: the
+// relationship record (from the scope, the counterparty's user name and host),
+// the member and reach ledgers, and the two key events (fixed ids). Whoever
+// knows the inputs computes the id, so a read or a write by id of a stored
+// event the caller cannot read answers as for a missing one (see
+// business/src/accesses/computableEventIds.ts). None is a shape events.create
+// accepts from a client (cuid-shaped ids only).
+const RELATIONSHIP_RECORD_ID_PREFIX = 'cmcrl_';
+const MEMBER_LEDGER_ID_PREFIX = 'cmcml_';
+const REACH_LEDGER_ID_PREFIX = 'cmcrh_';
+const PSEUDONYM_KEY_ID_PREFIX = 'cmcpk_';
+const REACH_KEY_ID_PREFIX = 'cmcrk_';
+const DERIVED_EVENT_ID_PREFIXES: readonly string[] = Object.freeze([
+  RELATIONSHIP_RECORD_ID_PREFIX,
+  MEMBER_LEDGER_ID_PREFIX,
+  REACH_LEDGER_ID_PREFIX,
+  PSEUDONYM_KEY_ID_PREFIX,
+  REACH_KEY_ID_PREFIX,
+]);
+
 /**
  * Extract the app-code segment for any `:_cmc:apps:<app-code>[:...]` id.
  * Returns null for ids that aren't under `:_cmc:apps:`.
@@ -563,6 +585,14 @@ export {
   HIDDEN_REGION,
   ANCHOR_REGION,
   OAUTH_LINEAGES,
+
+  // derived event ids
+  RELATIONSHIP_RECORD_ID_PREFIX,
+  MEMBER_LEDGER_ID_PREFIX,
+  REACH_LEDGER_ID_PREFIX,
+  PSEUDONYM_KEY_ID_PREFIX,
+  REACH_KEY_ID_PREFIX,
+  DERIVED_EVENT_ID_PREFIXES,
 
   // event types
   ET_REQUEST,

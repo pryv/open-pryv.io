@@ -11,6 +11,7 @@ import type { CanReadEventAccess } from 'business/src/accesses/canReadEvent.ts';
 const require = createRequire(import.meta.url);
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
 const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 
 const { fromCallback } = require('utils');
 const { LRUCache: LRU } = require('lru-cache');
@@ -250,6 +251,12 @@ class MetadataLoader {
         // writes alike (no existence oracle, no point written there).
         const streamIds = (event as { streamIds?: unknown }).streamIds;
         if (Array.isArray(streamIds) && streamIds.some((streamId: unknown) => isHiddenFrom(access, streamId))) {
+          return returnValueCallback(errors.unknownResource('event', eventId));
+        }
+        // An id a caller can compute answers as a missing event to an access
+        // that cannot read it (a 403, or the trashed refusal of a write,
+        // would tell that it exists).
+        if (isComputableEventId(eventId) && !(await canReadEvent(access, event as { streamIds?: string[] | null }))) {
           return returnValueCallback(errors.unknownResource('event', eventId));
         }
         const serieMetadata = new SeriesMetadataImpl(access, user, event as EventModel, methodContext.getTrackingAuthorId());

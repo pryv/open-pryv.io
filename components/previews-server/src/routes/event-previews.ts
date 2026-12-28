@@ -32,6 +32,7 @@ const isAdminKey = require('middleware/src/isAdminKey.ts').default;
 const { getLogger } = require('@pryv/boiler');
 const { getMall } = require('mall');
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const attachmentManagement = require('../attachmentManagement.ts');
 const { createRenderLimiter } = require('../renderLimiter.ts') as typeof import('../renderLimiter.ts');
@@ -120,8 +121,11 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
       if (Array.isArray(event.streamIds) && event.streamIds.some((streamId: string) => isHiddenFrom(context.access, streamId))) {
         return next(errors.unknownResource('event', id));
       }
-      // same exclusions as events.get
-      if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }
+      // same exclusions as events.get; an id a caller can compute answers as a
+      // missing event (a 403 would tell that it exists)
+      if (!(await canReadEvent(context.access, event))) {
+        return next(isComputableEventId(id) ? errors.unknownResource('event', id) : errors.forbidden());
+      }
       if (!canHavePreview(event)) {
         await dropEventPreviews(user, id);
         return res.sendStatus(204);

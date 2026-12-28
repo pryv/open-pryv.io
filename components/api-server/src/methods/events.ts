@@ -31,6 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
+const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenStreamId, hiddenRegionOf, mayWriteHidden } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
@@ -405,7 +406,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
     // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403).
     // Kept on purpose (not 404): event ids are random, and the answer is long-standing.
-    if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }
+    // An id a caller can compute (business/src/accesses/computableEventIds.ts)
+    // answers as a missing event instead: a 403 would tell that it exists.
+    if (!(await canReadEvent(context.access, event))) {
+      return next(isComputableEventId(params.id) ? errors.unknownResource('event', params.id) : errors.forbidden());
+    }
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);
     context.auditRecordCount = 1; // returned one record (breach-scope)
@@ -1737,10 +1742,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
    * hidden from the access (a stream withholds reading, or it is outside the
    * access's forced streams) is refused as events.getOne refuses it, whatever
    * its other streams grant. Null when the write goes on to its own checks.
+   * An id a caller can compute (a CMC relationship record) that the access
+   * cannot read is unknown, as events.getOne answers it: no refusal after this
+   * one (permissions, the plugins' write guards) tells such an access that the
+   * event exists.
    */
   async function refusalForWriteById (context: MethodContext, event: { streamIds?: string[] | null }, id: string) {
     if (!Array.isArray(event.streamIds)) return errors.unknownResource('event', id);
     if (event.streamIds.some(isHiddenStreamId)) return errors.unknownResource('event', id);
+    if (isComputableEventId(id) && !(await canReadEvent(context.access, event))) return errors.unknownResource('event', id);
     if (await isEventHiddenByGrants(context.access, event.streamIds)) return errors.forbidden();
     return null;
   }
