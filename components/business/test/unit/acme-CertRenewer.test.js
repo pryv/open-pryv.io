@@ -339,7 +339,7 @@ describe('[CERTRENEWER] CertRenewer', function () {
       assert.match((await renewer.getCertificate('a.test')).keyPem, /BEGIN PRIVATE KEY/);
       // the key of hostname a.test stored as hostname b.test's: refused
       db._kv.set('cert/b.test', { ...stored });
-      await assert.rejects(renewer.getCertificate('b.test'), /authentication failed/);
+      await assert.rejects(renewer.getCertificate('b.test'), (err) => err.name === 'AtRestKeyError' && /tls-cert\/b\.test opens neither/.test(err.message));
     });
   });
 
@@ -399,7 +399,7 @@ describe('[CERTRENEWER] CertRenewer', function () {
       // Each entry is bound to its directory: swapped, it is refused.
       const swapped = { ...row, directories: { [PROD]: row.directories[STAGING], [STAGING]: row.directories[PROD] } };
       db._kv.set('acme-account', swapped);
-      await assert.rejects(prod.ensureAccount(), /authentication failed/);
+      await assert.rejects(prod.ensureAccount(), (err) => err.name === 'AtRestKeyError' && /opens neither under letsEncrypt\.atRestKey/.test(err.message));
     });
 
     it('[CRDI3] an account of an earlier release is taken over by the directory it was created on; the other directory gets its own', async () => {

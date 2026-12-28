@@ -47,6 +47,323 @@ no new configuration key.
 - Tests: `[ADSW32]`-`[ADSW39]`, `[ACXP20]`-`[ACXP22]` (a generated-case check of `earliestActionAt` against
   `evaluate`), `[STUJ5]`-`[STUJ7]`, `[SSXS4]`, `[SSXS5]`.
 
+### Let's Encrypt: the previous at-rest key
+
+- `business/src/acme/atRestKeys.ts` (new): the row keys (`ACME_ACCOUNT_ROW`, `certificateRow`), `decodeAtRestKey`,
+  `atRestKeyPreviousOf` (the orchestrator's decoding, refused when malformed) and `atRestKeyPreviousProblems` (one
+  wording for `config-validation.js` `checkKeyRoot` and `bin/check-config.js`); `letsEncrypt:atRestKeyPrevious` joins
+  `OPTIONAL_SECRET_PATHS`.
+- `CertRenewer`: options `atRestKeyPrevious` and `writer` (default false; `AcmeOrchestrator.build` passes
+  `writer: isRenewer`). `openEnvelope` tries the key in effect then the previous one, in the envelope's version (raw
+  key for version 1, derived key and context for version 2); only a wrong key (`AtRestEncryption.decrypt` error code
+  `AUTH_FAILED`, `AT_REST_AUTH_FAILED`) moves to the next key. A certificate row opened with the previous key is
+  rewritten by a writer (with `getPlatformKv` + `replacePlatformKvIfValue` when the store has them, so a renewal
+  meanwhile is kept); every envelope of the account row under the previous key is resealed when the account row is
+  written. `resealPreviousRows()` (writer only): every `listCertificates()` row and every envelope of the account
+  row still under the previous key, whatever the core serves and whether or not the directory in use has an
+  account; run by `AcmeOrchestrator` at the renewer's start, before `reconcileAccount`. The account row is now read
+  with `getPlatformKv` and written with `replacePlatformKvIfValue` when the store has them: a row removed between
+  the read and the write is read again (a rewrite is not written back; a new account is written on the row as it is
+  now). `AtRestKeyError` (name `AtRestKeyError`, `row`, `kind`, `fix`) for a row under neither key, its fix logged
+  once per row and envelope digest; `AcmeOrchestrator` no longer logs it at every tick, and repeats a short line at
+  most once per `atRestReminderMs` (default one hour) per side (materialize, renew) and row.
+  `atRestRowsReport(platformDB, keys)` for `bin/certificates.js status`; `removeCertificateRows` (`atRestKeys.ts`)
+  for `drop`, which records what it removed when a removal stops part way. `masterAcme` decodes
+  `letsEncrypt.atRestKeyPrevious` and hands it to the build.
+- The join grant carries `letsEncrypt.atRestKeyPrevious` (secrets version 8: `Bundle.SECRETS_VERSION` and
+  `joinHandler.GRANT_SECRETS_VERSION` 8): `resolveContext` reads it (`letsEncryptAtRestKeyPrevious`, with a usable
+  `letsEncrypt.atRestKey` only; a placeholder, a value not base64 of 32 bytes or one equal to the key in effect is
+  refused), `platformSecretsOf` adds it beside `letsEncrypt.atRestKey`, `validatePlatformSecrets` accepts it in
+  secrets of version 8 only (base64 of 32 bytes, other bytes than `letsEncrypt.atRestKey`), and the joiner writes it
+  into `bootstrap-config.yml` (also in the keys checked against `override-config.yml`). A bundle of versions 1 to 7
+  never carries it: `Bundle.assemble` leaves it out, `Bundle.validate` refuses it. Tests `[ARKJ1]`-`[ARKJ5]`. The `bin/init.js`
+  configuration appendix lists it (commented out); `bin/certificates.js` is in the AGENTS.md tools list and its act
+  in docs/setup-and-administrators.md.
+- `letsEncrypt.atRestKeyPrevious` classified secret (effective configuration), never in the platform store
+  (`platformConfig/schema.ts`), in `SECRET_FINGERPRINT_KEYS`. Audit method id `admin.cli.certificates.delete`
+  (`audit/src/apiMethods/adminOps.ts`).
+- Tests: `[ARKP1]`-`[ARKP16]`, `[ARKPC1]`-`[ARKPC3]`, `[ARKCC]`, `[ARKCV]`, `[CRTC1]`-`[CRTC6]` (`[CRTC5]`,
+  `[CRTC6]`: the reseal and the conditional write on the real platform store), `[BTCF2]` (`bin/certificates.js`);
+  `[CRDIR]` and `[AREV2]` (a row under neither key is an `AtRestKeyError`), `[KYT2]`
+  (`bin/certificates.js` exempt from the key-root check: its rows are under `letsEncrypt.atRestKey`, not the root).
+
+### Cluster: join by certificate request, node certificate renewal and core removal (internals)
+
+The internals of the API section of the same name in CHANGELOG-v2.md: the bundle of version 8 and the joining side,
+the join protocol and route, the primitives (node keys, signing, the node certificate ledger), the renewal and the
+reissue, the removal, and the tests across them.
+
+**Bundle version 8 and the joining side.**
+
+- `Bundle.ts`: `BUNDLE_VERSION` 8; `assembleRequest` (version 8: `cluster.{domain, joinUrl, joinToken, ca.certPem}`,
+  `node.{id, ip, hosting, url}`, `rqlite`), `isRequestBundle`; `validate` checks a version 8 bundle as a request
+  ticket (join URL http(s) without credentials, a join token, a core id) and refuses one carrying `platformSecrets`,
+  `node.certPem` / `keyPem` or `cluster.ackUrl`; versions 1 to 7 are validated as before (`assemble` kept for them).
+  `SECRETS_VERSION` bounds `validatePlatformSecrets` (bundle versions above 7 hold no secrets; version 8 of the
+  secrets, `letsEncrypt.atRestKeyPrevious`, is a join grant's only).
+- `cliOps.newCore`: no node certificate signed at issuance; `TokenStore.mintJoin({ coreId, san: { ip, hostname } })`;
+  `Bundle.assembleRequest` with the join URL (`JOIN_PATH`); this core's secrets checked with
+  `validatePlatformSecrets` first; returns `joinUrl` and `caHandedTo`; a rollback revokes the join token
+  (`TokenStore.revokeJoin`). `nodeCertDays` is no longer an option of `newCore` (the join route reads it).
+  `handCaToServerUser` (run as root: CA directory and its regular files chowned to the owner of the token store's
+  directory; links left; nothing when not root or that owner is root), called by `newCore` and `initCaHolder` (new
+  `tokensPath` option).
+- `cliOps.revokeToken`: `TokenStore.usageByCoreId` before revoking; returns `cases` (`back-out`, `earlier-bundle`,
+  `used`, `none`) and the matching `warning` text (`REVOKE_BACKOUT`, `REVOKE_WARNING` reworded for bundles of the
+  earlier form, `REVOKE_USED`, `REVOKE_NONE`).
+- `applyBundle.stageBundle` returns `kind: 'credential'` (versions 1 to 7, unchanged) or `kind: 'request'`: the node
+  key generated in the staging directory (`NodeKey.createKeyAndRequest`), `csrPem`, `joinUrl`, and `applyGrant`
+  (`checkGrant`: certificate parses, issued and verified by the bundle's CA, subject `CN=<core id>`, matches the
+  staged key, valid now with 5 minutes of tolerance on its start, the answer's CA certificate the bundle's,
+  `secretsVersion` 1 to 8, secrets through `validatePlatformSecrets`; then CA certificate, node certificate,
+  `renewals.json` and `bootstrap-config.yml` staged). `commit` refuses a request staging without a grant, moves
+  `renewals.json` for a request join and removes a stale one for a join of the earlier form. The override-config.yml
+  check of a request bundle counts every key a grant may set. `applyBundle` (stage and commit at once) refuses a
+  version 8 bundle.
+- `renewals.json` (`RENEWALS_FILE_NAME`, `readRenewals`, `renewalsText`): `{ version: 1, keyGeneratedHere, chain }`,
+  fingerprints oldest first. `appliedBundle` accepts a node certificate other than the recorded one when the chain
+  leads from the recorded fingerprint to the one in place.
+- `consumer.consume`: for a request bundle, `checkClockAndJoin` (clock check on the join URL's origin,
+  `JoinGrant.createJoinRequest` once, the same request resent after a network error up to 3 times with
+  `joinRetryDelayMs` between, `openGrant`), then `applyGrant`, then commit; messages by case (503 and 404: token not
+  used; an answer refused or lost: token used, `new-core --replace`). `appliedIdentityCheck` handles a version 8
+  bundle (no certificate: the same core id and another file is a new join) and accepts a bundle of the earlier form
+  whose certificate is the recorded one (renewed since). `ConsumeResult.joinedCertFingerprint`; `ackResponse` null
+  for a version 8 join. Warnings about the bundle on disk worded by kind.
+- `TokenStore`: `usageByCoreId` (unused, expired and used, join and ack entries), `revokeJoin`.
+- Tests: `bootstrap-e2e.test.js` rewritten for the version 8 join (real join route, token store, CA and ledger over
+  HTTP); the earlier-form flow moved to `bootstrap-e2e-v7.test.js` with an issuer of version 7 bundles.
+- Dockerfile: `openssl` installed by name in the runtime image (kept by the autoremove of the build tools). The image
+  jobs of the CI workflow (the tag build and the manual `docker-build-check`) now assert it on the built candidate:
+  `docker run --rm --entrypoint openssl <image> version`.
+
+**The join protocol and route.**
+
+- `business/src/bootstrap/JoinGrant.ts` (new, pure): join token `<tokenId>.<secret>` (16 + 32 random bytes),
+  its MAC key and seal key (HKDF-SHA256 of the secret, salt the token id); the request MAC (HMAC-SHA256 over the
+  token id, core id, SHA-256 of the request DER, ephemeral X25519 key, time and nonce, compared in constant
+  time); the request hash (SHA-256 of the MAC input); the grant sealed with AES-256-GCM under HKDF(ECDH(issuer
+  ephemeral, joiner ephemeral) || seal key), salt and additional data the request hash (an all-zero shared secret
+  refused); `createJoinRequest` / `openGrant` for the joining side.
+- `TokenStore` join entries under `id:<tokenId>` in the same file and lock (`mintJoin`, `getJoin`, `consumeJoin`,
+  `releaseJoin`): the derived keys (never the secret), the certificate names fixed at issuance, the request that
+  used the token and the number of answers; a used token answers only that request, for 10 minutes, 4 answers at
+  most; `releaseJoin` gives a use back when signing failed. `revokeByCoreId`, `listActive` and `purge` cover them;
+  the hash entries of the ack are unchanged.
+- `business/src/bootstrap/joinHandler.ts` (new) and the route `POST /system/admin/cores/join`
+  (`system.cores.join`, table entry `auth: 'joinToken'`, declared audited without a user): checks in order (shape,
+  token entry, MAC, core id, time, used token, pre-registered row, CA usable and platform secrets valid, the
+  request's self-signature, subject and key) before the token is used, then signs through `NodeCertLedger`
+  (`kind: 'join'`) with `ClusterCA.signCsr`, the names from the token entry and `cluster.ca.nodeCertDays`; the
+  grant holds the certificate, the CA certificate, the platform secrets read at that moment (`secretsVersion` 8),
+  the rqlite ports and join addresses, the cores, the CA holder's URL.
+- `Bundle.validatePlatformSecrets` (extracted from `validate`, same messages for a bundle; the caller and field
+  path are parameters for a grant), `resolveContext.platformSecretsOf` (the platform secrets `new-core` put in a
+  bundle, now shared with the grant), `cliOps.issuingCaProblem` exported.
+
+**Primitives: node keys, signing, the node certificate ledger.**
+
+- `business/src/bootstrap/NodeKey.ts` (new): `createKeyAndRequest` (a P-256 key and a PKCS#10 request, subject
+  `CN=<core id>`, made with openssl where the key is used), `checkRequest` (one PEM block whose DER parses to the
+  end, an ECDSA SHA-2 self-signature that verifies with the request's own key, the subject exactly
+  `CN=<core id>`, the key EC P-256; parsed and verified with node `crypto`, so the result does not depend on the
+  openssl variant; returns the request DER and the SHA-256 of its public key), `certMatchesKey`,
+  `publicKeyHash`.
+- `ClusterCA.signCsr` (new): signs a checked request; the names (SAN) and extensions come from the caller, never
+  from the request; lifetime from `days` or the CA's node lifetime; a random 128-bit serial (no `ca.srl`: several
+  processes may sign at once). Returns the certificate with its serial, fingerprint, end of validity and key
+  hash. `issueNodeCert` is rebuilt on `createKeyAndRequest` + `signCsr` (same certificates, a random serial
+  instead of the serial file).
+- `business/src/bootstrap/fileLock.ts` (new): the cross-process lock and the atomic write of `TokenStore`,
+  extracted unchanged (`withFileLock`, `writeFileAtomic`); `TokenStore` uses them.
+- `business/src/bootstrap/NodeCertLedger.ts` (new, used by the join route): `node-certs.json` beside the join-token
+  store, under the same lock. Per core id, the certificates signed (fingerprint, serial, end of validity, parent
+  certificate, key hash) and a deny mark. `issue` applies one child key per parent certificate (a second key on
+  the same parent is refused as `node-cert-fork`, the same key is signed again) and refuses renewals, reissues and
+  join replays (`join-replay`, the same join request answered again) for a denied core (a first join with a token
+  minted after the deny lifts it, a replay never does), then signs and records under the lock. An entry is kept until both it and its parent
+  have expired.
+- Config `cluster.ca.nodeCertDays` (new, default 30 since the renewer below, 1 to 3650): lifetime of the node certificates the CA holder
+  signs, read by the join route (and by `bin/bootstrap.js init-ca-holder` for the CA holder's own certificate);
+  checked at boot (`checkNodeCertDays`) and by `bin/check-config.js`.
+- `ClusterCA.signCsr` hands openssl the canonical PEM of the request DER it checked, never the text it
+  was given; `NodeKey.requestPemDer` (shared by `checkRequest` and the join request's MAC) accepts base64 padding at
+  the end of the body only and refuses a body that is not canonical base64 (node and openssl decode padding inside a
+  body differently). `cliOps.handCaToServerUser` hands each CA file over by descriptor (`O_NOFOLLOW | O_NONBLOCK`
+  open, `fstat`, `fchown`), skipping anything but a regular file with one link (a hard link planted in the CA
+  directory is left as it is). `TokenStore.releaseJoin` gives a first use back in full only while no replay of the
+  same request was counted; `revokeByCoreIdWithUsage` (usage and revocation under one lock) for `revokeToken`. The
+  join handler refuses an unusable ephemeral key (`JoinGrant.grantSealer`, the key agreement done before the token
+  is used), gives the use back when sealing fails, logs an unknown token id at debug, and returns the certificate's
+  fingerprint and serial, recorded with the accepted join (`replay: true` for a replay); the route sets the record's
+  core id only once the join is accepted, so an internal error record never holds a value the caller chose. The grant key's HKDF info
+  holds both ephemeral public keys; `openGrant` reports a non-JSON grant as such. The join route answers 429 to an
+  address past 20 refused requests in 10 minutes (`routes/coreJoinBudget.ts` on `createAddressBudget`), unread and
+  not logged per request (`adminRoute` no longer logs a 429 refusal). The joining core sends the same request again
+  after a 502 or 504 from a gateway, gives a 500 and a 429 their own advice, and its default HTTP client times out
+  after 60 s and reads at most 1 MiB. `validatePlatformSecrets` requires `auth.adminAccessKey` and
+  `auth.filesReadTokenSecret` to be non-empty strings.
+
+**Renewal and reissue.**
+
+- `business/src/bootstrap/CertRenewal.ts` (new, pure): the renewal request (`createRenewalRequest`,
+  ECDSA-SHA256 by the current node key over `pryv-cert-renew-v1`, core id, SHA-256 of the request DER, fingerprint of
+  the current certificate, time, nonce and the CA holder's host), `renewalShapeProblem`, `signedForHost`, `namesOf`
+  (the names a certificate of this CA carries), `certTiming` (renewal due at 1/3 of the lifetime elapsed, warning at
+  2/3, error under 7 days), `checkReceivedCert` (the core's checks of a renewed or reissued certificate).
+- `business/src/bootstrap/certRenewHandler.ts` (new) and the route `POST /system/admin/cores/cert` (`system.cores.cert`,
+  table entry `auth: 'joinToken'` like the join: its own credential; declared audited without a user; the join
+  route's refusal budget): checks in order (shape; the current certificate's subject and validity; the signature for
+  one of this core's hosts, `nodeCertRenewer.renewalCaHosts`; the time; the CA usable; the chain to this CA; the
+  core-info row; the request) then `issueRenewal` (names from the current certificate, parent its fingerprint) through
+  `NodeCertLedger` (`kind: 'renewal'`); a `node-cert-fork` or `node-cert-superseded` refusal is logged at error
+  level (`identityRefusalLine`). The first check, before any other, is the chain of the current
+  certificate to one of the CA certificates of `storages.engines.rqlite.tls.caFile` (`trustedCa`; none without Raft
+  TLS): a refusal there is a counted 401 logged at debug, so an unauthenticated caller never reaches the 503 nor a
+  warning line; `renewContext` reads `cluster.ca.nodeCertDays` only (`nodeCertRenewer.nodeCertDaysOf`), not the whole
+  bootstrap context. `CertRenewal.caCertsOf` / `issuerAmong`: a trusted CA file of several certificates is read
+  whole (`checkReceivedCert` too).
+- `NodeCertLedger`: one live line of certificates per core id. Each entry records the root it descends
+  from and each core its live root (`root`: the certificate of its last join or reissue, kept when every entry is
+  pruned); a renewal from another root, or a second certificate unknown to the ledger for one core id, is refused as
+  `node-cert-superseded`; a join replay is refused once a later join or reissue moved the root (`rootForRenewal`,
+  `acceptsUnknownRoot`, `liveJoinOfKey`, `setLiveRoot`). A renewal keeps its certificate (public) in its entry: the
+  same key asking again for the same parent gets it back while less than a third of its lifetime has passed
+  (`repeated`), with no new signature and no new entry.
+- `business/src/bootstrap/nodeCertRenewer.ts` (new), started from `bin/master.js` (`startFromConfig`): runs when
+  `storages.engines.rqlite.tls` is the bootstrap layout (`bootstrapLayout`); status line at boot, first run 15 to 30 s
+  later, then every 12 h plus or minus an hour. `renewOnce`: finishes an interrupted install, renews when the key is not
+  recorded as generated here or at most 2/3 of the lifetime is left; `prepareNextKey` keeps `node.key.next` (0600)
+  until installed (a lost answer is asked again for the same key); signs locally on the CA holder (`issuingCaProblem`
+  null for the CA its rqlited trusts), else posts to the CA holder (`cluster.ca.url`, else the `caHolder` core-info
+  row; transport trust: the system CA store plus the cluster CA); `installNodeCert` under a lock in the TLS
+  directory: `node.crt.next` written, `renewals.json` updated (chain gains the new fingerprint, the certificate in
+  place kept before it; `keyGeneratedHere: true`), then `node.key.next` renamed to `node.key` and `node.crt.next` to
+  `node.crt` (files new: rqlited reloads on a newer modification time); `probeServedCert` reads the certificate served
+  on the Raft port (127.0.0.1, then `core.ip`), touches the files once if it is still the earlier one, then logs an
+  error; the core-info row's `nodeCertNotAfter` updated. `completeInterruptedInstall` / `interruptedInstallProblem`
+  for an install cut between its renames. `coreInfoCertFields` (`nodeCertNotAfter`, `caHolder`, `caUrl`) written by
+  `Platform.registerSelf`; `CoreInfo` declares the three fields (both platform engines store the row's JSON whole).
+- `nodeCertRenewer`: `repairBeforeStart`, called by `bin/master.js` right before it spawns rqlited
+  (guarded, never stops the boot), finishes an install cut between its renames, waiting out a lock on `node.crt` left
+  by a process killed mid-install until it is stale (`lockTimeoutMs` beyond `staleLockMs`) rather than giving up
+  after the usual 10 s, and warns with the `reissue-cert` way out when the pair in place does not match and nothing
+  can repair it; `completeInterruptedInstall` removes a left `node.crt.next` that is not of the trusted CA for this
+  core id, or that was issued before the matching pair in place. `installNodeCert` syncs the directory before and
+  after the renames (`fileLock.fsyncDir`; `writeFileAtomic` now syncs each file before its rename) and records
+  `keyGeneratedHere: true` only once the new key is in place. The CA holder URLs are tried in turn (`caHolderUrls`:
+  `cluster.ca.url`, then each `caHolder` row by id, its `caUrl` through `peerUrlProblem`), moving on at a network
+  error, 404 or 503; transport trust is `tls.getCACertificates('default')` plus the cluster CA (`defaultCaCertificates`).
+  A 401 / 403, a refusal on the CA holder itself and "no CA holder known" are warnings at once. `startFromConfig`
+  never throws. `requestCert` keeps the pair the master's renewer installed for the same new key meanwhile.
+  `cliOps.reissueCert` writes the ticket with `writeFileAtomic` (a new file, never through a link).
+- Reissue: `TokenStore` join entries of kind `reissue` (`mintJoin({ kind })`; `getJoin`, `consumeJoin`,
+  `releaseJoin` take both kinds; counted as join tokens by `usageByCoreId`); the join handler answers a reissue token
+  with `{ kind: 'reissue', certPem, caCertPem }` (no secret read or sent), through the ledger as `reissue` (refused
+  for a denied core); `cliOps.reissueCert` (one-hour token, names from the core-info row as `new-core` fixes them,
+  file 0600) and `nodeCertRenewer.requestCert` / `parseReissueTicket` behind `bin/bootstrap.js reissue-cert` and
+  `request-cert`. `NodeKey.createRequestForKey` and `isNodeKey`; `fileLock.writeFileAtomic` takes a mode.
+- `init-ca-holder` writes `renewals.json` with the CA holder's own new key (generated there). `applyBundle.checkGrant`
+  returns the grant's `caUrl` (an http(s) URL without credentials, else null), written as `cluster.ca.url` in
+  `bootstrap-config.yml`. Config `cluster.ca.url` (new, default null).
+- `cliOps.caAccessProblem` / `nodeCertRenewer.caAccessProblemOf`: a CA directory (`cluster.ca.path`) whose `ca.key`
+  or `ca.crt` the server's user cannot read (this process's access; run as root, the owner of the directory of
+  `cluster.tokens.path`, by mode bits). Said by the master at each start (`[node-cert]` error, from `startFromConfig`)
+  and by `bin/check-config.js` as a problem, with the `chown` that fixes it. Tests `[BCAH2]`, `[NCRCA]`, `[CKCA1]`.
+
+**Removal.**
+
+- `cliOps.removeCore` behind `bin/bootstrap.js remove-core` (refusals first: core id grammar,
+  `coreIdentity.reservedCoreIdProblem` (`DNS_SERVICE_NAMES`, now shared with `Platform`), this core's own id, `--ip`
+  not an IP, `issuingCaProblem`, accounts assigned by `getAllUserCores` unless `force`; then `NodeCertLedger.deny`,
+  `TokenStore.closeByCoreId` (a failure reported as `tokens.status: 'failed'`, the run then incomplete, the record
+  written), `removeRaftNode` (`/nodes?nonvoters` then `DELETE /remove` on this core's rqlite HTTP API with its
+  credentials, object or list form of `/nodes`, redirects not followed: a 3xx is `notForwarded` with the leader's
+  node id from `/nodes`; never throws, `failed` with the reason; `wasLeader` on a removal), then, only for a core
+  known to the platform (its row, a ledger entry or root, a `removed` note of an earlier run, a token entry, or the
+  Raft node), `NodeCertLedger.noteRemoved` (the id and its IPs kept on the denied entry, cleared by the join that lifts
+  the deny) then `DnsRegistration.unregisterNewCore({ evenIfJoined: true })` for the row's IP, `--ip` and the IPs
+  noted, else `rows.status: 'not-a-core'`: a run cut after the row was deleted is finished by the next one);
+  `DnsServer`'s service names are read from `coreIdentity.DNS_SERVICE_NAMES`; `repairBeforeStart` logs a warning
+  before it waits for a held lock on `node.crt`;
+  `otherCaHolders` (other `caHolder` core-info rows, named in the report); `accounts: null` reported as not checked;
+  `removeCoreRecord` (the trail record: core id, deny time, counts, step outcomes, the fingerprints and end of the
+  certificates still valid, never a token or an address) and `removeCoreReport` (the operator's lines). Trail act
+  `admin.cli.cores.removed` (`audit/src/apiMethods/adminOps.ts` `CLI_ACTS`, source `bootstrap-cli`), written through
+  `shellActTrail` (refused before anything when it cannot be written). Exit status 2: a step not done; 3: the record
+  not written.
+- `TokenStore.closeByCoreId`: unused tokens of the core revoked (every kind), used join entries closed (`closedAt`,
+  `answers` at its cap, `macKey` / `sealKey` blanked); `consumeJoin` answers `closed`, `releaseJoin` never reopens a
+  closed entry, and the join handler refuses a closed entry (or one with a blank key) before computing any MAC.
+- `NodeCertLedger.deny` is idempotent (keeps the first time, returns `{ at, already }`); `issue` takes the token's
+  mint time for a `join` (`tokenIssuedAt`, passed by the join handler from the token entry) and lifts a deny only when
+  that token was minted after it, else refuses `denied` (the order of a join in flight and `remove-core` no longer
+  matters); it reports `liftedDeny: { at }` for such a join; the join handler logs it and returns
+  `issued.removedAt`; the join route records `result.liftedRemovalAt`. `cliOps.newCore` returns `removedAt` (the CLI
+  prints it), refuses a reserved name and, unless `keepAccounts` (`--keep-accounts`), a core id with no row to which
+  accounts are assigned. A reissue answered again is `reissue-replay` (as `join-replay`: signed only while the
+  certificate first answered to that key is the live root, which it keeps). `cliOps.initCaHolder` signs the CA
+  holder's own certificate through the ledger (`kind: 'holder'`, a new live root) when the directory of
+  `cluster.tokens.path` exists, and returns `ledgerKept` when a new CA was created over an existing ledger. The join
+  handler refuses a closed token entry at debug (`TokenStore.isClosedJoin`).
+- `DnsRegistration.unregisterNewCore` gains `evenIfJoined` (default false: the existing callers are unchanged): the
+  core-info row whatever its state (refused on an engine without `deleteCoreInfo`), the core's own A record whatever it
+  points at, its IP out of `lsc` unless another core's row has it; `ip` optional with the flag.
+
+**Tests across the cluster.**
+
+- `components/api-server/test/cluster-join-mtls-seq.test.js` (new, `[CJMT]`, sequential, a few seconds): three real
+  rqlited processes over mutual TLS (`buildArgs`), the CA holder being the test core (its join and renewal routes in
+  process, a cluster CA in a temp directory, its own rqlited on the certificate `initCaHolder` wrote), the rqlite HTTP
+  API credentials required on every node (`-auth`, `-join-as`; every call and `removeCore` send them). Two cores join
+  with version 8 bundles through `consumer.consume` (key generated on the joining side, no value of the platform
+  secrets in the bundle), one as a voter and one as a non-voter, and their rqlited start on the files the join wrote;
+  writes replicate both ways, read back from each follower's own copy (`level=none`). A renewal through `POST
+  /system/admin/cores/cert` (`renewOnce`) is served by the running rqlited, same process, while writes keep
+  replicating; the same key asking again gets the same certificate; a fork and a renewal from a line a reissue
+  replaced are refused, nothing signed; `reissueCert` + `requestCert` serve a new line at once, which renews, also for
+  the CA holder's own id (its next renewal signed locally through the ledger); `removeCore` of the non-voter on the CA
+  holder while its rqlited is a follower (rqlite passes the authenticated `DELETE /remove` to the leader: seen on
+  10.1.0; the forwarding code of 10.7.5 is the same, `proxy.Remove` without `redirect`, not run here) and of the voter
+  while it is the leader; the removed cores' renewals refused by the ledger's deny (their rows put back, the refusal
+  read from the route's log). Fails without rqlited unless `SKIP_2CORE=1`, and refuses to start on a port already
+  taken; a node that exits before it is ready fails at once with its last lines; ports from 14021 shifted by the
+  checkout's rqlite port offset (`CLUSTER_JOIN_PORT_BASE` overrides). Renewals are started by marking the key as not
+  generated on the core (certificate lifetimes are whole days; the timing rule is the renewer's unit tests'). The
+  master's wiring of the renewer and sockets between the cores' APIs are not in it (the test header lists what is
+  stubbed).
+- `storages/engines/rqlite/test/rqliteProcess-cert-reload-integration.test.js` (new, `[RQCRL]`, opt-in
+  `RQLITE_CERT_RELOAD=1`, about a minute): rqlited reloads a renewed Raft TLS certificate and key at the next
+  handshake without a restart (server and client side), serves the prior pair while key and certificate are renamed
+  apart, and does not reload files older than the pair it holds (the CA file, by rqlite's source, is read only at
+  its start). Run on rqlited 10.1.0 and 10.7.5.
+
+### Bundled rqlite 10.11.1
+
+- `Dockerfile`, `storages/engines/rqlite/scripts/setup`: rqlite 10.11.1 (was 10.7.5) and its per-arch sha256
+  (amd64 `5a6c6c7a…22a2`, arm64 `83ddc20b…0ce6`, checked against the release assets). The binary is built with
+  Go 1.27.5 (10.7.5: Go 1.27.4) and `x/net` 0.65.0 (was 0.63.0); Grype reports nothing on either architecture's
+  `rqlited` (10.7.5: the Go 1.27.5 standard library advisories and `x/net` GO-2026-7051). 10.11.1 also fixes a
+  temporary-view creation by users with query-only rqlite permissions; the core's credentials file grants `all` to
+  its own user and `ready` to anyone, so it was not exposed.
+- Behaviour changes between 10.7.5 and 10.11.1, none touching what the core uses: `ATTACH`, `VACUUM INTO`,
+  `PRAGMA optimize` and `query_only` changes refused; pprof off unless `-http-pprof`; time and random functions and
+  automatic row ids made identical on every node (the platform SQL uses none of them); the leader's automatic
+  `ANALYZE` (every 24 h) and `VACUUM` (off by default) sent through the Raft log as ordinary writes; given file paths
+  and the TLS certificate / key pair checked at start; node metrics kept in a new `metrics` entry of the data dir.
+- `rqliteProcess.ts` `isRqlitedEntry`: `metrics` is one of rqlited's own entries (cleared with an incomplete join);
+  `just clean-test-data` wipes it too. Test `[DLJNE]` covers it.
+- Operators of existing platforms: no data-directory step in either direction. Upgrade one core at a time, the
+  non-voters first and the leader last, checking each core (`/status` version and role, the leader's
+  `/nodes?nonvoters`, `integrity_check` and the `keyValue` count with `level=none`); roll back in the same order on
+  the previous binary or image. Numbered steps in INSTALL.md ("From 10.7.5 to 10.11.1"). Native installs replace
+  `bin-ext/rqlited` themselves (`scripts/setup` never replaces an existing binary).
+- Checked on Linux (x86_64) with the release binaries: the rqlite engine suite and the two-core suites, and a
+  cluster of three voters and a non-voter with Raft mutual TLS and enforced credentials upgraded one node at a time
+  from 10.7.5 to 10.11.1 and rolled back the same way (snapshots in both directions, a 10.7.5 follower applying the
+  `ANALYZE` of a 10.11.1 leader, a kill and restart), plus a single node moved between the two versions after a
+  clean stop and after a kill.
+
 ### PostgreSQL: a cheaper stream-filter probe
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: the probe of a paged events read with a stream
@@ -61,8 +378,16 @@ no new configuration key.
   decision only picks the plan. Tests [PGPC1]-[PGPC8].
 - The probe's statements run in one transaction with `SET LOCAL jit = off`: with a long stream list the per-row
   `EXISTS` is costed above the JIT thresholds (PostgreSQL defaults), and the compilation took 100-250 ms for a few
-  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). The page read keeps
-  the server's setting. Test [PGPC9].
+  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). Test [PGPC9].
+- A stream list checked event by event (the probe's slice, the per-event `EXISTS`, and every `not` list) is now a
+  filter on the event's own links, `(es.stream_id || '') = ANY($n::text[])`, instead of `es.stream_id IN (...)`.
+  With `IN`, PostgreSQL 18 put the list into the index condition of `event_streams_pkey` and prepared it again at
+  each of the up to 1000 rescans: 2.2-11.9 s for a 1721-stream list where the filter form takes 5.7 ms (probe) and
+  13 ms (page read). The expression keeps the list out of the index search; the event's few links are read by
+  `(user_id, event_id)` and compared to the list hashed once. The joined form (a list with few links) keeps `IN`,
+  where the index search by stream is what makes it cheap. Cursor reads (`queryIterable`, the streamed events
+  reads) run with `SET LOCAL jit = off` too, for the same JIT cost as the probe. Results are unchanged. Tests
+  [PGSF12], [PGSF13].
 
 ### externals: server waits that explain a timeout
 
@@ -202,6 +527,11 @@ no new configuration key.
   (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
+
+### Portal default version 0.17.1
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.17.1 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow.
 
 ## 2.0.0-rc.113 - 2026-12-27
 

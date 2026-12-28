@@ -39,6 +39,7 @@ import type { EncodableAnswer, MxRecord, CaaRecord, SoaOverride } from './record
 import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer.ts';
 import { ResponseRateLimiter, LookupMissBudget, readRrlConfig, networkOf } from './responseRateLimit.ts';
 import { issuerLabelUnderDomain } from 'oauth2/src/issuerHost.ts';
+import { DNS_SERVICE_NAMES } from 'platform/src/coreIdentity.ts';
 const require = createRequire(import.meta.url);
 
 const dns2 = require('dns2');
@@ -66,8 +67,10 @@ const START_RETRY_INTERVAL_MS = 1000;
  * Operators keep full control over non-reserved names via
  * `dns.staticEntries` (e.g. `sw`, `mail`, vanity subdomains).
  *
+ * The list no core id may take (`coreIdentity.ts`), without `lsc`, which is
+ * answered on its own (cluster discovery).
  */
-const RESERVED_SERVICE_NAMES = ['reg', 'access', 'mfa'];
+const RESERVED_SERVICE_NAMES = DNS_SERVICE_NAMES.filter((name) => name !== 'lsc');
 
 /**
  * TCP connections that stay idle this long are dropped (RFC 7766 section 6.2.3

@@ -22,6 +22,8 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const ClusterCA = require('../../src/bootstrap/ClusterCA.ts').default;
+const { nodeCertDaysProblem, nodeCertDaysFromConfig } = require('../../src/bootstrap/ClusterCA.ts');
+const NodeKey = require('../../src/bootstrap/NodeKey.ts');
 
 describe('[CLUSTERCA] ClusterCA', function () {
   this.timeout(20_000);
@@ -243,6 +245,157 @@ describe('[CLUSTERCA] ClusterCA', function () {
       // openssl rounds to the nearest day; allow ±1 day slack
       assert(Math.abs(caLifetimeDays - 7) <= 1, `CA lifetime ${caLifetimeDays}`);
       assert(Math.abs(nodeLifetimeDays - 3) <= 1, `Node lifetime ${nodeLifetimeDays}`);
+    });
+  });
+
+  describe('[CLSG] signCsr()', () => {
+    const lifetimeDays = (pem) => {
+      const x = new crypto.X509Certificate(pem);
+      return (Date.parse(x.validTo) - Date.parse(x.validFrom)) / 86_400_000;
+    };
+
+    it('[CLSG1] signs a request made elsewhere: the certificate is for the requester\'s key, issued by the CA, CN=<coreId>', () => {
+      const ca = holder();
+      const joiner = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      const issued = ca.signCsr({ csrPem: joiner.csrPem, coreId: 'core-b', ip: '10.0.0.5', hostname: 'core-b.mc.example.com' });
+      const x509 = new crypto.X509Certificate(issued.certPem);
+      const caX509 = new crypto.X509Certificate(ca.getCACertPem());
+      assert.equal(NodeKey.certMatchesKey(issued.certPem, joiner.keyPem), true);
+      assert.equal(x509.checkIssued(caX509), true);
+      assert.equal(x509.verify(caX509.publicKey), true);
+      assert.equal(x509.subject, 'CN=core-b');
+      assert.equal(x509.subjectAltName, 'DNS:core-b, DNS:core-b.mc.example.com, IP Address:10.0.0.5');
+      assert.equal(issued.fingerprint, x509.fingerprint256);
+      assert.equal(issued.serial, x509.serialNumber);
+      assert.equal(issued.notAfter, Date.parse(x509.validTo));
+      assert.equal(issued.keyHash, NodeKey.checkRequest(joiner.csrPem, { coreId: 'core-b' }).keyHash);
+    });
+
+    // Mutation caught: the extensions of the request copied into the certificate (`-copy_extensions`).
+    it('[CLSG2] the names and extensions come from the caller, never from the request', () => {
+      const ca = holder();
+      const keyPath = path.join(tmpDir, 'evil.key');
+      execFileSync('openssl', ['ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', keyPath], { stdio: 'pipe' });
+      const csrPem = execFileSync('openssl', ['req', '-new', '-key', keyPath, '-subj', '/CN=core-b',
+        '-addext', 'subjectAltName = DNS:evil.example, IP:192.0.2.66', '-addext', 'basicConstraints = critical, CA:TRUE',
+        '-addext', 'crlDistributionPoints = URI:http://evil.example/crl'], { stdio: 'pipe' }).toString();
+      const { certPem } = ca.signCsr({ csrPem, coreId: 'core-b' });
+      const x509 = new crypto.X509Certificate(certPem);
+      assert.equal(x509.subjectAltName, 'DNS:core-b');
+      assert.equal(x509.ca, false);
+      const t = execFileSync('openssl', ['x509', '-noout', '-text'], { input: certPem }).toString();
+      assert.doesNotMatch(t, /evil|CRL Distribution/);
+    });
+
+    // Mutation caught: signCsr without the request check.
+    it('[CLSG3] refuses a request for another core id, or not self-signed, and writes nothing', () => {
+      const ca = holder();
+      const other = NodeKey.createKeyAndRequest({ coreId: 'core-c' });
+      assert.throws(() => ca.signCsr({ csrPem: other.csrPem, coreId: 'core-b' }), /certificate request refused \(subject\)/);
+      assert.throws(() => ca.signCsr({ csrPem: 'garbage', coreId: 'core-b' }), /certificate request refused \(malformed\)/);
+      assert.deepEqual(fs.readdirSync(tmpDir).sort(), ['ca.crt', 'ca.key']);
+    });
+
+    it('[CLSG4] refuses invalid names, and never creates a CA', () => {
+      const ca = holder();
+      const { csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      assert.throws(() => ca.signCsr({ csrPem, coreId: 'core-b', hostname: 'x\nDNS:evil' }), /signCsr: invalid hostname/);
+      assert.throws(() => ca.signCsr({ csrPem, coreId: 'core-b', ip: '10.0.0.5, DNS:evil' }), /signCsr: invalid ip/);
+      const empty = new ClusterCA({ dir: path.join(tmpDir, 'none') });
+      assert.throws(() => empty.signCsr({ csrPem, coreId: 'core-b' }), /signCsr: no cluster CA/);
+      assert.equal(fs.existsSync(path.join(tmpDir, 'none')), false);
+    });
+
+    it('[CLSG5] lifetime: `days` when given, else nodeValidityDays; an unusable value is refused', () => {
+      const ca = new ClusterCA({ dir: tmpDir, nodeValidityDays: 30 });
+      ca.ensure();
+      const { csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      assert.ok(Math.abs(lifetimeDays(ca.signCsr({ csrPem, coreId: 'core-b' }).certPem) - 30) <= 1);
+      assert.ok(Math.abs(lifetimeDays(ca.signCsr({ csrPem, coreId: 'core-b', days: 7 }).certPem) - 7) <= 1);
+      assert.ok(Math.abs(lifetimeDays(ca.issueNodeCert({ coreId: 'core-b' }).certPem) - 30) <= 1, 'issueNodeCert uses it too');
+      for (const days of [0, -3, 1.5, 4000]) {
+        assert.throws(() => ca.signCsr({ csrPem, coreId: 'core-b', days }), /nodeCertDays must be a whole number/, String(days));
+      }
+    });
+
+    // Mutation caught: a fixed serial.
+    it('[CLSG6] random serial numbers of up to 128 bits, no serial file', () => {
+      const ca = holder();
+      const { csrPem } = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      const serials = new Set();
+      for (let i = 0; i < 4; i++) serials.add(ca.signCsr({ csrPem, coreId: 'core-b' }).serial);
+      assert.equal(serials.size, 4);
+      for (const s of serials) {
+        const n = BigInt('0x' + s);
+        assert.ok(n > 0n && n < (1n << 128n), s);
+      }
+      assert.equal(fs.existsSync(path.join(tmpDir, 'ca.srl')), false);
+    });
+
+    // Mutation caught: openssl handed the request text as received instead of the checked DER.
+    it('[CLSG7] openssl signs the canonical PEM of the DER that was checked, never the text it was given', () => {
+      const ca = holder();
+      const joiner = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      // The same request, written otherwise: CRLF line breaks, one line for the body.
+      const der = NodeKey.checkRequest(joiner.csrPem, { coreId: 'core-b' }).der;
+      const given = '-----BEGIN CERTIFICATE REQUEST-----\r\n' + der.toString('base64') + '\r\n-----END CERTIFICATE REQUEST-----\r\n';
+      // An `openssl` first on the PATH that keeps a copy of the request handed to `x509 -req`, then runs the real one.
+      const real = execFileSync('sh', ['-c', 'command -v openssl']).toString().trim();
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-fake-openssl-'));
+      const capture = path.join(binDir, 'captured.csr');
+      fs.writeFileSync(path.join(binDir, 'openssl'), [
+        '#!/bin/sh',
+        'if [ "$1" = "x509" ]; then prev=""; for a in "$@"; do [ "$prev" = "-in" ] && cp "$a" "$PRYV_TEST_OPENSSL_CAPTURE"; prev="$a"; done; fi',
+        `exec ${JSON.stringify(real)} "$@"`,
+        ''
+      ].join('\n'), { mode: 0o755 });
+      const savedPath = process.env.PATH;
+      process.env.PATH = binDir + path.delimiter + savedPath;
+      process.env.PRYV_TEST_OPENSSL_CAPTURE = capture;
+      let issued;
+      try {
+        issued = ca.signCsr({ csrPem: given, coreId: 'core-b' });
+      } finally {
+        process.env.PATH = savedPath;
+        delete process.env.PRYV_TEST_OPENSSL_CAPTURE;
+      }
+      try {
+        const handed = fs.readFileSync(capture, 'utf8');
+        assert.equal(handed, NodeKey.requestPemOf(der));
+        assert.notEqual(handed, given);
+        assert.equal(NodeKey.certMatchesKey(issued.certPem, joiner.keyPem), true);
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[CLND] cluster.ca.nodeCertDays', () => {
+    it('[CLND1] unset is 30; a whole number of days from 1 to 3650 (or its digits); anything else is a problem', () => {
+      assert.equal(nodeCertDaysFromConfig(undefined), 30);
+      assert.equal(nodeCertDaysFromConfig(null), 30);
+      assert.equal(nodeCertDaysFromConfig(365), 365);
+      assert.equal(nodeCertDaysFromConfig('90'), 90);
+      assert.equal(nodeCertDaysProblem(3650), null);
+      assert.equal(nodeCertDaysProblem(1), null);
+      for (const bad of [0, 3651, -1, 2.5, 'x', '30d', true, {}]) {
+        assert.match(nodeCertDaysProblem(bad), /cluster\.ca\.nodeCertDays must be a whole number of days from 1 to 3650/, String(bad));
+        assert.throws(() => nodeCertDaysFromConfig(bad), /nodeCertDays/);
+      }
+    });
+
+    it('[CLND2] the boot\'s config check reports an unusable value, and only that', () => {
+      const { checkNodeCertDays } = require('../../../../config/plugins/config-validation.js');
+      const run = (value) => {
+        const problems = [];
+        checkNodeCertDays({ get: (key) => key === 'cluster:ca:nodeCertDays' ? value : undefined }, problems);
+        return problems;
+      };
+      assert.deepEqual(run(undefined), []);
+      assert.deepEqual(run(30), []);
+      const [problem] = run(0);
+      assert.deepEqual(problem.path, ['cluster', 'ca', 'nodeCertDays']);
+      assert.match(problem.message, /from 1 to 3650/);
     });
   });
 });

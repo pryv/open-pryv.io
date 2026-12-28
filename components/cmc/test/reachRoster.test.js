@@ -227,4 +227,116 @@ describe('[CMCRRO] cmc relationship reach: ids and roster', () => {
     const plain = await R.reachAuthorityOf(caller({ permissions: [{ streamId: SCOPE_A, level: 'read' }, REACH] }), { readAccess: async () => null });
     assert.equal(plain.principal.key, 'access:caller-1');
   });
+
+  it('[CRIDU] one relationship by its record event: the record checks, the launch restriction, nothing read nor created for a record the caller does not read, reach from the live access', async () => {
+    const idOf = (c) => 'cmcrl_' + c.repeat(32);
+    const lookupRecord = (extra = {}, content = {}) => {
+      const r = record(SCOPE_A, ALICE, content);
+      return { ...r, id: idOf('a'), ...extra };
+    };
+    // the record checks: the roster's, then the id and the record's own scope stream
+    const good = lookupRecord();
+    assert.ok(R.recordOfEvent(good) != null);
+    assert.ok(R.lookupRecordOf(good) != null);
+    const rejected = {
+      'another type': lookupRecord({ type: 'note/txt' }),
+      deleted: lookupRecord({ deleted: 1 }),
+      'a deletion record': { id: idOf('a'), deleted: 1 },
+      'no content': lookupRecord({ content: null }),
+      membership: lookupRecord({}, { membership: true }),
+      'no scope': lookupRecord({}, { scopeStreamId: undefined }),
+      'no counterparty': lookupRecord({}, { counterparty: null }),
+      'a counterparty without host': lookupRecord({}, { counterparty: { username: 'alice' } }),
+      'no id': lookupRecord({ id: 7 }),
+    };
+    for (const [label, e] of Object.entries(rejected)) {
+      assert.equal(R.recordOfEvent(e), null, label);
+      assert.equal(R.lookupRecordOf(e), null, label);
+    }
+    assert.ok(R.recordOfEvent(lookupRecord({ id: 'rec-x' })) != null, 'the roster keeps its own checks');
+    assert.equal(R.lookupRecordOf(lookupRecord({ id: 'rec-x' })), null, 'not a record id');
+    assert.equal(R.lookupRecordOf(lookupRecord({ streamIds: [SCOPE_B] })), null, 'not on its own scope stream');
+    assert.equal(R.lookupRecordOf(lookupRecord({ streamIds: null })), null, 'no streams');
+    assert.ok(R.lookupRecordOf(lookupRecord({ streamIds: [SCOPE_B, SCOPE_A] })) != null, 'on its scope stream among others');
+
+    // the launch restriction: absent or null, none; a reach id, that one; anything else, nothing
+    const pid = 'p' + 'a'.repeat(26);
+    const launchOf = (launch) => R.launchRestrictionOf({ clientData: { oauth: { launch } } });
+    assert.deepEqual(R.launchRestrictionOf({}), { restricted: false, id: null });
+    assert.deepEqual(R.launchRestrictionOf({ clientData: { oauth: null } }), { restricted: false, id: null });
+    assert.deepEqual(launchOf(undefined), { restricted: false, id: null });
+    assert.deepEqual(launchOf(null), { restricted: false, id: null });
+    assert.deepEqual(launchOf({ context: 1 }), { restricted: false, id: null });
+    assert.deepEqual(launchOf({ reach: null }), { restricted: false, id: null });
+    assert.deepEqual(launchOf({ reach: { id: pid } }), { restricted: true, id: pid });
+    for (const reach of [{}, { id: '' }, { id: 'bad' }, { id: 7 }, 'p', true]) {
+      assert.deepEqual(launchOf({ reach }), { restricted: true, id: null }, JSON.stringify(reach));
+    }
+
+    // lookupEntry: nothing read nor created before the record is read by the caller
+    const spyMall = (events, accesses = []) => {
+      const mall = fakeMall({ invites: events, accesses });
+      const calls = { accesses: 0, creates: 0 };
+      const get = mall.accesses.get;
+      mall.accesses.get = async (...args) => { calls.accesses++; return get(...args); };
+      const create = mall.events.create;
+      mall.events.create = async (...args) => { calls.creates++; return create(...args); };
+      return { mall, calls };
+    };
+    const none = { restricted: false, id: null };
+    const ev = lookupRecord();
+    for (const [label, canRead] of [['not readable', async () => false], ['readable', async () => true]]) {
+      const { mall, calls } = spyMall({ [ev.id]: ev });
+      const entry = await R.lookupEntry({ mall, canRead }, 'u1', ev.id, none);
+      if (label === 'not readable') {
+        assert.equal(entry, null);
+        assert.deepEqual(calls, { accesses: 0, creates: 0 }, 'no accesses read, no key created');
+      } else {
+        assert.deepEqual(Object.keys(entry).sort(), ['id', 'reach', 'sameCore', 'scope']);
+        assert.equal(entry.reach, true);
+        assert.equal(calls.creates, 1, 'the key, once every check passed');
+      }
+    }
+    // unknown id, no reach: null, no key
+    {
+      const noReach = lookupRecord({}, { features: { reach: false } });
+      const { mall, calls } = spyMall({ [noReach.id]: noReach });
+      assert.equal(await R.lookupEntry({ mall, canRead: async () => true }, 'u1', idOf('b'), none), null);
+      assert.equal(await R.lookupEntry({ mall, canRead: async () => true }, 'u1', noReach.id, none), null);
+      assert.equal(calls.creates, 0);
+    }
+    // reach from the live requester-side access, as the roster: access and record diverge
+    {
+      const recordOn = lookupRecord();
+      const recordOff = lookupRecord({ id: idOf('c') }, { features: { reach: false } });
+      const off = await R.lookupEntry({ mall: fakeMall({ invites: { [recordOn.id]: recordOn }, accesses: [relationship(SCOPE_A, ALICE, { reach: false })] }), canRead: async () => true }, 'u1', recordOn.id, none);
+      assert.equal(off, null, 'the access says no reach');
+      const on = await R.lookupEntry({ mall: fakeMall({ invites: { [recordOff.id]: recordOff }, accesses: [relationship(SCOPE_A, ALICE, { reach: true })] }), canRead: async () => true }, 'u1', recordOff.id, none);
+      assert.ok(on != null, 'the access says reach');
+    }
+    // the same ids as the roster; sameCore from the resolver; a foreign host is not same-core
+    {
+      const a = lookupRecord();
+      const b = { ...record(SCOPE_A, BOB), id: idOf('d') };
+      const mall = fakeMall({ records: [a, b], invites: { [a.id]: a, [b.id]: b } });
+      const resolver = (cp) => cp.host === 'pryv.example.com';
+      const page = await R.buildRoster({ mall, isLocalCounterparty: resolver }, 'u1', await R.reachAuthorityOf(caller({ personal: true }), { readAccess: async () => null }));
+      const ea = await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', a.id, none);
+      const eb = await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', b.id, none);
+      assert.deepEqual(ea, { id: page.entries[0].id, scope: page.entries[0].scope, reach: true, sameCore: true });
+      assert.deepEqual(eb, { id: page.entries[1].id, scope: page.entries[1].scope, reach: true, sameCore: false });
+      // the launch restriction
+      assert.deepEqual(await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', a.id, { restricted: true, id: ea.id }), ea);
+      assert.equal(await R.lookupEntry({ mall, canRead: async () => true }, 'u1', a.id, { restricted: true, id: eb.id }), null);
+      assert.equal(await R.lookupEntry({ mall, canRead: async () => true }, 'u1', a.id, { restricted: true, id: null }), null);
+      // an event stored under another id than the one asked
+      const elsewhere = fakeMall({ invites: { [idOf('e')]: a } });
+      assert.equal(await R.lookupEntry({ mall: elsewhere, canRead: async () => true }, 'u1', idOf('e'), none), null);
+      // a host that cannot be slugified: null, no key
+      const odd = { ...lookupRecord({ id: idOf('f') }), content: { ...a.content, counterparty: { username: 'x', host: '' } } };
+      const { mall: oddMall, calls } = spyMall({ [odd.id]: odd });
+      assert.equal(await R.lookupEntry({ mall: oddMall, canRead: async () => true }, 'u1', odd.id, none), null);
+      assert.equal(calls.creates, 0);
+    }
+  });
 });

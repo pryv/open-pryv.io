@@ -255,7 +255,7 @@ describe('[AUG] accesses usage for the owner', function () {
     // Administration records and /system acts (an access never calls them, so no
     // access usage counts them): `other`, the shared rules unchanged.
     const ON_PURPOSE = ['account.restored', 'admin.role.granted', 'admin.role.revoked', 'admin.act', 'account.readByAdmin',
-      'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack', 'system.audit.read',
+      'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack', 'system.cores.join', 'system.cores.cert', 'system.audit.read',
       'system.dnsZone.refresh', 'system.platformConfig.history', 'system.platformConfig.validate', 'system.platformConfig.seed', 'system.mailTemplates.validate',
       'system.coreWorkers.restart',
       // the rows of one core, as the platform rows above
@@ -288,6 +288,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.keys.envelopesRekeyed',
       // the telemetry headers written by the shell tool with --force during a declared change of the key root
       'admin.cli.observability.headersForced',
+      // a core taken out of the cluster by the bootstrap tool on the CA holder
+      'admin.cli.cores.removed',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',
       // the OpenID Connect signing keys of the platform: the rotation acts, over /system and by the shell tool
@@ -302,9 +304,9 @@ describe('[AUG] accesses usage for the owner', function () {
       // a suspension before the erasure: set and lifted by the sweep (no access
       // calls them), and lifted by the holder from the suspended screen
       'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate',
-      // relationship reach: the roster and the mint (the rules are shared with the account app; kept unchanged),
-      // and the mint's audit rows (no access calls them)
-      'cmc.reachRoster', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
+      // relationship reach: the roster, the ids of one relationship and the mint (the rules are shared with the
+      // account app; kept unchanged), and the mint's audit rows (no access calls them)
+      'cmc.reachRoster', 'cmc.reachId', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

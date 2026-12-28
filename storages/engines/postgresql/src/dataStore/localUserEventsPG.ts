@@ -51,6 +51,16 @@ interface DbLike {
 
 /** Rows read per cursor round trip by the streamed reads. */
 const STREAM_BATCH_SIZE = 1000;
+
+/**
+ * A stream list checked once per event, followed by the array parameter and `)`:
+ * `es.stream_id = ANY($n)` puts the list into the index search of
+ * `event_streams` (user_id, event_id, stream_id), which prepares the whole list
+ * again for every event looked up (seconds per page for a list of a thousand
+ * streams). As an expression the list is a filter on the event's few links,
+ * hashed by PostgreSQL: microseconds per event, whatever its length.
+ */
+const STREAM_LIST_FILTER = "(es.stream_id || '') = ANY(";
 interface EventsFileStorageLike {
   removeAllForEvent: (userId: string, eventId: string) => Promise<void>;
   removeAllForUser: (userId: string) => Promise<void>;
@@ -954,7 +964,7 @@ async function measureStreamFilters (t: EventTables, db: DbLike, userId: string,
     if (await links(fewLinks) < fewLinks) continue;
     const res = await db.query(
       `SELECT count(*)::int AS sliced, count(*) FILTER (WHERE ${matchConditions.join(' AND ')} AND EXISTS (SELECT 1 FROM ${t.eventStreams} es ` +
-      `WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id = ANY(${listParam}::text[])))::int AS hits FROM (${slice}) e`,
+      `WHERE es.user_id = e.user_id AND es.event_id = e.id AND ${STREAM_LIST_FILTER}${listParam}::text[])))::int AS hits FROM (${slice}) e`,
       [...params, any]);
     const sliced = Number(res.rows[0]?.sliced ?? 0);
     const hits = Number(res.rows[0]?.hits ?? 0);
@@ -1190,23 +1200,29 @@ function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterIt
 
     for (const item of streamQuery) {
       if (item.any && item.any.length > 0 && !item.any.includes('*')) {
-        const placeholders = item.any.map((sid: string) => {
-          params.push(sid);
-          return `$${idx++}`;
-        });
-        // `OFFSET 0` keeps the subquery from being turned into a join: the
-        // link is then looked up for each event read (see streamFiltersCheckedPerEvent).
-        andParts.push(
-          `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')})${perEvent.has(item.any) ? ' OFFSET 0' : ''})`
-        );
+        if (perEvent.has(item.any)) {
+          // Checked for each event read (see streamFiltersCheckedPerEvent):
+          // `OFFSET 0` keeps the subquery from being turned into a join, and the
+          // list is a filter (`STREAM_LIST_FILTER`), not part of the index search.
+          params.push(item.any);
+          andParts.push(
+            `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND ${STREAM_LIST_FILTER}$${idx++}::text[]) OFFSET 0)`
+          );
+        } else {
+          const placeholders = item.any.map((sid: string) => {
+            params.push(sid);
+            return `$${idx++}`;
+          });
+          andParts.push(
+            `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
+          );
+        }
       }
       if (item.not && item.not.length > 0) {
-        const placeholders = item.not.map((sid: string) => {
-          params.push(sid);
-          return `$${idx++}`;
-        });
+        // Looked up by event: the list is a filter (`STREAM_LIST_FILTER`).
+        params.push(item.not);
         andParts.push(
-          `NOT EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
+          `NOT EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND ${STREAM_LIST_FILTER}$${idx++}::text[]))`
         );
       }
     }

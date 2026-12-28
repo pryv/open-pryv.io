@@ -5,13 +5,16 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import { withFileLock, writeFileAtomic } from './fileLock.ts';
+import { newJoinToken, deriveTokenKeys, isTokenId } from './JoinGrant.ts';
 const require = createRequire(import.meta.url);
 /**
  * One-time join-token lifecycle.
  *
- * Tokens are minted by the bootstrap CLI on the issuing core and consumed
- * by that same core's ack endpoint when the new core calls back to confirm
- * it has joined. Scope is single-core: tokens are stored in a
+ * Tokens are minted by the bootstrap CLI on the issuing core (the CA holder)
+ * and used by that same core's join route (`mintJoin` / `consumeJoin`, the
+ * token of a version 8 bundle) or, for a bundle of the earlier form, its ack
+ * route (`mint` / `consume`). Scope is single-core: tokens are stored in a
  * local JSON file on the issuing core's filesystem, the same machine that
  * already holds the cluster CA private key (see ClusterCA.ts). No need to
  * put them in PlatformDB: they're never verified anywhere else.
@@ -28,9 +31,22 @@ const require = createRequire(import.meta.url);
  *         "consumerIp": null | "1.2.3.4",
  *         "certFingerprint": "AA:BB:..."   (node cert shipped with the token)
  *       },
+ *       "id:<tokenId>": {                  (a join by certificate request, `mintJoin`)
+ *         "kind": "join" | "reissue", "coreId", "issuedAt", "expiresAt", "consumedAt", "consumerIp",
+ *         "macKey", "sealKey",             (base64, derived from the token's secret, see JoinGrant.ts)
+ *         "san": { "ip", "hostname" },     (names of the certificate, fixed at issuance)
+ *         "requestHash": null | "<hex>",   (the request that used the token)
+ *         "answers": 0,                    (answers given to that request: first + retries)
+ *         "closedAt": <epoch ms>           (only once closed by `closeByCoreId`: keys blanked, answers nothing)
+ *       },
  *       ...
  *     }
  *   }
+ *
+ * A join entry holds keys equivalent to its token: the file stays 0600 on
+ * the CA holder, which already holds the CA key and every platform secret.
+ * A release that predates join entries never matches their keys (it hashes
+ * the raw token), so it keeps reading the file.
  *
  * Writes are atomic (write to tmp + rename). Each operation that writes is a
  * synchronous read-modify-write, so it is not interleaved within one
@@ -41,14 +57,11 @@ const require = createRequire(import.meta.url);
  */
 
 const fs = require('node:fs');
-const path = require('node:path');
 const crypto = require('node:crypto');
 
 const STORE_VERSION = 1;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
 const RAW_TOKEN_BYTES = 32;
-// A synchronous pause while another process holds the lock.
-const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
 
 interface TokenEntry {
   coreId: string;
@@ -58,6 +71,57 @@ interface TokenEntry {
   consumerIp: string | null;
   certFingerprint?: string;
 }
+
+/**
+ * An entry of a join by certificate request (key `id:<tokenId>`). Kind
+ * `join`: a version 8 bundle's token (the answer carries the certificate and
+ * the platform secrets). Kind `reissue`: a token of `bin/bootstrap.js
+ * reissue-cert`, for a core already joined whose certificate cannot be
+ * renewed (the answer carries a certificate only).
+ */
+export interface JoinTokenEntry extends TokenEntry {
+  kind: JoinTokenKind;
+  /** base64 of the token's MAC key (`JoinGrant.deriveTokenKeys`). */
+  macKey: string;
+  /** base64 of the token's seal key. */
+  sealKey: string;
+  /** The names the certificate will carry, fixed at issuance. */
+  san: { ip: string | null; hostname: string | null };
+  /** Hash of the request that used the token (`JoinGrant.requestHash`), set at consumption. */
+  requestHash: string | null;
+  /** How many answers were given for that request (the first, then the joining core's retries). */
+  answers: number;
+  /**
+   * Set by `closeByCoreId` (`bin/bootstrap.js remove-core`) on a used entry:
+   * the token answers nothing any more, not even its own request again, and
+   * its keys are blanked. Absent on an entry never closed.
+   */
+  closedAt?: number | null;
+}
+
+export type JoinTokenKind = 'join' | 'reissue';
+
+/** Whether a store entry is a join entry (of either kind). */
+function isJoinEntry (entry: TokenEntry | undefined): entry is JoinTokenEntry {
+  const kind = (entry as { kind?: unknown } | undefined)?.kind;
+  return kind === 'join' || kind === 'reissue';
+}
+
+export type JoinConsumeResult =
+  | { ok: true; replay: boolean }
+  | { ok: false; reason: 'unknown' | 'expired' | 'already-consumed' | 'answer-limit' | 'closed' };
+
+/** Whether a join entry was closed (`closeByCoreId`): it answers nothing, whatever its keys. */
+function isClosedJoin (entry: JoinTokenEntry): boolean {
+  return entry.closedAt != null || entry.macKey === '' || entry.sealKey === '';
+}
+
+/** Key of a join entry in the store; a hash key (64 hex characters) never starts so. */
+const JOIN_KEY_PREFIX = 'id:';
+/** A used join token answers the same request again for this long (a lost answer retried). */
+const JOIN_REPLAY_WINDOW_MS = 10 * 60 * 1000;
+/** Answers to one request: the first and three retries. */
+const JOIN_MAX_ANSWERS = 4;
 
 interface StoreData {
   version: number;
@@ -167,6 +231,126 @@ class TokenStore {
   }
 
   /**
+   * Mint a token for a join by certificate request. Stored under
+   * `id:<tokenId>` with the token's MAC and seal keys (never the secret) and
+   * the names its certificate will carry. Returns the token
+   * (`<tokenId>.<secret>`, for the bundle only) with its id and times.
+   *
+   * @param opts.coreId
+   * @param [opts.san] - `{ ip, hostname }` of the certificate
+   * @param [opts.ttlMs=24h]
+   * @param [opts.kind='join'] - `reissue` for a certificate only (see `JoinTokenEntry`)
+   * @param [opts.now=Date.now()]
+   */
+  mintJoin ({ coreId, san = { ip: null, hostname: null }, ttlMs = DEFAULT_TTL_MS, kind = 'join', now = Date.now() }: { coreId: string; san?: { ip?: string | null; hostname?: string | null }; ttlMs?: number; kind?: JoinTokenKind; now?: number }) {
+    if (!coreId) throw new Error('TokenStore.mintJoin: coreId is required');
+    if (kind !== 'join' && kind !== 'reissue') throw new Error('TokenStore.mintJoin: kind must be join or reissue');
+    if (!(Number.isInteger(ttlMs) && ttlMs > 0)) {
+      throw new Error('TokenStore.mintJoin: ttlMs must be a positive integer');
+    }
+    const { tokenId, secret, token } = newJoinToken();
+    const { macKey, sealKey } = deriveTokenKeys(tokenId, secret);
+    const entry: JoinTokenEntry = {
+      kind,
+      coreId,
+      issuedAt: now,
+      expiresAt: now + ttlMs,
+      consumedAt: null,
+      consumerIp: null,
+      macKey: macKey.toString('base64'),
+      sealKey: sealKey.toString('base64'),
+      san: { ip: san.ip ?? null, hostname: san.hostname ?? null },
+      requestHash: null,
+      answers: 0
+    };
+    this._locked(() => {
+      const store = this._load();
+      store.tokens[JOIN_KEY_PREFIX + tokenId] = entry;
+      this._save(store);
+    });
+    return { token, tokenId, coreId, issuedAt: entry.issuedAt, expiresAt: entry.expiresAt };
+  }
+
+  /** The join entry of `tokenId` (consumed or expired included), or null. Reads only. */
+  getJoin (tokenId: string): JoinTokenEntry | null {
+    if (!isTokenId(tokenId)) return null;
+    const entry = this._load().tokens[JOIN_KEY_PREFIX + tokenId];
+    return isJoinEntry(entry) ? entry : null;
+  }
+
+  /**
+   * Use a join token for the request `requestHash`, under the lock. A token
+   * not used yet is consumed (time, address and request recorded). A token
+   * already used answers again only the same request, within 10 minutes of
+   * its use and at most four answers in all (the joining core retrying a
+   * lost answer): `replay: true`. Anything else is refused.
+   *
+   * @param tokenId
+   * @param opts.requestHash
+   * @param [opts.consumerIp=null]
+   * @param [opts.now=Date.now()]
+   */
+  consumeJoin (tokenId: string, { requestHash, consumerIp = null, now = Date.now() }: { requestHash: string; consumerIp?: string | null; now?: number }): JoinConsumeResult {
+    if (!isTokenId(tokenId)) return { ok: false, reason: 'unknown' };
+    if (typeof requestHash !== 'string' || requestHash.length === 0) throw new Error('TokenStore.consumeJoin: requestHash is required');
+    return this._locked((): JoinConsumeResult => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (!isJoinEntry(entry)) return { ok: false, reason: 'unknown' };
+      if (isClosedJoin(entry)) return { ok: false, reason: 'closed' };
+      if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
+      if (entry.consumedAt != null) {
+        if (entry.requestHash !== requestHash || now - entry.consumedAt > JOIN_REPLAY_WINDOW_MS) {
+          return { ok: false, reason: 'already-consumed' };
+        }
+        if (entry.answers >= JOIN_MAX_ANSWERS) return { ok: false, reason: 'answer-limit' };
+        entry.answers += 1;
+        this._save(store);
+        return { ok: true, replay: true };
+      }
+      entry.consumedAt = now;
+      entry.consumerIp = consumerIp;
+      entry.requestHash = requestHash;
+      entry.answers = 1;
+      this._save(store);
+      return { ok: true, replay: false };
+    });
+  }
+
+  /**
+   * Give back a use of `consumeJoin` whose answer was never given (signing
+   * failed): the token is unused again, or its retry count back where it
+   * was. Only for the same request. A first use is given back in full only
+   * while it is the only answer counted: when a replay of the same request
+   * was counted meanwhile (another worker, maybe answered already), only the
+   * count goes down and the token stays used. Returns whether anything changed.
+   * (For a core denied and added again, that case leaves the deny in place:
+   * every later answer is a `join-replay`, refused, and the token is spent
+   * without a certificate; safe, a new bundle is the way out.)
+   */
+  releaseJoin (tokenId: string, { requestHash, replay }: { requestHash: string; replay: boolean }): boolean {
+    if (!isTokenId(tokenId)) return false;
+    return this._locked(() => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (!isJoinEntry(entry) || entry.consumedAt == null || entry.requestHash !== requestHash) return false;
+      // A closed entry stays closed (a core removed while its join was being answered).
+      if (isClosedJoin(entry)) return false;
+      if (replay || entry.answers > 1) {
+        if (entry.answers <= 1) return false;
+        entry.answers -= 1;
+      } else {
+        entry.consumedAt = null;
+        entry.consumerIp = null;
+        entry.requestHash = null;
+        entry.answers = 0;
+      }
+      this._save(store);
+      return true;
+    });
+  }
+
+  /**
    * List tokens that have not been consumed and have not expired.
    * Does NOT return raw tokens (we only store hashes): only metadata.
    *
@@ -198,6 +382,105 @@ class TokenStore {
       }
       if (count > 0) this._save(store);
       return count;
+    });
+  }
+
+  /**
+   * What the store holds for `coreId`, by kind: join tokens (`id:` entries,
+   * version 8 bundles) and ack tokens (hash entries, bundles of the earlier
+   * form), each unused (neither consumed nor expired), expired unused, or
+   * used. A used entry is kept until `purge`. Reads only.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  usageByCoreId (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.usageByCoreId: coreId is required');
+    return usageOf(this._load(), coreId, now);
+  }
+
+  /**
+   * `usageByCoreId` then `revokeByCoreId`, under one lock: a join landing
+   * between the two cannot be reported as unused. Returns the usage before
+   * revoking and the number of tokens revoked.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  revokeByCoreIdWithUsage (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.revokeByCoreIdWithUsage: coreId is required');
+    return this._locked(() => {
+      const store = this._load();
+      const usage = usageOf(store, coreId, now);
+      let count = 0;
+      for (const key of Object.keys(store.tokens)) {
+        const e = store.tokens[key];
+        if (e.coreId === coreId && e.consumedAt == null) {
+          delete store.tokens[key];
+          count++;
+        }
+      }
+      if (count > 0) this._save(store);
+      return { usage, count };
+    });
+  }
+
+  /**
+   * For a core removed from the cluster (`bin/bootstrap.js remove-core`),
+   * under one lock: revoke its unused tokens (as `revokeByCoreId`, expired
+   * ones included) and close its used join entries: `closedAt` set, the
+   * answer count at its cap and the derived keys blanked, so the request that
+   * used a token is never answered again (no retry of a lost answer, no
+   * replay). A used entry is kept (`revoke-token` still reports it used)
+   * until `purge` drops it, 7 days after its use; its id then answers as an
+   * unknown token, the same refusal.
+   * Returns the usage before, the number revoked, the number of entries
+   * closed now and of those closed before.
+   *
+   * @param [opts.now=Date.now()]
+   */
+  closeByCoreId (coreId: string, { now = Date.now() }: { now?: number } = {}) {
+    if (!coreId) throw new Error('TokenStore.closeByCoreId: coreId is required');
+    return this._locked(() => {
+      const store = this._load();
+      const usage = usageOf(store, coreId, now);
+      let revoked = 0;
+      let closed = 0;
+      let alreadyClosed = 0;
+      for (const key of Object.keys(store.tokens)) {
+        const e = store.tokens[key];
+        if (e.coreId !== coreId) continue;
+        if (e.consumedAt == null) {
+          delete store.tokens[key];
+          revoked++;
+        } else if (isJoinEntry(e)) {
+          if (isClosedJoin(e)) {
+            alreadyClosed++;
+            continue;
+          }
+          e.closedAt = now;
+          e.answers = JOIN_MAX_ANSWERS;
+          e.macKey = '';
+          e.sealKey = '';
+          closed++;
+        }
+      }
+      if (revoked + closed > 0) this._save(store);
+      return { usage, revoked, closed, alreadyClosed };
+    });
+  }
+
+  /**
+   * Revoke one join token (by its id) if it has not been used. Returns true
+   * when an entry was removed.
+   */
+  revokeJoin (tokenId: string): boolean {
+    if (!isTokenId(tokenId)) return false;
+    return this._locked(() => {
+      const store = this._load();
+      const entry = store.tokens[JOIN_KEY_PREFIX + tokenId];
+      if (entry == null || entry.consumedAt != null) return false;
+      delete store.tokens[JOIN_KEY_PREFIX + tokenId];
+      this._save(store);
+      return true;
     });
   }
 
@@ -252,33 +535,7 @@ class TokenStore {
    * through. Throws when the lock stays held past `lockTimeoutMs`.
    */
   _locked<T> (work: () => T): T {
-    const lockPath = this.path + '.lock';
-    fs.mkdirSync(path.dirname(this.path), { recursive: true });
-    const deadline = Date.now() + this.lockTimeoutMs;
-    let fd: number | null = null;
-    while (fd == null) {
-      try {
-        fd = fs.openSync(lockPath, 'wx', 0o600);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        let mtimeMs: number | null = null;
-        try { mtimeMs = fs.lstatSync(lockPath).mtimeMs; } catch { /* released meanwhile */ }
-        if (mtimeMs != null && Date.now() - mtimeMs > this.staleLockMs) {
-          try { fs.unlinkSync(lockPath); } catch { /* broken by another waiter */ }
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`TokenStore: ${lockPath} is held by another process (waited ${this.lockTimeoutMs} ms)`);
-        }
-        Atomics.wait(LOCK_WAIT, 0, 0, 20);
-      }
-    }
-    try {
-      return work();
-    } finally {
-      fs.closeSync(fd);
-      try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
-    }
+    return withFileLock(this.path, { lockTimeoutMs: this.lockTimeoutMs, staleLockMs: this.staleLockMs, label: 'TokenStore' }, work);
   }
 
   _load (): StoreData {
@@ -301,25 +558,26 @@ class TokenStore {
   }
 
   _save (store: StoreData) {
-    fs.mkdirSync(path.dirname(this.path), { recursive: true });
-    const tmp = this.path + '.tmp-' + process.pid + '-' + Date.now();
-    // Exclusive create: never write through an entry already at the temp path
-    // (a link planted in a directory another user can write to).
-    const fd = fs.openSync(tmp, 'wx', 0o600);
-    try {
-      fs.writeSync(fd, JSON.stringify(store, null, 2));
-      // The issuing CLI may run as root (e.g. `docker exec` into a container
-      // whose server runs as an unprivileged user): hand the file to the owner
-      // of its directory, so the server can still consume the token.
-      if (process.getuid?.() === 0) {
-        const dirStat = fs.statSync(path.dirname(this.path));
-        if (dirStat.uid !== 0) fs.fchownSync(fd, dirStat.uid, dirStat.gid);
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, this.path);
+    // The issuing CLI may run as root: writeFileAtomic hands the file to the
+    // owner of its directory, so the server can still consume the token.
+    writeFileAtomic(this.path, JSON.stringify(store, null, 2));
   }
+}
+
+/** What `store` holds for `coreId`, by kind and state (see `usageByCoreId`). */
+function usageOf (store: StoreData, coreId: string, now: number) {
+  const out = {
+    join: { unused: 0, expired: 0, used: 0 },
+    ack: { unused: 0, expired: 0, used: 0 }
+  };
+  for (const [key, e] of Object.entries(store.tokens)) {
+    if (e.coreId !== coreId) continue;
+    const kind = key.startsWith(JOIN_KEY_PREFIX) ? out.join : out.ack;
+    if (e.consumedAt != null) kind.used++;
+    else if (e.expiresAt <= now) kind.expired++;
+    else kind.unused++;
+  }
+  return out;
 }
 
 function sha256 (s: string): string {
@@ -327,4 +585,4 @@ function sha256 (s: string): string {
 }
 
 export default TokenStore;
-export { TokenStore };
+export { TokenStore, isClosedJoin };

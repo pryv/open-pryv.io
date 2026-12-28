@@ -175,10 +175,12 @@ const ALL_METHODS = [
   'account.addressAliases.create',
   'account.addressAliases.list',
   'account.addressAliases.delete',
-  // Relationship reach (CMC): the roster and the reach access of the
-  // requesting account, and one row per reach access outcome (emitted
-  // directly by the method; `refused` goes to syslog only).
+  // Relationship reach (CMC): the roster, the roster ids of one relationship
+  // and the reach access of the requesting account, and one row per reach
+  // access outcome (emitted directly by the method; `refused` goes to syslog
+  // only).
   'cmc.reachRoster',
+  'cmc.reachId',
   'cmc.reachAccess',
   'cmc.reach.minted',
   'cmc.reach.reused',

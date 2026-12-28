@@ -43,8 +43,17 @@
  * `admin.cli.observability.headersForced`: a `bin/observability.js set-header
  * --force` while a change of the key root is declared (a write refused
  * without it): the number of headers, never a name nor a value.
+ * `admin.cli.certificates.delete`: the certificate rows (and with --account
+ * the ACME account row) removed with `bin/certificates.js drop`, for a fresh
+ * issuance: the row keys and their hostnames (public), never a key.
+ * `admin.cli.cores.removed`: a run of `bin/bootstrap.js remove-core` on the
+ * CA holder (the core id; what each step did: the time of the deny, the
+ * tokens revoked and closed, the Raft and platform-row outcome; the end and
+ * fingerprints of the node certificates it still holds; never a token nor
+ * an address).
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
+  'admin.cli.cores.removed',
   'admin.cli.dnsRecords.set',
   'admin.cli.dnsRecords.delete',
   'admin.cli.cmc.peersAudited',
@@ -52,7 +61,8 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.access.revoked',
   'admin.cli.keyRoot.change',
   'admin.cli.keys.envelopesRekeyed',
-  'admin.cli.observability.headersForced'
+  'admin.cli.observability.headersForced',
+  'admin.cli.certificates.delete'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',

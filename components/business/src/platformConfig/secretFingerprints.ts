@@ -30,6 +30,7 @@ export const SECRET_FINGERPRINT_KEYS: readonly string[] = Object.freeze([
   'auth.filesReadTokenSecret',
   'platform.piiHmacKey',
   'letsEncrypt.atRestKey',
+  'letsEncrypt.atRestKeyPrevious',
   'cluster.peerKey',
   'accountErasure.ledger.hmacKey',
   'storages.engines.rqlite.auth.password'

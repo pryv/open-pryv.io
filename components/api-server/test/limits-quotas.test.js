@@ -442,6 +442,9 @@ describe('[QTAX] account quotas and the consent plugin', function () {
   it('[QTAX6] a refusal of an offer passes and reaches the requester; the refusals stored are bounded', async function () {
     const capabilityUrl = assertOk(await invite(), 201).event.content.capabilityUrl;
     const refuse = (content) => send(bob, 'post', '/events', { streamIds: [':_cmc:apps:quota-app'], type: 'consent/refuse-cmc', content });
+    // Bob holds at least one event, so the account is full under `full`
+    // whatever ran before this test.
+    assertOk(await send(bob, 'post', '/events', { streamIds: ['n-' + bob.username], type: 'note/txt', content: 'held' }), 201);
     await full(async () => {
       assertQuota(await refuse({ capabilityUrl, filler: 'a'.repeat(20000) }), 'events', 1);
       const trigger = assertOk(await refuse({ capabilityUrl }), 201).event;

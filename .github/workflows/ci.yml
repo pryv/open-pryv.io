@@ -422,6 +422,10 @@ jobs:
         run: |
           docker run --rm --entrypoint node open-pryv-verify:candidate -e \
             "require('better-sqlite3')(':memory:').prepare('select 1').get(); require('sharp'); console.log('native modules ok on ' + process.arch)"
+      # A core of a multi-core platform runs openssl for its node key, its
+      # certificate requests and its renewals: the image must ship it.
+      - name: Assert openssl is in the image
+        run: docker run --rm --entrypoint openssl open-pryv-verify:candidate version
       # Scan the image before anything is pushed: the full Grype table (all
       # severities) in the step log, then the build stops on a critical finding
       # that has a fix (accepted exceptions, each with its reason, in
@@ -503,6 +507,8 @@ jobs:
         run: |
           docker run --rm --entrypoint node open-pryv-check:candidate -e \
             "require('better-sqlite3')(':memory:').prepare('select 1').get(); require('sharp'); console.log('native modules ok on ' + process.arch)"
+      - name: Assert openssl is in the image
+        run: docker run --rm --entrypoint openssl open-pryv-check:candidate version
       # Same image scan as the release build, so a base or rqlite bump can be
       # checked before a tag (the report's warning annotation is expected).
       - name: Image scan report (full table)

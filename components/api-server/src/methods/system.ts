@@ -366,7 +366,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         // yet: its row is read (never this core's URL, '' when unknown).
         const urls = new Map<string, string>();
         for (const core of allCores as Array<{ id: string }>) urls.set(core.id, await platform.resolveCoreUrl(core.id));
-        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown; closed?: unknown; availableFile?: unknown; secretsKey?: unknown; secretsKeyCheck?: unknown }) => {
+        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown; closed?: unknown; availableFile?: unknown; secretsKey?: unknown; secretsKeyCheck?: unknown; caHolder?: unknown; nodeCertNotAfter?: unknown }) => {
           const closure = closedOf(core);
           return {
             id: core.id,
@@ -392,7 +392,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
             secretsKey: core.secretsKey === true,
             secretsKeySharedWith: withFingerprints && typeof core.secretsKeyCheck === 'string'
               ? sharedSecretsKeyCores(allCores, core.id, core.secretsKeyCheck)
-              : []
+              : [],
+            // Its node certificate (Raft TLS): the end of its validity (epoch ms, null when the core does not
+            // publish it), and whether it holds the cluster CA (the cores renew there).
+            nodeCertNotAfter: typeof core.nodeCertNotAfter === 'number' && Number.isFinite(core.nodeCertNotAfter) ? core.nodeCertNotAfter : null,
+            caHolder: core.caHolder === true
           };
         });
         next();

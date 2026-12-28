@@ -58,6 +58,8 @@ const AAD_LABEL = 'pryv-at-rest-v2';
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
+/** The `code` of the error `decrypt` throws when the key (or the context) does not open the envelope. */
+const AUTH_FAILED = 'AT_REST_AUTH_FAILED';
 
 function aadOf (context: string): Buffer {
   return Buffer.concat([Buffer.from(AAD_LABEL, 'utf8'), Buffer.from([0]), Buffer.from(context, 'utf8')]);
@@ -164,7 +166,7 @@ function decrypt (encoded: string, key: Buffer, context: string = ''): Buffer {
   try {
     return Buffer.concat([decipher.update(ct), decipher.final()]);
   } catch {
-    throw new Error('AtRestEncryption.decrypt: authentication failed — wrong key or tampered envelope');
+    throw Object.assign(new Error('AtRestEncryption.decrypt: authentication failed: wrong key or tampered envelope'), { code: AUTH_FAILED });
   }
 }
 
@@ -185,4 +187,4 @@ function decryptJson (encoded: string, key: Buffer, context: string = ''): unkno
   }
 }
 
-export { ENVELOPE_VERSION, LEGACY_ENVELOPE_VERSION, WRITE_VERSION, KEY_BYTES, deriveKey, encrypt, decrypt, encryptJson, decryptJson, envelopeVersion };
+export { AUTH_FAILED, ENVELOPE_VERSION, LEGACY_ENVELOPE_VERSION, WRITE_VERSION, KEY_BYTES, deriveKey, encrypt, decrypt, encryptJson, decryptJson, envelopeVersion };

@@ -300,6 +300,7 @@ describe('[KYT] the key-root check of the command-line tools', () => {
       'bin/bootstrap.js': 'issues and applies join bundles: carries the root, derives no key from it; the joiner\'s own start checks it',
       'bin/audit-chain.js': 'verifies the audit chain with its own Ed25519 keys',
       'bin/dns-records.js': 'DNS records and their platform trail: no name hashed, no sealed value',
+      'bin/certificates.js': 'the certificate and ACME account rows, sealed under letsEncrypt.atRestKey (not the root), and their platform trail',
       'bin/emails-unproved-report.js': 'reads the emails containers as stored: no key derived from the root',
       'bin/events-stamp-backfill.js': 'stamps events through the mall: sealed record values are written back as stored',
       'bin/gather-former-series.js': 'series data only',

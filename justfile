@@ -451,13 +451,13 @@ clean-test-data:
     fi
     if [ "$RQLITE_STOP" = "0" ]; then
       # The snapshot dir is `rsnapshots` with rqlite 9 and `wsnapshots` with
-      # rqlite 10 (plus its `wal-staging` dir); wipe them all. Missing one leaves
+      # rqlite 10 (plus its `wal-staging` dir, and `metrics` since 10.11); wipe them all. Missing one leaves
       # the last snapshot on disk, which rqlite replays on restart: it resurrects
       # the very users this reset is meant to clear, so the platform-integrity
       # check then sees ghost users and later suites fail with "Check should be empty".
       rm -rf ./var-pryv/rqlite-data/db.sqlite* ./var-pryv/rqlite-data/raft ./var-pryv/rqlite-data/raft.db \
              ./var-pryv/rqlite-data/rsnapshots ./var-pryv/rqlite-data/wsnapshots ./var-pryv/rqlite-data/wal-staging \
-             ./var-pryv/rqlite-data/clean_snapshot ./var-pryv/rqlite-data/rqlited.pid
+             ./var-pryv/rqlite-data/clean_snapshot ./var-pryv/rqlite-data/metrics ./var-pryv/rqlite-data/rqlited.pid
     fi
     # Something still answering on the port after that is not this checkout's
     # rqlited (another process, a remote host): its keyValue table is reset.

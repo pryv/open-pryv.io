@@ -34,6 +34,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
     const ctx = resolveContext(configOf({}), {});
     assert.deepEqual(ctx, {
       caDir: DEFAULT_CA_DIR,
+      nodeCertDays: 30,
       tokensPath: DEFAULT_TOKENS_PATH,
       dnsDomain: null,
       ackUrlBase: 'https://core-a.example.com',
@@ -42,6 +43,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
         filesReadTokenSecret: BASE['auth:filesReadTokenSecret'],
         keyRoot: null,
         letsEncryptAtRestKey: null,
+        letsEncryptAtRestKeyPrevious: null,
         piiHmacKey: null,
         peer: null,
         rqliteAuth: null,
@@ -53,6 +55,39 @@ describe('[BRCX] bootstrap resolveContext', () => {
       rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null },
       trustedCaFile: null
     });
+  });
+
+  it('[BRCXP] platformSecretsOf: the two required secrets, then each optional one only when set (keyRootPrevious with keyRoot only); a bundle accepts the result', () => {
+    const { platformSecretsOf } = require('../../src/bootstrap/resolveContext.ts');
+    const { validatePlatformSecrets } = require('../../src/bootstrap/Bundle.ts');
+    const minimal = platformSecretsOf(resolveContext(configOf({}), {}).secrets);
+    assert.deepEqual(minimal, { auth: { adminAccessKey: BASE['auth:adminAccessKey'], filesReadTokenSecret: BASE['auth:filesReadTokenSecret'] } });
+    const key32 = Buffer.alloc(32, 7).toString('base64');
+    const full = platformSecretsOf({
+      adminAccessKey: 'a',
+      filesReadTokenSecret: 'f',
+      keyRoot: 'root',
+      keyRootPrevious: 'prev',
+      letsEncryptAtRestKey: 'le',
+      piiHmacKey: 'pii',
+      peer: { peerKey: 'pk', peerAuth: 'signed' },
+      rqliteAuth: { username: 'u', password: 'p', enforce: true },
+      ledgerHmacKey: 'lk',
+      totpSecretsKey: key32,
+      transferIdentitySecretsKey: key32
+    });
+    assert.deepEqual(full, {
+      auth: { adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRoot: 'root', keyRootPrevious: 'prev' },
+      letsEncrypt: { atRestKey: 'le' },
+      platform: { piiHmacKey: 'pii' },
+      cluster: { peerKey: 'pk', peerAuth: 'signed' },
+      rqlite: { auth: { username: 'u', password: 'p', enforce: true } },
+      accountErasure: { ledger: { hmacKey: 'lk' } },
+      mfa: { totpSecretsKey: key32 },
+      account: { transferIdentitySecretsKey: key32 }
+    });
+    assert.equal(validatePlatformSecrets(full, { version: 7 }), full);
+    assert.equal(platformSecretsOf({ adminAccessKey: 'a', filesReadTokenSecret: 'f', keyRootPrevious: 'prev' }).auth.keyRootPrevious, undefined);
   });
 
   it('[BRCXA] the CA this core\'s rqlited trusts: storages.engines.rqlite.tls.caFile, null without Raft TLS', () => {
@@ -127,6 +162,32 @@ describe('[BRCX] bootstrap resolveContext', () => {
     assert.equal(placeholders.secrets.piiHmacKey, null);
   });
 
+  it('[ARKJ4] the join grant\'s secrets: letsEncrypt.atRestKeyPrevious when set (with letsEncrypt.atRestKey only); an unusable or equal one refuses', () => {
+    const { platformSecretsOf } = require('../../src/bootstrap/resolveContext.ts');
+    const { validatePlatformSecrets } = require('../../src/bootstrap/Bundle.ts');
+    const AT_REST = Buffer.alloc(32, 9).toString('base64');
+    const PREVIOUS = Buffer.alloc(32, 10).toString('base64');
+    const during = resolveContext(configOf({ 'letsEncrypt:atRestKey': AT_REST, 'letsEncrypt:atRestKeyPrevious': PREVIOUS }), {}).secrets;
+    assert.equal(during.letsEncryptAtRestKeyPrevious, PREVIOUS);
+    const secrets = platformSecretsOf(during);
+    assert.deepEqual(secrets.letsEncrypt, { atRestKey: AT_REST, atRestKeyPrevious: PREVIOUS });
+    assert.equal(validatePlatformSecrets(secrets, { version: 8 }), secrets);
+    assert.throws(() => validatePlatformSecrets(secrets, { version: 7 }), /secrets of version 7 carry no bundle\.platformSecrets\.letsEncrypt\.atRestKeyPrevious/);
+    for (const value of [undefined, '']) {
+      const unset = resolveContext(configOf({ 'letsEncrypt:atRestKey': AT_REST, 'letsEncrypt:atRestKeyPrevious': value }), {}).secrets;
+      assert.equal(unset.letsEncryptAtRestKeyPrevious, null, String(value));
+      assert.deepEqual(platformSecretsOf(unset).letsEncrypt, { atRestKey: AT_REST });
+    }
+    // no usable letsEncrypt.atRestKey: the former key is not sent (the joiner would refuse it)
+    assert.equal(resolveContext(configOf({ 'letsEncrypt:atRestKeyPrevious': PREVIOUS }), {}).secrets.letsEncryptAtRestKeyPrevious, null);
+    for (const value of ['REPLACE ME', 'not-a-key', Buffer.alloc(16, 1).toString('base64')]) {
+      assert.throws(() => resolveContext(configOf({ 'letsEncrypt:atRestKey': AT_REST, 'letsEncrypt:atRestKeyPrevious': value }), {}),
+        (err) => err.message.startsWith('letsEncrypt.atRestKeyPrevious is set but is not a usable value') && !err.message.includes(value), value);
+    }
+    assert.throws(() => resolveContext(configOf({ 'letsEncrypt:atRestKey': AT_REST, 'letsEncrypt:atRestKeyPrevious': AT_REST }), {}),
+      /letsEncrypt\.atRestKeyPrevious equals letsEncrypt\.atRestKey/);
+  });
+
   it('[BRCX8] bundle v5: carries accountErasure.ledger.hmacKey only when it is a valid key', () => {
     const KEY = Buffer.alloc(32, 3).toString('base64');
     assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': KEY }), {}).secrets.ledgerHmacKey, KEY);
@@ -198,5 +259,13 @@ describe('[BRCX] bootstrap resolveContext', () => {
 
     assert.equal(httpPortFromUrl('https://rqlite.internal'), 443);
     assert.equal(httpPortFromUrl('not a url'), null);
+  });
+
+  it('[BRCX8] the node certificate lifetime: cluster.ca.nodeCertDays, 30 when unset, refused when unusable', () => {
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': 365 }), {}).nodeCertDays, 365);
+    assert.equal(resolveContext(configOf({ 'cluster:ca:nodeCertDays': '90' }), {}).nodeCertDays, 90);
+    for (const bad of [0, -1, 3651, 1.5, 'thirty', true]) {
+      assert.throws(() => resolveContext(configOf({ 'cluster:ca:nodeCertDays': bad }), {}), /cluster\.ca\.nodeCertDays must be a whole number of days from 1 to 3650/, String(bad));
+    }
   });
 });

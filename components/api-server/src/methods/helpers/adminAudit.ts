@@ -295,8 +295,9 @@ export function adminRoute (opts: { recordRefusals?: boolean } = {}) {
       if (context.auditErrorRecorded === true) return;
       const ok = res.statusCode < 400;
       // A route anyone can call (a one-time join token): a refusal is a log line, not a stored record.
+      // A 429 (an address past its budget of refusals) is not logged either: the flood it answers would be the log's.
       if (!ok && !recordRefusals) {
-        getLogger('system-admin').info(`${methodId} refused (${res.statusCode})`);
+        if (res.statusCode !== 429) getLogger('system-admin').info(`${methodId} refused (${res.statusCode})`);
         return;
       }
       (async () => {

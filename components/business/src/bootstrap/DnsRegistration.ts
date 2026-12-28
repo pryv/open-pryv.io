@@ -65,9 +65,12 @@ type RegisterOpts = {
 type UnregisterOpts = {
   platformDB: PlatformDBLike;
   coreId: string;
-  ip: string;
+  /** Required, except with `evenIfJoined` (null: `lsc` left as it is). */
+  ip: string | null;
+  /** Remove a core that joined too (`remove-core`); see `unregisterNewCore`. */
+  evenIfJoined?: boolean;
 };
-type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: string; ip: string };
+type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: string; ip: string | null };
 
 /**
  * Pre-register a new core in PlatformDB (core-info row, `available: false`)
@@ -136,11 +139,22 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
  * `deleteCoreInfo`). A core that joined (its row has a `release`) is left
  * whole, row and DNS entries.
  *
+ * With `evenIfJoined` (`bin/bootstrap.js remove-core`, a core taken out of
+ * the cluster), the core is removed whatever its state: its core-info row
+ * (joined, available or not), its own A record (`{core-id}`, whatever it
+ * points at) and `ip` from `lsc`, unless another core's row has that IP.
+ *
  * @param opts.platformDB
  * @param opts.coreId
  * @param opts.ip - the IP removed from the core's A record and from `lsc`
+ * @param [opts.evenIfJoined=false]
  */
-async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): Promise<{ coreInfoDeleted: boolean; perCoreDeleted: boolean; lscIpsAfter: string[] }> {
+async function unregisterNewCore ({ platformDB, coreId, ip, evenIfJoined = false }: UnregisterOpts): Promise<{ coreInfoDeleted: boolean; perCoreDeleted: boolean; lscIpsAfter: string[] }> {
+  if (evenIfJoined) {
+    // The IP is optional here (a core whose row is gone already): `lsc` is then left as it is.
+    requireInput({ platformDB, coreId, ip: ip ?? 'none' });
+    return await unregisterCore({ platformDB, coreId, ip: ip ?? null });
+  }
   requireInput({ platformDB, coreId, ip });
 
   // Only remove the core-info row of a core that never joined (no `release`:
@@ -185,6 +199,40 @@ async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): P
     }
   }
 
+  return { coreInfoDeleted, perCoreDeleted, lscIpsAfter };
+}
+
+/** `unregisterNewCore` with `evenIfJoined`: the core's row, its own A record, and `ip` from `lsc` when no other core has it. */
+async function unregisterCore ({ platformDB, coreId, ip }: { platformDB: PlatformDBLike; coreId: string; ip: string | null }): Promise<{ coreInfoDeleted: boolean; perCoreDeleted: boolean; lscIpsAfter: string[] }> {
+  let coreInfoDeleted = false;
+  if (await platformDB.getCoreInfo(coreId) != null) {
+    if (typeof platformDB.deleteCoreInfo !== 'function') {
+      // Leaving the row of a core taken out of the cluster would keep it listed: refuse rather than half-do it.
+      throw new Error('DnsRegistration: this platform engine cannot delete a core-info row (no deleteCoreInfo)');
+    }
+    await platformDB.deleteCoreInfo(coreId);
+    coreInfoDeleted = true;
+  }
+
+  // The core's own name: removed whatever it points at (the id is the core's, never an account's).
+  let perCoreDeleted = false;
+  if (await platformDB.getDnsRecord(coreId) != null) {
+    await platformDB.deleteDnsRecord(coreId);
+    perCoreDeleted = true;
+  }
+
+  const lsc = await platformDB.getDnsRecord(LSC_SUBDOMAIN);
+  const lscIpsBefore = (lsc && Array.isArray(lsc.a)) ? lsc.a : [];
+  let lscIpsAfter = lscIpsBefore;
+  if (ip != null && lscIpsBefore.includes(ip)) {
+    // Another core at the same address keeps it listed (read after this core's row is gone).
+    const others = typeof platformDB.getAllCoreInfos === 'function' ? await platformDB.getAllCoreInfos() : [];
+    if (!others.some((c) => c.id !== coreId && c.ip === ip)) {
+      lscIpsAfter = lscIpsBefore.filter((x: string) => x !== ip);
+      if (lscIpsAfter.length === 0) await platformDB.deleteDnsRecord(LSC_SUBDOMAIN);
+      else await platformDB.setDnsRecord(LSC_SUBDOMAIN, { ...lsc, a: lscIpsAfter });
+    }
+  }
   return { coreInfoDeleted, perCoreDeleted, lscIpsAfter };
 }
 

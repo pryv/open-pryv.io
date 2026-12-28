@@ -334,6 +334,28 @@ letsEncrypt:
     assert.strictEqual(own.status, 0, own.stdout + own.stderr);
     assert.doesNotMatch(own.stdout + own.stderr, /atRestKey/);
   });
+
+  it('[ARKCC] letsEncrypt.atRestKeyPrevious: the former key during a rotation, base64 of 32 bytes, not the key in effect, held to the secret rule; the rows are not read here', () => {
+    const KEY = Buffer.alloc(32, 0x3c).toString('base64');
+    const FORMER = Buffer.alloc(32, 0x5a).toString('base64');
+    const le = (previous) => `\nletsEncrypt:\n  enabled: true\n  atRestKey: '${KEY}'\n  atRestKeyPrevious: '${previous}'\n`;
+    const ok = runCheck(BASE + le(FORMER));
+    assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /letsEncrypt\.atRestKeyPrevious is set .*the certificate rows are not checked here; `node bin\/certificates\.js status`/);
+    for (const [previous, expected] of [
+      ['c2hvcnQ=', /letsEncrypt\.atRestKeyPrevious does not decode \(base64\) to 32 bytes/],
+      [KEY, /letsEncrypt\.atRestKeyPrevious equals letsEncrypt\.atRestKey/],
+      ['REPLACE ME', /letsEncrypt\.atRestKeyPrevious is a placeholder value/]
+    ]) {
+      const res = runCheck(BASE + le(previous));
+      assert.strictEqual(res.status, 1, previous + ': ' + res.stdout + res.stderr);
+      assert.match(res.stdout + res.stderr, expected);
+      assert.ok(!(res.stdout + res.stderr).includes(FORMER), 'no value printed');
+    }
+    const unset = runCheck(BASE + le(''));
+    assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
+    assert.doesNotMatch(unset.stdout + unset.stderr, /atRestKeyPrevious/);
+  });
 });
 
 describe('[CKBL] bin/check-config.js base layer and trusted apps', function () {
@@ -567,6 +589,56 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
     assert.notStrictEqual(pgPlatform, MULTI_CORE);
     const res = runCheck(pgPlatform);
     assert.doesNotMatch(res.stdout + res.stderr, /Raft TLS/);
+  });
+});
+
+describe('[CKNC] bin/check-config.js the node certificate (Raft TLS)', function () {
+  this.timeout(0);
+
+  const { execFileSync } = require('node:child_process');
+  const { ClusterCA, NodeKey } = require('business/src/bootstrap/index.ts');
+  function withTls (dir, extra = '') {
+    return BASE.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n      tls:\n' +
+      `        caFile: ${dir}/ca.crt\n        certFile: ${dir}/node.crt\n        keyFile: ${dir}/node.key\n${extra}`);
+  }
+
+  it('[CKNC1] a certificate under 7 days: a warning; an expired one, or a key that is not the certificate\'s (a cut renewal), a problem', function () {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cknc-'));
+    try {
+      const ca = new ClusterCA({ dir: path.join(dir, 'ca') });
+      ca.ensure();
+      const k = NodeKey.createKeyAndRequest({ coreId: 'core-b' });
+      fs.writeFileSync(path.join(dir, 'ca.crt'), ca.getCACertPem());
+      fs.writeFileSync(path.join(dir, 'node.key'), k.keyPem);
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 30 }).certPem);
+      let res = runCheck(withTls(dir));
+      assert.doesNotMatch(res.stdout + res.stderr, /node certificate/, 'fresh: nothing said');
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 1 }).certPem);
+      res = runCheck(withTls(dir));
+      assert.match(res.stdout, /storages\.engines\.rqlite\.tls: the node certificate \(Raft TLS\) expires on .* \(0 day\(s\) left\) and was not renewed/);
+      // Expired (openssl 3.4 and later set the dates).
+      fs.writeFileSync(path.join(dir, 'r.csr'), k.csrPem);
+      fs.writeFileSync(path.join(dir, 'e.ext'), 'subjectAltName = DNS:core-b\n');
+      let expired = true;
+      try {
+        execFileSync('openssl', ['x509', '-req', '-in', path.join(dir, 'r.csr'), '-CA', ca.caCertPath, '-CAkey', ca.caKeyPath, '-set_serial', '9',
+          '-not_before', '20200101000000Z', '-not_after', '20200102000000Z', '-extfile', path.join(dir, 'e.ext'), '-out', path.join(dir, 'node.crt')], { stdio: 'ignore' });
+      } catch { expired = false; }
+      if (expired) {
+        res = runCheck(withTls(dir));
+        assert.equal(res.status, 1, res.stdout + res.stderr);
+        assert.match(res.stderr, /the node certificate \(Raft TLS\) expired on 2020-01-02.*reissue-cert/);
+      }
+      // A key of another generation, the renewed certificate beside it.
+      fs.writeFileSync(path.join(dir, 'node.crt'), ca.signCsr({ csrPem: k.csrPem, coreId: 'core-b', days: 30 }).certPem);
+      fs.writeFileSync(path.join(dir, 'node.key'), NodeKey.createKeyAndRequest({ coreId: 'core-b' }).keyPem);
+      fs.writeFileSync(path.join(dir, 'node.crt.next'), 'x');
+      res = runCheck(withTls(dir));
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stderr, /node\.key is not the key of .*node\.crt \(a renewal was cut while installing/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1660,5 +1732,34 @@ describe('[CKDA] bin/check-config.js given config/default-config.yml as an argum
     assert.ok(line != null, res.stderr);
     assert.ok(line.endsWith(`field content should be replaced (set in the --config file ${host})`), line);
     assert.ok(res.stderr.includes(`Files read, lowest precedence first: config/default-config.yml, ${host}, ${override}.`), res.stderr);
+  });
+});
+
+describe('[CKCA] bin/check-config.js cluster CA access', function () {
+  this.timeout(0);
+
+  it('[CKCA1] a cluster CA directory this user cannot read is a problem naming the fix; readable, nothing said', function () {
+    if (process.getuid?.() === 0) this.skip(); // root reads every file
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-config-ca-'));
+    const caDir = path.join(dir, 'ca');
+    fs.mkdirSync(caDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(caDir, 'ca.key'), 'key', { mode: 0o600 });
+    fs.writeFileSync(path.join(caDir, 'ca.crt'), 'cert', { mode: 0o644 });
+    const body = BASE + `cluster:\n  ca:\n    path: ${caDir}\n  tokens:\n    path: ${path.join(dir, 'tokens.json')}\n`;
+    try {
+      const readable = runCheck(body);
+      assert.strictEqual(readable.status, 0, readable.stdout + readable.stderr);
+      assert.doesNotMatch(readable.stdout + readable.stderr, /cannot read the cluster CA/);
+      fs.chmodSync(caDir, 0o000);
+      const res = runCheck(body);
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      const line = res.stderr.split('\n').find((l) => l.includes('cluster.ca.path: '));
+      assert.ok(line != null, res.stderr);
+      assert.match(line, /the server's user \(uid \d+, this process\) cannot read the cluster CA in .*ca \(.*ca\.key: EACCES\)/);
+      assert.ok(line.includes(`chown -R ${process.getuid()}:${process.getgid()} ${caDir}`), line);
+    } finally {
+      fs.chmodSync(caDir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
