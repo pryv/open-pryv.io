@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
+
+- Changed: each path declared in `storages.contentIndexes` now gets indexes led by the account, plus planner
+  statistics on the path, and `in` conditions use them too. A lookup by a `clientData` or `content` key (`eq`, or
+  `in` with up to 100 values) on an account with 20,000 events of the type goes from about 50 ms to under 1 ms once
+  the path is declared, and a narrow `prefix` lookup from about 1 to 2 ms to under 0.1 ms (measured on 1 million
+  events; 10 to 16 ms without a declaration). Example for an import that de-duplicates on `clientData.sourceKey`:
+  `storages.contentIndexes: [{ field: clientData, path: sourceKey }]`. A `types` scope serves reads naming exactly
+  those types (not `type/*`). `exists: true` conditions are no longer served by these indexes.
+- Fixed: with a path declared, an `events.create` or `events.update` whose value at that path was a large, poorly
+  compressible string (from about 2.7 kB) failed with an internal error (`index row requires ... bytes`). The indexes
+  now leave out strings over 1 kB (the `prefix` index keeps the first 256 characters of any string): such an event is
+  written, and found by the same conditions, by scan.
+- Upgrade: deployments that already declare paths get their indexes rebuilt once at the next start (concurrently,
+  writes go on, the start waits; about 3 s per million events and per declared path on a development machine, more on
+  a loaded or cold database). The earlier indexes are dropped only once the new ones are built. Deployments without a
+  declaration: no change.
+
 ### Let's Encrypt: rotating the at-rest key
 
 - New: `letsEncrypt.atRestKeyPrevious` (optional, empty by default; a secret like `letsEncrypt.atRestKey`: base64 of

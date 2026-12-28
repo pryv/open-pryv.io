@@ -1652,15 +1652,21 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     rotation:
 # #       maxSize: 10m
 
-# # storages.contentIndexes — acceleration indexes for events.get content/
+# # storages.contentIndexes: acceleration indexes for events.get content/
 # # clientData query conditions (PLATFORM-WIDE: declare identically on every
 # # core). Queries are correct without indexes; declaring paths only speeds
-# # them up. Ignored by engines without index support (SQLite — scan-only).
+# # them up, per account: eq, in (up to 100 values), range and prefix
+# # conditions on the path. A types scope serves reads naming exactly those
+# # types (not type/*). Values too large for an index (strings over 1 kB) are
+# # still written and found, by scan. Built at start, concurrently; the start
+# # waits for them. Ignored by engines without index support (SQLite, scan-only).
 # # storages:
 # #   contentIndexes:
 # #     - field: content              # or clientData
 # #       path: drug.codes.atc        # dot-path, or $ for root scalar values
 # #       types: ['medication/exposure-assertion-v1']   # optional scoping
+# #     - field: clientData           # an import that de-duplicates on a source key
+# #       path: sourceKey
 
 # # cluster.discoveryEnabled — set true on multi-core deployments using
 # # DNS-based rqlite joiners (-disco-mode dns). Leave OFF on single-core.

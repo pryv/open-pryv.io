@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Content-query indexes: per account, with planner statistics and bounded entries (issue 188)
+
+Measured on 1 million events (50 accounts, one of 50,000 events with 20,000 of the type, 80 % carrying the key):
+the earlier single-column partial index served an `eq` in 2.8 ms (a BitmapAnd that read every entry of the type)
+and a 100-value `in` not at all (45 to 70 ms). Cause: PostgreSQL does not use the statistics of a partial expression
+index when it estimates a condition, so an `eq` was estimated at 0.5 % of the table and a 100-value `in` at half of it.
+
+- **Shapes** (`storages/engines/postgresql/src/contentIndexReconciler.ts`, `contentIndexShape.ts`), per declaration:
+  `<base>_ju` B-tree on `(user_id, <jsonb value>)`, partial on numbers, booleans and strings of at most 1024 bytes;
+  `<base>_tp` B-tree on `(user_id, left(<text value>, 256) text_pattern_ops)`, partial on strings; `<base>_st`
+  statistics object on the jsonb value (expression statistics, PostgreSQL 14+), not for the root `$`, a plain column
+  that has its own statistics. They replace `<base>_jb` and `<base>_tx`. Measured: `eq` 0.03 ms, `in` 100 about
+  0.5 ms with or without `types`, a narrow `prefix` 0.02 ms (the earlier `_tx`: 0.9 ms with `types`, 2.1 ms without;
+  its estimate had the same blind spot, and leading by the account settles it without a statistics object), a
+  `prefix` matching 1 in 16 strings 2.8 ms (10 ms).
+- **Bounded entries:** a B-tree entry holds about 2.7 kB, so an index on the whole value made the insert of an event
+  carrying a large, poorly compressible value fail. The `_ju` predicate leaves out strings over 1024 bytes (and
+  objects, arrays, `null`, which no `eq`, `in` or range condition matches); the `_tp` key is the first 256
+  characters, so every string is in it.
+- **Reads on a declared path** (`localUserEventsPG.ts` `convertJsonCondition`): the reconciler hands the declared
+  paths to the compile of its process (`setDeclaredPaths`); there an `eq` or `in` whose string values all fit
+  repeats the `_ju` predicate, and a `prefix` of at most 256 characters adds `left(<text>, 256) LIKE <pattern>`, so
+  the planner can use the partial and expression indexes. Neither changes a result (a value that fits only equals a
+  stored value that fits; a prefix no longer than the key matches a string exactly when it matches its key); other
+  conditions are compiled as before, and a value that does not fit is read by scan. Range conditions need nothing:
+  their `jsonb_typeof(...) = 'number'` implies the predicate. The read plan cache key (stream filter probe) carries
+  whether a condition has such a clause.
+- **Reconciler order:** drop the declared indexes that are invalid, create the missing indexes and statistics
+  objects, then drop the undeclared ones (indexes and `pryv_cq_*` statistics objects of `events`), then `ANALYZE`.
+  An upgrade never removes acceleration before its replacement is built.
+- Tests: `[IX01]`, `[IX02]`, `[IX14]` updated; `[IX17]` (the earlier shape is dropped after the new one is built),
+  `[IX18]` (statistics object, none on the root), `[PGCQ1-7]` (plans read the account's index entries, the cursor
+  reads the same events, values too large are written and found, parity with the reference matcher with and without
+  declarations, plan cache key), `[CQIV1-2]` (through the API, both engines). The conformance fixtures moved to
+  `storages/test/fixtures/content-query-fixtures.js`.
+
 ### Background passes: no longer a walk over every account (issue 186)
 
 Measured on a core of 36,727 accounts: each auto-deletion sweep pass ran about 73,000 statements (two per account)

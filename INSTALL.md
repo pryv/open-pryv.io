@@ -2306,6 +2306,22 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
    With subdomains, the `connect-src` part is `connect-src 'self' https://*.<domain>`. Add `pryv-platform-portal@<portal origin>` to `auth.trustedApps` (the `<publicUrl>` origin in dnsLess, `https://admin.<domain>` with subdomains).
 3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key.
 
+**Content-query indexes (`storages.contentIndexes`): the per-account shape.** On a PostgreSQL platform that declares
+paths, the first start of a core of the release that brings it (CHANGELOG-v2.md, issue 188) builds the new indexes of
+each declared path (led by the account, plus a statistics object), then drops the earlier ones. The build runs concurrently (writes go on) and the
+start waits for it: about 3 s per million events and per declared path on a development machine, more on a loaded or
+cold database; measure it with `\timing` on a copy of the database when the table is large. An interrupted build
+leaves an invalid index that the next start drops and rebuilds. Disk: about 50 MB per million events carrying the
+path (short keys), and about as much again for the prefix index. Platforms without a declaration
+build nothing. To speed up lookups by a key (an import that de-duplicates on `clientData.sourceKey`, for instance),
+declare the path the same way on every core, then restart:
+```yaml
+storages:
+  contentIndexes:
+    - field: clientData
+      path: sourceKey
+```
+
 **Portal entry written by the 2.0.0-rc.91 to 2.0.0-rc.93 wizard.** It names portal `0.1.0/`, a version that was never published, so the site answers 404. Change the version in the `proxy:` address to the one of your core release (0.4.0 from 2.0.0-rc.96) on every core, then restart. On every core upgrade, check that address: the wizard pins a version and nothing moves it later.
 
 `GET /system/migrations-status` answers 200 with `{ migrations: { autoRunOnStart, upToDate, pending, engines: [{ id,
