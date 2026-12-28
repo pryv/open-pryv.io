@@ -14,30 +14,38 @@
   given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
   403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
   key events) live in the hidden region and already answered 404; they are judged the same way.
-- Changed (status code): a deletion record at such an id (the owner deleted the relationship record) is answered
-  404 `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
-  `events.get` lists with `includeDeletions` for them. Before, an access reading the whole store got 200
+- **BREAKING for app and shared tokens that sync deletions** (`events.get` with `modifiedSince` and
+  `includeDeletions`, for instance the lib-js Monitor or an incremental backup run with a token reading the whole
+  store): a deletion record at such an id (the owner deleted the relationship record) is answered 404
+  `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
+  `events.get` lists for them. Such a token is no longer told that a relationship record was deleted: a copy it
+  keeps stays until it reads the records again. Before, an access reading the whole store got 200
   `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
-  out of the CMC namespace). Deletion records at random ids are unchanged.
-- Changed (status code): the CMC channel streams of a relationship (`<scope>:chats:<counterparty-slug>`,
-  `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors` parents), whose ids a caller can compute
-  too, now answer an access that cannot read them exactly as an absent stream: `events.get` naming one in `streams`
-  answers 400 `unknown-referenced-resource` (was 403 `forbidden`); `streams.update` 404 `unknown-resource` (was 403);
-  `events.create` and `events.update` naming one in `streamIds` 400 `unknown-referenced-resource` to an access that
-  can neither read it nor create events in it (was 403, or the trashed refusal). The permission on such a stream is
+  out of the CMC namespace), which told that the relationship had existed. Deletion records at random ids are
+  unchanged; the personal token gets them all.
+- **BREAKING (status codes, for accesses that cannot read the stream)**: the CMC channel streams of a relationship
+  (`<scope>:chats:<counterparty-slug>`, `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors`
+  parents), whose ids a caller can compute too, now answer an access that cannot read them exactly as an absent
+  stream: `events.get` naming one in `streams` answers 400 `unknown-referenced-resource` (was 403 `forbidden`) to an
+  access that does not list it (one that lists it, `create-only`, keeps 403); `streams.update` 404 `unknown-resource`
+  (was 403) to an access that does not list it; `events.create` and `events.update` naming one in `streamIds` 400
+  `unknown-referenced-resource` to an access that can neither list it nor create events in it (was 403, or the
+  trashed refusal). A client that read 403 there as "exists, not mine" now reads "unknown". The permission on such a stream is
   judged from the parent its id names, whether it exists or not: an access holding `*` with a `none` entry on the
   scope is now refused an absent channel id as an existing one by `streams.get` (`parentId`, 403), `streams.delete`
   and the trash of `streams.update` (400 `cmc-reserved-stream-undeletable` / `cmc-reserved-stream`) and
   `accesses.create` (403); before, an absent id fell back to the `*` level and was answered differently. Accesses
   that read the scope get the same answers as before; other streams are unchanged.
-- Changed: `accesses.create`, and `accesses.update` changing the name, refuse the names the CMC plugin gives a
-  relationship's accesses (`cmc-back-channel-<app-code>--<counterparty-slug>...`, and
-  `cmc:<app-code>:<username>@<host>` / `cmc-member:...` for the accepter's default data grant): 400
-  `invalid-operation`, `data.id` `cmc-reserved-access-name`, for every token, whether such an access exists or not.
-  Before, `item-already-exists` told any access allowed to create accesses whether the account had that
-  relationship, and an access created first under a back-channel name made that relationship's accept fail on the
-  requester's side. An update that
-  keeps an access's stored name passes.
+- **BREAKING for clients that name accesses in these shapes**: `accesses.create`, `accesses.update` changing the
+  name, an accept trigger's `content.accessName` (`consent/accept-cmc`) and an access request's
+  `cmcInvites[].accessName` (`POST /reg/access`) refuse the names the CMC plugin gives a relationship's accesses
+  (any name starting with `cmc-back-channel-`, and any `cmc:<x>:<y>@<z>` / `cmc-member:<x>:<y>@<z>`, the accepter's
+  default data grant): 400 `invalid-operation`, `data.id` `cmc-reserved-access-name`, for every token, the personal
+  one included, whether such an access exists or not. A client that names its own accesses or data grants this way
+  must choose another name. Before, `item-already-exists` told any access allowed to create accesses whether the
+  account had that relationship, and an access created first under a back-channel name (through the API or through
+  an accept's `accessName`) made that relationship's accept fail on the requester's side. An update that keeps an
+  access's stored name passes; accesses already stored under such names are untouched.
 
 ### Let's Encrypt: rotating the at-rest key
 
