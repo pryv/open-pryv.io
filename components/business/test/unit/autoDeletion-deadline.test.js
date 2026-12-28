@@ -317,6 +317,20 @@ describe('[ACXP] auto-deletion schedule engine', function () {
     assert.equal(earliestActionAt(row, policy, noLead, T0), T0 + 100 * DAY, 'no lead shorter than the period: the deadline');
   });
 
+  it('[ACXP22] the record of a refused reminder stays with its deadline: a deadline moved by use or a policy that restarts drops it', function () {
+    const policy = { source: 'user', mode: 'inactivity', inactivityDays: 100, action: 'delete' };
+    const refused = { count: 2, at: T0 + 40 * DAY, retryAt: T0 + 41 * DAY, key: 'k' };
+    const row0 = pass(null, T0, { policy }).b;
+    const row = { ...row0, reminders: { ...row0.reminders, refused } };
+    const same = evaluate({ policy, activity: noActivity, prev: row, now: T0 + 40.5 * DAY, config, notifiable: true });
+    assert.deepEqual(same.bookkeeping.reminders.refused, refused, 'same deadline: kept');
+    assert.equal(same.reminder, 60, 'the reminder is still asked for (the sweep holds it back)');
+    const moved = evaluate({ policy, activity: used(T0 + 40.5 * DAY), prev: row, now: T0 + 40.5 * DAY, config, notifiable: true });
+    assert.equal(moved.bookkeeping.reminders.refused, undefined, 'use moved the deadline: dropped');
+    const shrunk = evaluate({ policy: { ...policy, inactivityDays: 95 }, activity: noActivity, prev: row, now: T0 + 40.5 * DAY, config, notifiable: true });
+    assert.equal(shrunk.bookkeeping.reminders.refused, undefined, 'a restart: dropped');
+  });
+
   it('[ACXP15] next reminder instant for display', function () {
     const s = pass(null, T0).b;
     assert.equal(nextReminderAt(preset(), s, config, T0), T0 + 305 * DAY);

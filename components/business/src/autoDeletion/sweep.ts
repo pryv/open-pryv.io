@@ -82,6 +82,7 @@
  * real sweep reads later).
  */
 
+import { createHash } from 'node:crypto';
 import type { AutoDeletionConfig } from './config.ts';
 import type { Setting, Bookkeeping, TransferRecord, Suspension, AccountHint } from './state.ts';
 import { isMaterialChange, sameState } from './state.ts';
@@ -107,6 +108,8 @@ export type SweepFacts = {
   inactivityMeasurable?: boolean;
   /** The holder may delete the account themselves; false holds their own deletion schedules (default true). */
   selfDeletionAllowed?: boolean;
+  /** The address the reminders go to (a change of it ends the back-off of a refused reminder). */
+  email?: string | null;
 };
 
 export type Notice = {
@@ -153,6 +156,16 @@ export type SuspensionRecord = {
  * `failed`: the mail could not be handed over (the transport is down).
  */
 export type SendOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed';
+
+/**
+ * A reminder's outcome: `refused` is a `rejected` that holds for good (the
+ * mail server rejected the address, or another account holds it), not a
+ * temporary deferral. The next attempts back off (see `REFUSAL_BACKOFF_MAX_SECONDS`).
+ */
+export type ReminderOutcome = SendOutcome | 'refused';
+
+/** The longest wait between two attempts of a reminder refused for good. */
+export const REFUSAL_BACKOFF_MAX_SECONDS = 7 * DAY_SECONDS;
 
 /** `guard`: the deletion guard that objected, when one did. */
 export type Objection = { reason: string; message: string; guard?: string };
@@ -245,7 +258,7 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   beginPass?: () => void;
   /** Activity only, read again right before an erasure. */
   readActivity: (account: SweepAccount) => Promise<AccountActivity>;
-  sendReminder: (account: SweepAccount, facts: F, notice: Notice) => Promise<SendOutcome>;
+  sendReminder: (account: SweepAccount, facts: F, notice: Notice) => Promise<ReminderOutcome>;
   sendBlocked: (account: SweepAccount, facts: F, notice: Notice) => Promise<SendOutcome>;
   /** The transfer mails, to the owner or the beneficiary. */
   sendTransferMail: (account: SweepAccount, facts: F, notice: TransferNotice) => Promise<SendOutcome>;
@@ -308,6 +321,8 @@ export type PassResult = {
   reminders: number;
   /** Reminders refused for their recipient. */
   reminderFailures: number;
+  /** Reminders refused for good earlier, not tried again this pass (their back-off runs). */
+  remindersHeldBack: number;
   remindersOff: number;
   /** Mails not attempted this pass after a transport failure (that one included). */
   mailHeld: number;
@@ -362,6 +377,7 @@ function emptyResult (dryRun: boolean, skipped = false): PassResult {
     accounts: 0,
     reminders: 0,
     reminderFailures: 0,
+    remindersHeldBack: 0,
     remindersOff: 0,
     mailHeld: 0,
     mailNoTemplate: 0,
@@ -405,6 +421,44 @@ const isGuardBlock = (blocked: Bookkeeping['blocked'] | undefined): boolean => b
 const HINTS_PER_READ = 1000;
 /** The hint of an account `loadHints` left out: no setting, no schedule row, no transfer record. */
 const NO_HINT: AccountHint = Object.freeze({ setting: null, bookkeeping: null, hasTransfer: false }) as AccountHint;
+
+/** What a refusal of the reminders was made against: the address and the setting (a short digest, never the address). */
+function refusalKey (facts: SweepFacts, setting: Setting | null): string {
+  return createHash('sha256').update(JSON.stringify([facts.email ?? null, setting?.updatedAt ?? null])).digest('hex').slice(0, 16);
+}
+
+/**
+ * The refusal recorded on `b` still holds and its wait is not over: the
+ * account's address and setting are those it was refused for, and the account
+ * was not used since.
+ */
+function heldBack (b: Bookkeeping, facts: SweepFacts, setting: Setting | null, now: number): boolean {
+  const mark = b.reminders.refused;
+  if (mark == null || mark.key !== refusalKey(facts, setting)) return false;
+  if (facts.activity.at != null && facts.activity.at > mark.at) return false;
+  return now < mark.retryAt;
+}
+
+/**
+ * `b` with one more refusal for good: the wait before the next attempt
+ * doubles at each one in a row (two pass intervals, then four, ...), up to
+ * `REFUSAL_BACKOFF_MAX_SECONDS`; a refusal after a change of the account
+ * starts the count again.
+ */
+function withRefusal (b: Bookkeeping, facts: SweepFacts, setting: Setting | null, now: number, config: AutoDeletionConfig): Bookkeeping {
+  const prev = b.reminders.refused;
+  const key = refusalKey(facts, setting);
+  const holds = prev != null && prev.key === key && !(facts.activity.at != null && facts.activity.at > prev.at);
+  const count = (holds ? prev.count : 0) + 1;
+  const wait = Math.min(2 ** count * (config.sweepIntervalMs / 1000), REFUSAL_BACKOFF_MAX_SECONDS);
+  return { ...b, reminders: { ...b.reminders, refused: { count, at: now, retryAt: now + wait, key } } };
+}
+
+function withoutRefusal (b: Bookkeeping): Bookkeeping {
+  if (b.reminders.refused == null) return b;
+  const { refused: _refused, ...reminders } = b.reminders;
+  return { ...b, reminders };
+}
 
 /** No policy applies (no setting and no preset, or the holder's `never`). */
 function nothingSet (setting: Setting | null, config: AutoDeletionConfig): boolean {
@@ -557,7 +611,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     }
     // Every pass ends with this line, an idle one too: its duration is the measure of the pass.
     logger.info(`auto-deletion sweep: pass ended in ${Date.now() - startedMs} ms, ${accounts.length} account(s) listed, ${visited} looked at, ${accounts.length - visited} skipped; ` +
-      `${r.accounts} account(s) with a schedule, ${r.reminders} reminder(s) sent, ${r.reminderFailures} refused, ${r.erased} account(s) erased, ${r.completed} unfinished erasure(s) completed, ${r.blocked} newly blocked, ${r.deferred} left for the next pass (maxDeletionsPerPass), ${r.failed} failure(s)`);
+      `${r.accounts} account(s) with a schedule, ${r.reminders} reminder(s) sent, ${r.reminderFailures} refused, ${r.remindersHeldBack} held back after a refusal, ${r.erased} account(s) erased, ${r.completed} unfinished erasure(s) completed, ${r.blocked} newly blocked, ${r.deferred} left for the next pass (maxDeletionsPerPass), ${r.failed} failure(s)`);
     if (r.remindersOff > 0) {
       logger.info(`auto-deletion sweep: ${r.remindersOff} reminder(s) due but services.email.sendAccountDeletionReminder is false: without a first notice, those accounts are not deleted`);
     }
@@ -701,7 +755,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   }
 
   /** Sends one mail unless the transport already failed this pass. */
-  async function send (ctx: PassContext, mail: () => Promise<SendOutcome>): Promise<SendOutcome | 'held'> {
+  async function send<O extends ReminderOutcome> (ctx: PassContext, mail: () => Promise<O>): Promise<O | 'held'> {
     if (ctx.mailDown) {
       ctx.result.mailHeld++;
       return 'held';
@@ -813,6 +867,9 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
         logger.info(`auto-deletion sweep (dry run): would send the ${leadDays}-day reminder to account "${account.username}" (${account.id})`);
       } else if (ctx.mailDown) {
         result.mailHeld++;
+      } else if (heldBack(b, facts, setting, deps.now())) {
+        // Refused for good before, the account unchanged since: tried again once its back-off is over.
+        result.remindersHeldBack++;
       } else {
         await save(b); // intent first: a crash after the send repeats it, never skips it
         const now = deps.now();
@@ -821,11 +878,19 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
         const key = `${account.id}:${b.reminders.deadlineDay}:${leadDays}`;
         if (outcome === 'sent') {
           refusedReminders.delete(key);
-          b = withNotice(b, now, leadDays);
+          b = withNotice(withoutRefusal(b), now, leadDays);
           await save(b);
           result.reminders++;
         } else if (outcome === 'off') {
           result.remindersOff++;
+        } else if (outcome === 'refused') {
+          result.reminderFailures++;
+          b = withRefusal(b, facts, setting, now, config);
+          if (!refusedReminders.has(key)) {
+            refusedReminders.add(key);
+            logger.warn(`auto-deletion sweep: the ${leadDays}-day reminder to account "${account.username}" (${account.id}) was refused for good (the address is rejected, or another account holds it); ` +
+              `tried again after a wait that doubles at each refusal up to ${REFUSAL_BACKOFF_MAX_SECONDS / DAY_SECONDS} days, at once after a change of the address, of the setting or a use of the account; not logged again`);
+          }
         } else if (outcome === 'rejected') {
           result.reminderFailures++;
           if (!refusedReminders.has(key)) {

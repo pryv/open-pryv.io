@@ -17,7 +17,7 @@ import { getActivity } from 'business/src/accesses/accountActivity.ts';
 import type { ActivityAccessesRepo } from 'business/src/accesses/accountActivity.ts';
 import { createAutoDeletionSweep, LOCK_SETTLE_SECONDS } from 'business/src/autoDeletion/sweep.ts';
 import { pollSeconds as platformConfigPollSeconds } from 'business/src/platformConfig/index.ts';
-import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord, LiftNotice, SuspensionRecord } from 'business/src/autoDeletion/sweep.ts';
+import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord, LiftNotice, SuspensionRecord, ReminderOutcome } from 'business/src/autoDeletion/sweep.ts';
 import { DAY_SECONDS } from 'business/src/autoDeletion/deadline.ts';
 import cache from 'cache';
 import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars, formatInstant } from './autoDeletion.ts';
@@ -83,15 +83,17 @@ function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: 
  * twice (one repeated after a crash or a concurrent change is, primary
  * included).
  */
-async function sendScheduleMail (config: ConfigLike, kind: 'reminder' | 'blocked', account: SweepAccount, facts: AccountFacts, notice: Notice) {
+async function sendScheduleMail (config: ConfigLike, kind: 'reminder' | 'blocked', account: SweepAccount, facts: AccountFacts, notice: Notice): Promise<ReminderOutcome> {
   const transfer = await transferVars(config, account, notice.policy.action === 'transfer' ? notice.setting ?? null : null);
   const substitutionsFor = (lang: string) => reminderSubstitutions(config, account, notice, lang, transfer);
-  const outcome = await sendAutoDeletionMail(config, kind, account, facts, substitutionsFor);
+  let permanent = false;
+  const outcome = await sendAutoDeletionMail(config, kind, account, facts, substitutionsFor, undefined, (refusal) => { permanent = refusal === 'permanent'; });
   if (kind === 'reminder' && outcome === 'sent') {
     const beneficiary = notice.policy.action === 'transfer' ? notice.setting?.transfer?.email : null;
     await sendReminderCopies(config, account, facts, substitutionsFor, [beneficiary]);
   }
-  return outcome;
+  // A reminder refused for good backs off (see the sweep); a blocked mail is sent once anyway.
+  return kind === 'reminder' && outcome === 'rejected' && permanent ? 'refused' : outcome;
 }
 
 /**
@@ -265,7 +267,10 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     beginPass: passFacts.beginPass,
     readActivity: (account) => getActivity(storageLayer.accesses as unknown as ActivityAccessesRepo, account, now(), { countApps: autoDeletionConfig(config).inactivity.countAppUse }),
     sendReminder: (account, facts, notice) => sendScheduleMail(config, 'reminder', account, facts, notice),
-    sendBlocked: (account, facts, notice) => sendScheduleMail(config, 'blocked', account, facts, notice),
+    sendBlocked: async (account, facts, notice) => {
+      const outcome = await sendScheduleMail(config, 'blocked', account, facts, notice);
+      return outcome === 'refused' ? 'rejected' : outcome;
+    },
     sendTransferMail: (account, facts, notice) => sendTransferMail(config, account, facts, notice),
     delegationOf: async (account, claimedBy) => {
       const delegation = getTransferDelegation();

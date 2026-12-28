@@ -288,10 +288,14 @@ export type MailOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed'
  * `no-template`: this core has no template for the mail (in the account's
  * language nor the default one), a gap in its template set, not an outage:
  * not sent, never recorded as sent. `failed`: any other failure, the
- * transport's. Never throws: a failure is logged.
+ * transport's. Never throws: a failure is logged. `refusal`, when given, is
+ * told whether a `rejected` holds for good (`permanent`: the mail server
+ * rejected the address, or another account holds it) or is a deferral
+ * (`temporary`: the mail server asked to try later).
  */
 export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeletionMail, user: UserRef, facts: AccountFacts,
-  substitutionsFor: (lang: string) => Record<string, string>, to?: { email: string }): Promise<MailOutcome> {
+  substitutionsFor: (lang: string) => Record<string, string>, to?: { email: string },
+  refusal?: (kind: 'permanent' | 'temporary') => void): Promise<MailOutcome> {
   const mail = AUTO_DELETION_MAILS[kind];
   let template: string = mail.template;
   let lang = '';
@@ -304,11 +308,17 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     // sweep). A failed lookup is a failed send, retried. The live lookup runs
     // after the switched-off cases, so a mail that would not be sent anyway
     // does not read the platform.
-    if (to == null && facts.emailHeld === true) return 'rejected';
+    if (to == null && facts.emailHeld === true) {
+      refusal?.('permanent');
+      return 'rejected';
+    }
     if (to == null && (!facts.notifiable || facts.email == null)) return 'off';
     if (to != null && (facts.mail === 'not-configured' || to.email === '')) return 'off';
     if (!isMailKindSwitchedOn(emailSettings, mail.flag)) return 'off';
-    if (to == null && await isStoredEmailHeldElsewhere(user.username, facts.email, `auto-deletion ${kind} mail`, logger)) return 'rejected';
+    if (to == null && await isStoredEmailHeldElsewhere(user.username, facts.email, `auto-deletion ${kind} mail`, logger)) {
+      refusal?.('permanent');
+      return 'rejected';
+    }
     lang = facts.language || emailSettings.defaultLang || 'en';
     const configured = (emailSettings as Record<string, unknown>)[mail.templateKey];
     if (typeof configured === 'string' && configured !== '') template = configured;
@@ -327,7 +337,15 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     if (!isLoggedMailFailure(err)) {
       logger.warn(`auto-deletion ${kind} mail for user "${user.username}" not sent: ${err instanceof Error ? err.message : String(err)}`);
     }
-    return isRecipientRejected(err) || isRecipientDeferred(err) ? 'rejected' : 'failed';
+    if (isRecipientRejected(err)) {
+      refusal?.('permanent');
+      return 'rejected';
+    }
+    if (isRecipientDeferred(err)) {
+      refusal?.('temporary');
+      return 'rejected';
+    }
+    return 'failed';
   }
 }
 

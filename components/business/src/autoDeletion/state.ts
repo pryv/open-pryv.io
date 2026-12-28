@@ -129,8 +129,19 @@ export type Bookkeeping = {
   deadlineReason?: 'date' | 'inactivity' | 'minimum-notice';
   /** First notice sent under the current policy (confirmation or reminder). */
   firstNoticeAt?: number;
-  /** `skipped`: not sent (due together with a more imminent lead, after downtime, or once the account was due). */
-  reminders: { deadlineDay: number | null; sent: Array<{ leadDays: number; at: number; skipped?: boolean }> };
+  /**
+   * `skipped`: not sent (due together with a more imminent lead, after
+   * downtime, or once the account was due). `refused`: the reminders of this
+   * deadline were refused for good (the address rejected, or held by another
+   * account) `count` times in a row, the last at `at`; the next attempt waits
+   * until `retryAt`, unless the account changed (`key`: of its address and
+   * setting; or its use since `at`). It goes with the deadline (see `evaluate`).
+   */
+  reminders: {
+    deadlineDay: number | null;
+    sent: Array<{ leadDays: number; at: number; skipped?: boolean }>;
+    refused?: { count: number; at: number; retryAt: number; key: string };
+  };
   /** `notifiedAt`: the holder was mailed about this block (once); `guard`: the deletion guard that refused. */
   blocked?: { reason: string; at: number; notifiedAt?: number; guard?: string };
   /**

@@ -149,6 +149,8 @@ export function evaluate (input: EvaluateInput): Evaluation {
       sent: sameDeadline ? prev.reminders.sent.slice() : []
     }
   };
+  // A refusal of the reminders counts for the deadline they named (a new one starts over).
+  if (sameDeadline && prev.reminders.refused != null) next.reminders.refused = prev.reminders.refused;
   if (firstNoticeAt != null) next.firstNoticeAt = firstNoticeAt;
   if (prev?.blocked != null && !ENGINE_BLOCKS.includes(prev.blocked.reason) && !restart) next.blocked = prev.blocked;
 

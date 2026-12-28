@@ -1292,6 +1292,71 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.deepEqual(starts, [true, true, false]);
   });
 
+  it('[ADSW38] a reminder refused for good is tried again after a wait doubling up to 7 days; a deferral keeps every pass; a change of the setting ends the wait', async function () {
+    const refused = await freshUser();
+    const deferred = await freshUser();
+    for (const u of [refused, deferred]) await state.setSetting(u.id, inactivity(100), 'test');
+    const outcomes = { [refused.username]: 'refused', [deferred.username]: 'rejected' };
+    const attempts = { [refused.username]: [], [deferred.username]: [] };
+    let s = null;
+    s = await sweepFor([refused, deferred], {
+      sendReminder: async (account) => { attempts[account.username].push((s.clock.t - T0) / DAY); return outcomes[account.username]; }
+    });
+    await s.run(T0);
+    let held = 0;
+    for (let d = 40; d <= 55; d += 0.25) held += (await s.run(T0 + d * DAY)).remindersHeldBack;
+    // a 6 h interval: 12 h, 1 day, 2, 4, then 7 days (8 capped)
+    assert.deepEqual(attempts[refused.username], [40, 40.5, 41.5, 43.5, 47.5, 54.5]);
+    assert.equal(held, 61 - 6, 'every other pass of the period held it back');
+    assert.equal(attempts[deferred.username].length, 61, 'a deferral is tried at every pass');
+    const mark = (await state.getBookkeeping(refused.id)).reminders.refused;
+    assert.equal(mark.count, 6);
+    assert.equal(mark.retryAt, T0 + 61.5 * DAY);
+    assert.ok(!JSON.stringify(mark).includes('@'), 'no address in the row');
+    assert.equal(s.lines.filter((l) => l.msg.includes('refused for good') && l.msg.includes(refused.username)).length, 1, 'logged once');
+    // the holder saves the setting again (the same schedule): tried at the next pass
+    await state.setSetting(refused.id, inactivity(100, { updatedAt: T0 + 55 * DAY }), 'test');
+    await s.run(T0 + 55.25 * DAY);
+    assert.deepEqual(attempts[refused.username].slice(-1), [55.25]);
+    assert.equal((await state.getBookkeeping(refused.id)).reminders.refused.count, 1, 'the count starts again');
+    outcomes[refused.username] = 'sent';
+    await s.run(T0 + 55.5 * DAY);
+    assert.deepEqual(attempts[refused.username].slice(-1), [55.25], 'still in its first wait (12 h)');
+    await s.run(T0 + 55.75 * DAY);
+    assert.deepEqual(attempts[refused.username].slice(-1), [55.75]);
+    const b = await state.getBookkeeping(refused.id);
+    assert.equal(b.reminders.refused, undefined, 'sent: the mark goes');
+    assert.deepEqual(b.reminders.sent.map((x) => x.leadDays), [60]);
+  });
+
+  it('[ADSW39] an address another account holds is a refusal for good: the real reminder mail answers so and the sweep backs off', async function () {
+    const { loadAccountFacts } = require('api-server/src/methods/helpers/autoDeletion.ts');
+    const u = await freshUser();
+    await state.setSetting(u.id, inactivity(100), 'test');
+    const clock = { t: T0 };
+    const { lines, logger } = captureLogger();
+    const sweep = await createAccountAutoDeletionSweep(config, {
+      listAccounts: async () => [{ id: u.id, username: u.username }],
+      listPendingErasures: () => pendingOf([u]),
+      now: () => clock.t,
+      logger,
+      loadFacts: async (account) => ({ ...(await loadAccountFacts(config, account, clock.t)), emailHeld: true })
+    });
+    await withInjectedConfig({ services: { email: { sendAccountDeletionReminder: true } } }, async () => {
+      clock.t = T0;
+      await sweep.runPass();
+      clock.t = T0 + 40 * DAY;
+      const r = await sweep.runPass();
+      assert.equal(r.reminderFailures, 1, JSON.stringify(r));
+      clock.t = T0 + 40.25 * DAY;
+      assert.equal((await sweep.runPass()).remindersHeldBack, 1);
+    });
+    const mark = (await state.getBookkeeping(u.id)).reminders.refused;
+    assert.equal(mark.count, 1);
+    assert.equal(mark.retryAt, T0 + 40.5 * DAY);
+    assert.ok(lines.some((l) => l.msg.includes('refused for good')), JSON.stringify(lines));
+  });
+
   it('[ADSW18] the sweep runs in the worker the master designates for the background loops', function () {
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '1' }), true);
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '0' }), false);
