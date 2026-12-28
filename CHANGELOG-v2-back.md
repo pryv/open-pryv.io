@@ -2,60 +2,6 @@
 
 ## Unreleased
 
-### Start on the boot cache while the platform store does not answer
-
-- `storages/engines/rqlite/src/rqliteProcess.ts`: `waitForStore` (the readiness wait, then, with
-  `mayStartWithoutLeader`, `/readyz?noleader` probed after the whole budget: `{ leader: false }`; an external rqlited
-  that never answers too); `start` (option `mayStartWithoutLeader`, honoured only for a node holding Raft state that
-  does not join) and `waitForExternal` answer `{ leader }`.
-- `DBrqlite.init({ mayNotAnswer, waitMs })` answers false on no answer (a refused or reset connection counts there);
-  `storages.init(config, { platformStoreMayNotAnswer, platformInitWaitMs })` (default: in a cluster worker; 3 s for a
-  worker of a master started on its cache, `PRYV_STORE_DOWN_START`), `platformStoreAtInit()`.
-  `platformStorage/noAnswer.ts`: `isConnectionFailure`, `isPlatformUnreachable`.
-- `platformConfig/bootCache.ts`: the mark `checked` (`noteCheckedStart`, `carryCheckedMark`, `revokeCheckedStart`,
-  `bootCacheMark`), the gate `storeDownStartRefusal`; `writeBootCache` writes an empty file at revision 0 instead of
-  removing it. `keys/keyPosture.ts` (new): `keyPostureOf`, an HMAC under a root-derived key of the key settings.
-  `defaultKeyRootGuard` revokes the mark on a `KeyRootMismatchError`.
-- `platformConfig/storeDownStart.ts` (new): the state, the warning, the worker environment, `startRecheck`.
-  `bin/master.js` wires it (the skipped steps, `completeStoreDownStart`, the `store-down-worker` message of a worker
-  that started without the store under a checked master: the workers restarted once the store answers).
-  `masterShutdown.shutdown(signal, exitCode)`.
-- `Platform`: a registration the store does not answer at init is deferred in a process allowed to start without
-  it (`registrationDeferred`, `completeDeferredRegistration`, retried every 5 s). API worker (`server.ts`): hosted
-  sites and adapter routes left out when their checks get no answer.
-- `oauth2/src/revokedClientsCache.ts`, `revokedKeysCache.ts`: fail closed before the first load that succeeded.
-- `platformConfig/localSwitch.ts`: `startWithoutStore`. `admin/setupChecks.ts`: `storeDownStartSince`.
-- boiler: `PRYV_BOILER_LATE_SYNC=1` runs the `lateSync` steps under `skipOverrideConfig` (a test of server processes
-  on their boot cache).
-- Tests: `api-server/test/master-store-down-seq.test.js` ([SDMS1]-[SDMS6], a master through a proxy of the
-  suite's rqlited: up, no leader, connections closed), [BCRC*], [KRSD*], [RQNL*], [DBNL1], [RKFC*], [SCSD1],
-  [MSEC1].
-
-### Operator hardening
-
-- `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and
-  `business/src/auth/peerSignature.ts` `peerAuthAdminKeyWarning(config)`: one wording for the boot
-  (`config-validation.js` `rqliteAuthWarnings`, new, and `peerAuthWarnings`, now through the helper),
-  `bin/check-config.js` and the `cluster-credentials` setup check (`admin/setupChecks.ts`, after `admin-key`).
-- `bin/platform-config.js` `refusedUntrailed(config, act, force)`: the platform-trail plan of the act asked before
-  the write (core set / unset / prune, set --secret, unset of a secret row, import of secrets or core rows,
-  seed --with-secrets, secrets rekey, signing-keys acts); a failed record after a forced write says so.
-- `bin/access-scope-audit.js`: the `accesses.childClip` verdict through `platformConfig.readerWith`.
-- CI: the PostgreSQL service's superuser is `postgres`; a step creates the role `pryv` (NOSUPERUSER, NOBYPASSRLS,
-  NOCREATEROLE, CREATEDB) and its database, and checks its attributes; `[ACCL9]` reaches a role able to create roles
-  through `PRYV_TEST_PG_ADMIN_USER` / `PRYV_TEST_PG_ADMIN_PASSWORD`.
-- `unindexedWritesGuard.ts`: its comment recommends the `pryv.unindexed_writes` escape (`PGOPTIONS` for
-  `pg_restore`) over `--disable-triggers`. `systemRoutes/common.ts`: the unused `KEY_ONLY` removed.
-- Tests: `[ADCC1]`-`[ADCC2]`, `[RQAW1]`, `[CKRC1]`-`[CKRC2]`, `[ASAPC]`, `[PCK18]` (rewritten: refused, then
-  `--force`).
-
-### Tests: `[AAPR21]` no longer races the PostgreSQL audit engine
-
-- Tests only: `[AAPR21]` asserted that a write issued during the range check of a visit was already done when the
-  record of the cut was due; with the PostgreSQL audit engine that write's round trips (lock, insert, commit) can
-  still be under way then (seen once in CI). The record now waits for the write's own promise; on SQLite the write is
-  still asserted done at that point, and on both the write is asserted chained above the cut.
-
 ### Storage interface: `baseStorage` version 5
 
 - `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the
@@ -187,6 +133,62 @@
   (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
+
+## 2.0.0-rc.113 - 2026-12-27
+
+### Start on the boot cache while the platform store does not answer
+
+- `storages/engines/rqlite/src/rqliteProcess.ts`: `waitForStore` (the readiness wait, then, with
+  `mayStartWithoutLeader`, `/readyz?noleader` probed after the whole budget: `{ leader: false }`; an external rqlited
+  that never answers too); `start` (option `mayStartWithoutLeader`, honoured only for a node holding Raft state that
+  does not join) and `waitForExternal` answer `{ leader }`.
+- `DBrqlite.init({ mayNotAnswer, waitMs })` answers false on no answer (a refused or reset connection counts there);
+  `storages.init(config, { platformStoreMayNotAnswer, platformInitWaitMs })` (default: in a cluster worker; 3 s for a
+  worker of a master started on its cache, `PRYV_STORE_DOWN_START`), `platformStoreAtInit()`.
+  `platformStorage/noAnswer.ts`: `isConnectionFailure`, `isPlatformUnreachable`.
+- `platformConfig/bootCache.ts`: the mark `checked` (`noteCheckedStart`, `carryCheckedMark`, `revokeCheckedStart`,
+  `bootCacheMark`), the gate `storeDownStartRefusal`; `writeBootCache` writes an empty file at revision 0 instead of
+  removing it. `keys/keyPosture.ts` (new): `keyPostureOf`, an HMAC under a root-derived key of the key settings.
+  `defaultKeyRootGuard` revokes the mark on a `KeyRootMismatchError`.
+- `platformConfig/storeDownStart.ts` (new): the state, the warning, the worker environment, `startRecheck`.
+  `bin/master.js` wires it (the skipped steps, `completeStoreDownStart`, the `store-down-worker` message of a worker
+  that started without the store under a checked master: the workers restarted once the store answers).
+  `masterShutdown.shutdown(signal, exitCode)`.
+- `Platform`: a registration the store does not answer at init is deferred in a process allowed to start without
+  it (`registrationDeferred`, `completeDeferredRegistration`, retried every 5 s). API worker (`server.ts`): hosted
+  sites and adapter routes left out when their checks get no answer.
+- `oauth2/src/revokedClientsCache.ts`, `revokedKeysCache.ts`: fail closed before the first load that succeeded.
+- `platformConfig/localSwitch.ts`: `startWithoutStore`. `admin/setupChecks.ts`: `storeDownStartSince`.
+- boiler: `PRYV_BOILER_LATE_SYNC=1` runs the `lateSync` steps under `skipOverrideConfig` (a test of server processes
+  on their boot cache).
+- Tests: `api-server/test/master-store-down-seq.test.js` ([SDMS1]-[SDMS6], a master through a proxy of the
+  suite's rqlited: up, no leader, connections closed), [BCRC*], [KRSD*], [RQNL*], [DBNL1], [RKFC*], [SCSD1],
+  [MSEC1].
+
+### Operator hardening
+
+- `storages/engines/rqlite/src/auth.ts` `missingCredentialsWarning(platformEngine, auth)` and
+  `business/src/auth/peerSignature.ts` `peerAuthAdminKeyWarning(config)`: one wording for the boot
+  (`config-validation.js` `rqliteAuthWarnings`, new, and `peerAuthWarnings`, now through the helper),
+  `bin/check-config.js` and the `cluster-credentials` setup check (`admin/setupChecks.ts`, after `admin-key`).
+- `bin/platform-config.js` `refusedUntrailed(config, act, force)`: the platform-trail plan of the act asked before
+  the write (core set / unset / prune, set --secret, unset of a secret row, import of secrets or core rows,
+  seed --with-secrets, secrets rekey, signing-keys acts); a failed record after a forced write says so.
+- `bin/access-scope-audit.js`: the `accesses.childClip` verdict through `platformConfig.readerWith`.
+- CI: the PostgreSQL service's superuser is `postgres`; a step creates the role `pryv` (NOSUPERUSER, NOBYPASSRLS,
+  NOCREATEROLE, CREATEDB) and its database, and checks its attributes; `[ACCL9]` reaches a role able to create roles
+  through `PRYV_TEST_PG_ADMIN_USER` / `PRYV_TEST_PG_ADMIN_PASSWORD`.
+- `unindexedWritesGuard.ts`: its comment recommends the `pryv.unindexed_writes` escape (`PGOPTIONS` for
+  `pg_restore`) over `--disable-triggers`. `systemRoutes/common.ts`: the unused `KEY_ONLY` removed.
+- Tests: `[ADCC1]`-`[ADCC2]`, `[RQAW1]`, `[CKRC1]`-`[CKRC2]`, `[ASAPC]`, `[PCK18]` (rewritten: refused, then
+  `--force`).
+
+### Tests: `[AAPR21]` no longer races the PostgreSQL audit engine
+
+- Tests only: `[AAPR21]` asserted that a write issued during the range check of a visit was already done when the
+  record of the cut was due; with the PostgreSQL audit engine that write's round trips (lock, insert, commit) can
+  still be under way then (seen once in CI). The record now waits for the write's own promise; on SQLite the write is
+  still asserted done at that point, and on both the write is asserted chained above the cut.
 
 ### Portal default version 0.17.0
 
