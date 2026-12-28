@@ -91,4 +91,15 @@ describe('[CQIV] events on a declared content path: values too large for an inde
     assert.deepStrictEqual(await idsOf({ content: JSON.stringify([{ path: '$', eq: BIG + '-content' }]) }), [res.body.event.id]);
     assert.deepStrictEqual(await idsOf({ content: JSON.stringify([{ path: '$', prefix: BIG.slice(0, 64) }]) }), [res.body.event.id]);
   });
+
+  it('[CQIV3] events.update to a 10 kB value on declared paths succeeds, and events.get finds it by that value', async function () {
+    const created = await create({ content: 'to update', clientData: { sourceKey: 'imp-' + cuid() } });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const id = created.body.event.id;
+    const updated = await coreRequest.put('/' + username + '/events/' + id).set('Authorization', token)
+      .send({ content: BIG + '-updated', clientData: { sourceKey: BIG + '-updated' } });
+    assert.strictEqual(updated.status, 200, JSON.stringify(updated.body));
+    assert.deepStrictEqual(await idsOf({ clientData: JSON.stringify([{ path: 'sourceKey', eq: BIG + '-updated' }]) }), [id]);
+    assert.deepStrictEqual(await idsOf({ content: JSON.stringify([{ path: '$', eq: BIG + '-updated' }]) }), [id]);
+  });
 });
