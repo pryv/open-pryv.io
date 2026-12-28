@@ -1530,6 +1530,31 @@ function createAccessUpdateForgePreventionHook (deps: Deps): Middleware {
 }
 
 /**
+ * accesses.create / accesses.update hook: the names the plugin gives a
+ * relationship's accesses (`C.isDerivedAccessName`: the back channel, the data
+ * grant) are derived from the app code and the counterparty, so anyone can
+ * compute them. A create under such a name, or an update giving an access
+ * such a name it does not already hold (after the route loaded the target,
+ * `params.targetAccess`), is refused on the name alone, for every token,
+ * whether an access holds the name or not: a duplicate-name refusal would tell
+ * that the account has the relationship, and an access created first under
+ * the name would stop the relationship's own from being minted. The plugin
+ * creates its accesses through the data-access layer, never through this
+ * route.
+ */
+function createAccessReservedNameGuardHook (deps: Deps, method: 'create' | 'update'): Middleware {
+  return function cmcAccessReservedNameGuard (_context, params, _result, next) {
+    const name = method === 'create' ? params?.name : params?.update?.name;
+    if (!C.isDerivedAccessName(name)) return next();
+    if (method === 'update' && name === (params?.targetAccess as { name?: unknown } | null | undefined)?.name) return next();
+    return next(deps.errors.invalidOperation(
+      'This name has the form the CMC plugin gives to relationship accesses: choose another one',
+      { id: CmcErrorIds.RESERVED_ACCESS_NAME }
+    ));
+  };
+}
+
+/**
  * accesses.update hook, after the route loaded the target
  * (`params.targetAccess`): an access that carries `clientData.cmc` keeps it.
  * The update merges `clientData` one level deep and `null` removes a key, so
@@ -1828,6 +1853,7 @@ export {
   createAccessCreateForgePreventionHook,
   createReachChildCreatedHook,
   createAccessUpdateForgePreventionHook,
+  createAccessReservedNameGuardHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,
 };

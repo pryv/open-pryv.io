@@ -308,6 +308,33 @@ const DERIVED_EVENT_ID_PREFIXES: readonly string[] = Object.freeze([
   REACH_KEY_ID_PREFIX,
 ]);
 
+// --- Derived access names ---
+
+// The names the plugin gives a relationship's accesses when it creates them,
+// derived from the app code and the counterparty: the requester's back
+// channel (`cmc-back-channel-<app-code>--<counterparty-slug>[--<scope hash>]`,
+// handleIncomingAccept.ts) and, when the accept names none, the accepter's
+// data grant (`cmc:<app-code>:<username>@<host>`, `cmc-member:` for a
+// membership, acceptOrchestration.ts). Whoever knows the inputs computes the
+// name, so the API refuses to create an access under such a name, or to
+// rename one to it, whether an access holds it or not (see
+// `createAccessReservedNameGuardHook`): a duplicate-name refusal would tell
+// that the relationship exists. The plugin writes its accesses through the
+// data-access layer.
+const BACK_CHANNEL_ACCESS_NAME_PREFIX = 'cmc-back-channel-';
+const DATA_GRANT_ACCESS_NAME_PREFIX = 'cmc:';
+const MEMBERSHIP_GRANT_ACCESS_NAME_PREFIX = 'cmc-member:';
+
+/** Whether `name` has the shape of a name the plugin derives for a relationship's access. */
+function isDerivedAccessName (name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  if (name.startsWith(BACK_CHANNEL_ACCESS_NAME_PREFIX)) return true;
+  for (const prefix of [DATA_GRANT_ACCESS_NAME_PREFIX, MEMBERSHIP_GRANT_ACCESS_NAME_PREFIX]) {
+    if (name.startsWith(prefix) && name.indexOf(':', prefix.length) !== -1 && name.includes('@')) return true;
+  }
+  return false;
+}
+
 /**
  * Extract the app-code segment for any `:_cmc:apps:<app-code>[:...]` id.
  * Returns null for ids that aren't under `:_cmc:apps:`.
@@ -593,6 +620,12 @@ export {
   PSEUDONYM_KEY_ID_PREFIX,
   REACH_KEY_ID_PREFIX,
   DERIVED_EVENT_ID_PREFIXES,
+
+  // derived access names
+  BACK_CHANNEL_ACCESS_NAME_PREFIX,
+  DATA_GRANT_ACCESS_NAME_PREFIX,
+  MEMBERSHIP_GRANT_ACCESS_NAME_PREFIX,
+  isDerivedAccessName,
 
   // event types
   ET_REQUEST,

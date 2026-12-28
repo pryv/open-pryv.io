@@ -178,4 +178,53 @@ describe('[CPSN] computable CMC stream ids and access names: no existence answer
     const scope = await coreRequest.get('/' + username + '/events').query({ streams: JSON.stringify([APP_SCOPE]) }).set('Authorization', tokens.outsider);
     assert.strictEqual(scope.status, 403, JSON.stringify(scope.body));
   });
+
+  describe('[CPAN] relationship access names', function () {
+    const backChannelName = (name) => 'cmc-back-channel-' + APP_CODE + '--' + slugOf(name);
+    const dataGrantName = (name) => 'cmc:' + APP_CODE + ':' + name + '@cpsn.example.com';
+
+    before(async function () {
+      // The accesses the plugin creates for a relationship with alice (the
+      // requester's back channel, the accepter's data grant), as stored.
+      for (const name of [backChannelName('alice'), dataGrantName('alice')]) {
+        await fixturesUser.access({ type: 'shared', name, token: cuid(), permissions: [{ streamId: ids.chat, level: 'contribute' }] });
+      }
+    });
+
+    it('[CPN1] the names of the relationship accesses are refused on their shape, whether such an access exists or not', async function () {
+      for (const token of [tokens.outsider, tokens.personal]) {
+        for (const [name, absentName] of [[backChannelName('alice'), backChannelName('nobody')], [dataGrantName('alice'), dataGrantName('nobody')]]) {
+          const create = (n) => coreRequest.post('/' + username + '/accesses').set('Authorization', token)
+            .send({ type: 'shared', name: n, permissions: [{ streamId: PLAIN, level: 'read' }] });
+          const got = await create(name);
+          const missing = await create(absentName);
+          assert.strictEqual(missing.status, 400, 'absent name: ' + JSON.stringify(missing.body));
+          assert.strictEqual(missing.body.error?.data?.id, 'cmc-reserved-access-name', JSON.stringify(missing.body));
+          assert.deepStrictEqual(shapeOf(got, name), shapeOf(missing, absentName), name);
+        }
+      }
+      // Renaming an access into the family: the same refusal.
+      const own = await coreRequest.post('/' + username + '/accesses').set('Authorization', tokens.outsider)
+        .send({ type: 'shared', name: 'cpsn-own-' + cuid(), permissions: [{ streamId: PLAIN, level: 'read' }] });
+      assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+      const rename = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', tokens.outsider)
+        .send({ name: backChannelName('alice') });
+      const renameAbsent = await coreRequest.put('/' + username + '/accesses/' + own.body.access.id).set('Authorization', tokens.outsider)
+        .send({ name: backChannelName('nobody') });
+      assert.strictEqual(renameAbsent.status, 400, JSON.stringify(renameAbsent.body));
+      assert.deepStrictEqual(shapeOf(rename, backChannelName('alice')), shapeOf(renameAbsent, backChannelName('nobody')));
+    });
+
+    it('[CPN2] other names, and an update keeping a stored name of the family, go on as before', async function () {
+      const res = await coreRequest.post('/' + username + '/accesses').set('Authorization', tokens.outsider)
+        .send({ type: 'shared', name: 'cmc-like but not derived', permissions: [{ streamId: PLAIN, level: 'read' }] });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const list = await coreRequest.get('/' + username + '/accesses').set('Authorization', tokens.personal);
+      const stored = list.body.accesses?.find((a) => a.name === dataGrantName('alice'));
+      assert.ok(stored != null, JSON.stringify(list.body));
+      const keep = await coreRequest.put('/' + username + '/accesses/' + stored.id).set('Authorization', tokens.personal)
+        .send({ name: dataGrantName('alice'), expireAfter: 3600 });
+      assert.strictEqual(keep.status, 200, JSON.stringify(keep.body));
+    });
+  });
 });

@@ -447,6 +447,11 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   // changes none of those it made.
   const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
   const cmcAccessUpdateForgePreventionHook = cmc.createAccessUpdateForgePreventionHook({ errors });
+  // The names the plugin gives a relationship's accesses are computable: never
+  // given through the API (an update keeping a stored one passes, once the
+  // target is loaded).
+  const cmcAccessCreateReservedNameGuard = cmc.createAccessReservedNameGuardHook({ errors }, 'create');
+  const cmcAccessUpdateReservedNameGuard = cmc.createAccessReservedNameGuardHook({ errors }, 'update');
   // After the target is loaded: an access carrying `clientData.cmc` keeps it.
   const cmcAccessUpdateStampGuardHook = cmc.createAccessUpdateStampGuardHook({ errors });
   const cmcAccessProvisionAppScopeHook = cmc.createAccessProvisionAppScopeHook({
@@ -490,6 +495,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     canonicalizePermissionStreamIds,
     cmcPeerHostAccessGateHook,
     cmcAccessCreateForgePreventionHook,
+    cmcAccessCreateReservedNameGuard,
     refuseHiddenStreamPermissions,
     delegationAccessCreateForgePreventionHook,
     delegationAccessCreateLineageHook,
@@ -1134,6 +1140,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     delegationAccessUpdateForgePreventionHook,
     platformAccessUpdateForgeHook,
     loadAccessForUpdate,
+    cmcAccessUpdateReservedNameGuard,
     checkAccessSizesForUpdate,
     refuseUnknownFeaturePermissionsForUpdate,
     refuseChangedForcedStreamsForUpdate,

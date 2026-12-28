@@ -287,7 +287,7 @@ function buildDataGrantPayload (params: {
   const memberName = membership != null ? memberDisplayName(meta.displayName) : null;
   const appCode = requesterAppCodeFromOffer(offerEvent);
   const computedName = accessName ??
-    ((membership != null ? 'cmc-member:' : 'cmc:') + (appCode || 'app') + ':' + counterparty.username + '@' + counterparty.host);
+    ((membership != null ? C.MEMBERSHIP_GRANT_ACCESS_NAME_PREFIX : C.DATA_GRANT_ACCESS_NAME_PREFIX) + (appCode || 'app') + ':' + counterparty.username + '@' + counterparty.host);
   const offeredPerms = permissionsFromOffer(offerEvent); // consent form (mandatory preserved)
   let basePerms: PermissionLike[];
   if (grantedPermissions != null) {

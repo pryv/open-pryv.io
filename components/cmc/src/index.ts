@@ -142,6 +142,7 @@ export const {
   createAccessCreateForgePreventionHook,
   createReachChildCreatedHook,
   createAccessUpdateForgePreventionHook,
+  createAccessReservedNameGuardHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,
 } = hooks;
