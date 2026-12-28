@@ -848,11 +848,17 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
 async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[], direction: string,
   wanted: number, lists: string[][]): Promise<number[] | null> {
   const probe = { sql: '' };
-  const probeDb: DbLike = Object.assign(Object.create(db), {
-    query: (sql: string, params: unknown[]) => { probe.sql = sql; return db.query(sql, params); }
-  });
   try {
-    const perEvent = await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists);
+    // One short transaction with JIT off: the probe's per-row EXISTS is costed
+    // above the JIT thresholds once the stream list is long, and the compilation
+    // then costs 100+ ms for a few ms of work. The page read is not affected.
+    const perEvent = await db.withTransaction(async (client) => {
+      await client.query('SET LOCAL jit = off', []);
+      const probeDb: DbLike = Object.assign(Object.create(db), {
+        query: (sql: string, params: unknown[]) => { probe.sql = sql; return client.query(sql, params); }
+      });
+      return await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists);
+    });
     return lists.flatMap((any, i) => perEvent.has(any) ? [i] : []);
   } catch (err) {
     // Advisory: the read goes on as it was. Logged with the statement text and

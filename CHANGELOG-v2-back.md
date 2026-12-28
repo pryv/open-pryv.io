@@ -14,6 +14,10 @@
   `skip + limit` rounded up to a power of two (the probe measures for that page size), exact for a read with a lower
   time bound. Concurrent identical reads share one probe; a failed probe is not kept. Results are unchanged: the
   decision only picks the plan. Tests [PGPC1]-[PGPC8].
+- The probe's statements run in one transaction with `SET LOCAL jit = off`: with a long stream list the per-row
+  `EXISTS` is costed above the JIT thresholds (PostgreSQL defaults), and the compilation took 100-250 ms for a few
+  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). The page read keeps
+  the server's setting. Test [PGPC9].
 
 ### Start on the boot cache while the platform store does not answer
 

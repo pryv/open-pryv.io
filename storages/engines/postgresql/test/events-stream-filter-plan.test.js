@@ -183,7 +183,14 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
         return db.query(sql, params);
       },
       queryIterable: (sql, params, batch) => { mains.push(sql); return db.queryIterable(sql, params, batch); },
-      withTransaction: (fn) => db.withTransaction(fn)
+      // The probe runs in its own transaction: its statements fail there.
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: (sql, params) => {
+          if (sql.startsWith('SET LOCAL')) return client.query(sql, params);
+          probes++;
+          return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+        }
+      }))
     }, FILES, {}, () => {}, {});
     const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
     const options = { sortAscending: false, skip: 0, limit: 20 };
@@ -215,18 +222,42 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     }
   });
 
-  /** A store over its own database handle (so its own plan cache), and the statements it sends. */
-  function freshStore () {
+  /**
+   * A store over its own database handle (so its own plan cache), and the statements it sends
+   * (those of its transactions too; `onTransactionQuery` sees each one with its client first).
+   */
+  function freshStore (onTransactionQuery = null) {
     const sent = [];
     const own = Object.create(userEvents);
     own.init({
       query: (sql, params) => { sent.push(sql); return db.query(sql, params); },
       queryIterable: (sql, params, batch) => { sent.push(sql); return db.queryIterable(sql, params, batch); },
-      withTransaction: (fn) => db.withTransaction(fn)
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: async (sql, params) => {
+          if (onTransactionQuery != null) await onTransactionQuery(client, sql);
+          sent.push(sql);
+          return client.query(sql, params);
+        }
+      }))
     }, FILES, {}, () => {}, {});
-    const probes = () => sent.filter((sql) => !sql.startsWith('SELECT e.* '));
+    const probes = () => sent.filter((sql) => !sql.startsWith('SELECT e.* ') && !sql.startsWith('SET LOCAL'));
     return { own, sent, probes };
   }
+
+  it('[PGPC9] the probe runs with JIT off, and the setting does not outlive it', async function () {
+    const jitOf = async (client) => (await client.query('SHOW jit', [])).rows[0].jit;
+    const before = await jitOf(db);
+    const seen = [];
+    const { own, probes } = freshStore(async (client, sql) => {
+      if (!sql.startsWith('SET LOCAL')) seen.push(await jitOf(client));
+    });
+    await own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, { sortAscending: false, skip: 0, limit: 20 });
+    assert.ok(probes().some((sql) => sql.includes('AS sliced')), 'the slice was measured');
+    assert.ok(seen.length > 0);
+    assert.deepStrictEqual([...new Set(seen)], ['off']);
+    // The pool's connections keep the server's setting.
+    for (let i = 0; i < 4; i++) assert.strictEqual(await jitOf(db), before);
+  });
 
   it('[PGPC1] the probe slice reads only the columns its conditions use', async function () {
     const { own, probes } = freshStore();
