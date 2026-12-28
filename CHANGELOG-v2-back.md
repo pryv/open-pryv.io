@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### Background passes: no longer a walk over every account (issue 186)
+
+Measured on a core of 36,727 accounts: each auto-deletion sweep pass ran about 73,000 statements (two per account)
+and the scrub of expired shared secrets that follows it about 37,000 more (one stream read per account); the
+storage-size job ran again 15 minutes after every restart. Results are unchanged; no schema change, no migration,
+no new configuration key.
+
+- **Log lines (operators):** every sweep pass logs `auto-deletion sweep: pass started, N account(s) listed, full
+  pass ...` (or `... accounts with nothing due before their next reminder or deadline are skipped`) and ends with
+  `auto-deletion sweep: pass ended in N ms, N account(s) listed, N looked at, N skipped; ...` and the former summary
+  counters, an idle pass too (the summary was logged only when a pass did something, without a duration). The
+  storage-size pass logs `storage-size pass started, N account(s) listed`, and its end line counts the accounts gone
+  or under erasure.
+- **Sweep reads in batches** (`components/business/src/autoDeletion/sweep.ts`, `state.ts` `loadHints`): the
+  settings and schedule rows are read 1,000 accounts at a time (PostgreSQL: two statements per thousand; SQLite: the
+  same reads as before, one file per account). An account with no setting, no schedule row and no preset is left out
+  without a read of its own; a failed batch read is logged and that batch is read account by account.
+- **Sweep skips idle schedules** (`deadline.ts` `earliestActionAt`): outside a full pass, an account whose schedule
+  row was written under the policy in effect now, and whose first reminder (else its deadline) is still to come, is
+  skipped (still counted). Use of the account only moves that instant later. Always looked at: suspended or blocked
+  rows, transfers, a row under another policy, a stored use time past the clock. The first pass after a start is a
+  full one (every account with a row), and so is the next one after a change of the auto-deletion settings (but
+  `sweepIntervalMs` and `maxDeletionsPerPass`), of the mail capability, of `accessTracking.isActive` or of
+  `user-account.delete`, or after a full pass that ended with a failure. The state is in memory only.
+- **Reminders refused for good back off:** a reminder whose address the mail server rejects (5xx on the recipient)
+  or that another account holds is tried again after two pass intervals, then four, doubling up to 7 days, at once
+  after a change of the address or setting or a use of the account (recorded on the schedule row, with a short
+  digest of what it was refused for, never the address). A deferral (4xx) and a failed transport (an HTTP 5xx of
+  the mail service) are still tried at every pass. Deletion timing is unchanged.
+- **Storage size no longer recomputed at each restart** (`helpers/storageUsedJob.ts`): the end of each complete
+  pass is recorded per core in the platform store (an expiring entry, `storage-used-last-pass:<core id>`, kept one
+  `account.storageUsed.intervalHours`); a start within it runs no pass at boot and logs when the next one runs. A
+  pass no longer reads each account's data (`getUserById`): the users index says whether the account is still there.
+  Where the platform store keeps no expiring entries, a pass runs after each start as before. `bin/nightly` still
+  runs one.
+- **Expired shared secrets** (`helpers/sharedSecretsExpiry.ts`): the accounts holding a live item without a positive
+  duration or ended are found first, then only those are scrubbed (limit and erasure exclusion kept); every account
+  is read where the store cannot tell or the read fails.
+- **Storage interfaces, optional (feature-detected, no version bump):** `UserAccountStorage.getAccountFieldForUsers`
+  and `StoreKeyValueData.getAllForUsers` (conformance `[UABR1]`-`[UABR3]`); local data store
+  `listUsersWithLapsedEvents`, through `Mall.usersWithLapsedLocalEvents` (`[SSXS4]`). Both in-tree engines implement
+  them.
+- Tests: `[ADSW32]`-`[ADSW39]`, `[ACXP20]`-`[ACXP22]` (a generated-case check of `earliestActionAt` against
+  `evaluate`), `[STUJ5]`-`[STUJ7]`, `[SSXS4]`, `[SSXS5]`.
+
 ### PostgreSQL: a cheaper stream-filter probe
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: the probe of a paged events read with a stream
