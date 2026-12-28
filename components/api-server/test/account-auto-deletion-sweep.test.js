@@ -1139,6 +1139,16 @@ describe('[ADSW] account auto-deletion sweep', function () {
     }
   });
 
+  it('[ADSW32] every pass logs a start line and an end line with its duration, an idle pass too', async function () {
+    const plain = await freshUser();
+    const s = await sweepFor([plain]);
+    await s.run(T0);
+    const info = s.lines.filter((l) => l.level === 'info').map((l) => l.msg);
+    const start = info.findIndex((m) => /^auto-deletion sweep: pass started, 1 account\(s\) listed$/.test(m));
+    const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 1 looked at, 0 skipped; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
+    assert.ok(start >= 0 && end > start, JSON.stringify(info));
+  });
+
   it('[ADSW18] the sweep runs in the worker the master designates for the background loops', function () {
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '1' }), true);
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '0' }), false);

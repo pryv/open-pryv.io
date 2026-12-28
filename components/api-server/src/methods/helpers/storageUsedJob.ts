@@ -41,6 +41,7 @@ export async function computeStorageUsedForAllAccounts (logger: Logger = getLogg
   const repository = await getUsersRepository();
   const size = new Size();
   const accounts = await repository.getAllUsersIdAndName();
+  logger.info(`storage-size pass started, ${accounts.length} account(s) listed`);
   let updated = 0;
   let failed = 0;
   for (const { id, username } of accounts) {

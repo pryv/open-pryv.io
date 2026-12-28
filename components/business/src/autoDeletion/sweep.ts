@@ -431,6 +431,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   }
 
   async function pass (): Promise<PassResult> {
+    const startedMs = Date.now();
     deps.beginPass?.();
     const config = deps.getConfig();
     const ctx: PassContext = {
@@ -449,10 +450,16 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (!config.enabled) {
       // No transfer runs: none waits for its links (a claim is refused while the feature is off).
       if (ctx.renewal != null) await reportRenewal(ctx, true);
+      logger.info(`auto-deletion sweep: pass ended in ${Date.now() - startedMs} ms, account.autoDeletion.enabled is false: ` +
+        `only unfinished erasures were looked at, ${ctx.result.completed} completed, ${ctx.result.failed} failure(s)`);
       return ctx.result;
     }
-    for (const account of await deps.listAccounts()) {
+    const accounts = await deps.listAccounts();
+    logger.info(`auto-deletion sweep: pass started, ${accounts.length} account(s) listed`);
+    let visited = 0;
+    for (const account of accounts) {
       if (ctx.erasing.has(account.id)) continue;
+      visited++;
       try {
         await processAccount(account, ctx);
       } catch (err) {
@@ -486,9 +493,9 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       logger.warn(`auto-deletion sweep: ${r.mailNoTemplate} mail(s) of this pass not sent, this core has no template for them (named above); ` +
         'retried at every pass, the deletions they announce wait for them: add the templates with bin/mail.js templates set');
     }
-    if (r.reminders > 0 || r.erased > 0 || r.completed > 0 || r.blocked > 0 || r.deferred > 0 || r.failed > 0 || r.reminderFailures > 0) {
-      logger.info(`auto-deletion sweep: ${r.accounts} account(s) with a schedule, ${r.reminders} reminder(s) sent, ${r.reminderFailures} refused, ${r.erased} account(s) erased, ${r.completed} unfinished erasure(s) completed, ${r.blocked} newly blocked, ${r.deferred} left for the next pass (maxDeletionsPerPass), ${r.failed} failure(s)`);
-    }
+    // Every pass ends with this line, an idle one too: its duration is the measure of the pass.
+    logger.info(`auto-deletion sweep: pass ended in ${Date.now() - startedMs} ms, ${accounts.length} account(s) listed, ${visited} looked at, ${accounts.length - visited} skipped; ` +
+      `${r.accounts} account(s) with a schedule, ${r.reminders} reminder(s) sent, ${r.reminderFailures} refused, ${r.erased} account(s) erased, ${r.completed} unfinished erasure(s) completed, ${r.blocked} newly blocked, ${r.deferred} left for the next pass (maxDeletionsPerPass), ${r.failed} failure(s)`);
     if (r.remindersOff > 0) {
       logger.info(`auto-deletion sweep: ${r.remindersOff} reminder(s) due but services.email.sendAccountDeletionReminder is false: without a first notice, those accounts are not deleted`);
     }
