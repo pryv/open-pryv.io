@@ -18,116 +18,11 @@
   access. An access under an OAuth registry client's consent does not read relationship records: it uses
   `cmc.reachRoster`.
 
-### A core starts on its boot cache while the platform store does not answer
+### Event types 1.6.3: a concentration is never negative
 
-- The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker
-  processes: a master restarted while the rqlite platform store gives no leader (the other cores out of reach) or
-  while an external rqlited does not answer starts on its boot cache once `storages.engines.rqlite.readyTimeoutMs`
-  is over (a start without the store therefore takes that long first), when the file is usable, signed under
-  `auth.keyRoot` (not `auth.keyRootPrevious`), and holds the mark of a start of this same release checked against
-  the store with the same key settings (`auth.keyRoot`, `auth.keyRootPrevious`, `auth.accessTokensKey`, the keys of
-  the TOTP secrets, transfer identities and erasure ledger, `core.id`). Otherwise the start needs the store, as
-  before, and the readiness error says why (`this core cannot start without the platform store: <reason>`).
-- The boot cache gains `checked` (the mark), written once a start whose key-root check matched has completed and
-  removed when the key-root check refuses a start. An earlier release ignores it. **After the upgrade, each core
-  needs one start with the store before it can start without it**, and so after a change of a key setting, an
-  upgrade or a rollback.
-- The boot cache is now written with no value at revision 0 when the platform store holds no configuration row
-  (it was removed): a core of a platform that holds none can start without the store too.
-- Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour with the time since the key root was
-  last checked), and the setup checks (`GET /system/setup/checks`, check `key-root`) show `blocking`. It skips the
-  schema migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the
-  setup step, the mail template seed and the DNS bootstrap; its workers serve no hosted site nor adapter route until
-  restarted; calls that need the store fail as during any outage.
-- The key root is checked every 5 seconds and at the first load of the store's configuration. On a match the core
-  completes what it deferred (its registration, the site and route checks, the DNS bootstrap) and restarts its
-  workers once. On a mismatch it logs `FATAL: key root: ... This core had started while the platform store did not
-  answer and served <time> without the check. Stopping.`, removes the mark, stops in order and exits with code 1.
-  No limit on the time spent unchecked.
-- When the store answers but the key root cannot be compared (a key-root row this release does not read), the core
-  goes on as a start with the store would, and no mark is written (nor by such a start with the store up). A check
-  that fails without a verdict is tried again with a growing pause and logged at least every hour. Until the check,
-  the master writes nothing to the store (its registration and core-info updates wait for the verdict).
-- While unchecked, every OAuth session and every DPoP-bound access is refused (503: the revoked clients and keys were
-  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check of a
-  worker of such a start serves the accounts of this core's own users index (by username) without the placement read
-  (which needs the store), until the store first answers that worker; any other name answers 503. Do not start a core
-  restored from an older copy while the store does not answer (INSTALL.md), and run `bin/reconcile-user-cores.js
-  --dry-run` after such a period.
-- New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
-  (wait for the store, then stop). A value that is not a boolean stops the boot. It governs the master's start
-  only: a worker restarted while the store does not answer starts without it on every core.
-- Out of scope: the PostgreSQL platform engine (its store is the base storage's database), a spawned rqlited that
-  holds no Raft state, joins, or exits at start.
-- Fixed: a worker process restarted while the platform store does not answer started no more (it failed in the
-  storages' start, then in the platform's registration): it now starts, its registration deferred and retried
-  every 5 seconds, without hosted sites nor adapter routes, and the master restarts the workers once the store
-  answers.
-- Fixed (fail open): a process that never read the revoked OAuth clients, the revoked DPoP keys or a client's status
-  (started while the platform store did not answer) accepted the tokens of a revoked or suspended client; it now
-  refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
-  set during a later outage, as before.
-
-### Configuration history: values masked when read
-
-- Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
-  each recorded value by the key's definition at the time of the read, not only when the change was written: an
-  entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
-  keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
-  as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
-
-### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
-
-- New: a core whose platform database is rqlite with no password on its HTTP API
-  (`storages.engines.rqlite.auth.password` unset) is warned at boot, by `node bin/check-config.js`, and by a new
-  setup check `cluster-credentials` (`GET /system/setup/checks`, status `warn`), which also warns when a node of a
-  multi-core platform still sends the admin key to the other cores (`cluster.peerAuth: adminKey`, the default;
-  `bin/check-config.js` now says it too, as the boot already did). Nothing is refused: turn the credentials on as in
-  INSTALL.md, "Turning on the cluster credentials".
-- **Changed (`bin/platform-config.js`):** a write whose record goes to the core's platform trail (a row of a core, a
-  secret, a re-key, a signing-key act) is refused, nothing written (exit 1), when the tool cannot write that record,
-  typically run as root in the container while the trail file belongs to the server's `node` user. Before, the row
-  was written and only a warning said its record was missing (exit 3). Run the tool as the server's user
-  (`docker exec --user node ...`); `--force`, where the command takes it, writes anyway and says the record is
-  missing (exit 3). `core prune`, `seed --with-secrets` and `core secrets rekey` take no `--force`.
-- Fixed: `node bin/access-scope-audit.js` said `accesses.childClip is off` on a core where a row of the platform
-  configuration (of the platform, or of that core) sets `enforce`: it reads the setting as the server does, and
-  says when the row and the core's files differ.
-- Docs: INSTALL.md, "The PostgreSQL role (least privilege)": run the core as a role without superuser that owns its
-  database (PostgreSQL 14: give it the `public` schema once); the example configuration uses such a role. The CI
-  now runs the PostgreSQL suites as such a role. `docs/setup-and-administrators.md` brought up to date (the roles and
-  scopes, what the admin key reaches under `break-glass`, the admin key no longer the root of derived keys, the
-  `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
-  `--user node`.
-
-### The server and the `bin/` tools: `--config`
-
-- Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
-  `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
-  --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
-  configuration. On 2.0.0-rc.112, give the file through the environment instead:
-  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`.
-- Fixed: the server (`bin/master.js`) and every tool in `bin/` that loads the configuration refuse a bad
-  configuration file before anything is opened, instead of running on the configuration found without it (another
-  storage than the core's, possibly another platform): a file that does not exist (or is a directory), `--config`
-  without a file (last, followed by a flag, or `--config=`) and `--config` given more than once (which loaded no file
-  at all), in every form: `--config <file>`, `--config=<file>` and the environment's `config`. Exit 1, or 2 for the
-  tools whose usage errors exit 2 (`admin.js`, `platform-config.js`, `audit-chain.js`, `erasures.js`,
-  `breach-scope.js`). Before, only `--config <missing file>` was refused, and only by the tools that take
-  `--config`: `--config=<missing file>`, a repeated flag and the environment form slipped through (for
-  `bin/oauth-client.js`: `list`, `show`, `revoke`, `suspend`, `validate`, `revoke-key`, ... then ran on that other
-  configuration), and `bin/master.js`, `dns-records.js`, `backup.js`, `bootstrap.js` and `breach-scope.js` checked
-  nothing although the configuration loader reads `--config` for them too. Every tool that takes `--config <file>`
-  now also takes `--config=<file>`. `--config` without a file now says `--config requires a file` (before:
-  `--config: file not found: (missing <file>)`).
-
-### Access usage counters: a batched call counted once
-
-- Fixed: every call made inside a batch (`callBatch`) was added twice to the calling access's usage counters
-  (`calls` of [`accesses.get`](https://pryv.github.io/reference/#get-accesses), its `lastUsed` unchanged), so
-  clients that batch read about twice their real use, and so did anything built on these counters. A batch now adds
-  each inner call once; a plain call was counted once and still is. Counters stored before this release keep their
-  inflated values.
+- The seven `concentration/*` types (`mmol-l`, `iu-l`, `g-dl`, `g-l`, `mg-l`, `ug-l`, `mg-dl`) gain `minimum: 0`:
+  an event of one of them with a negative `content` is refused. The bundled catalogue (the runtime seed used until
+  the published catalogue loads) and the test fixture follow the published catalogue 1.6.3.
 
 ### Key root: the account-transfer identities moved to a key of their own without loss
 
@@ -158,15 +53,6 @@
 - `bin/backup.js --restore` with `identitySecretsKeyPrevious` set seals an identity found under the previous key under
   the key in effect (also when restored under the same account id); one that opens under neither key is kept as it is
   and named in the log.
-
-### Password-reset mail: the link names the account
-
-- The link of the password-reset mail (`RESET_LINK`, sent by `POST /<username>/account/request-password-reset`)
-  now carries the account's username after the token: `<auth.passwordResetPageURL>?resetToken=<token>&username=<username>`
-  (both URL-encoded; `&` instead of `?` when the page URL already has a query, whose parameters stay first). A reset
-  page can show which account is being reset. `RESET_URL` and `RESET_TOKEN` are unchanged. A custom template that
-  rebuilds the link from `RESET_URL` and `RESET_TOKEN` does not get the username; use `RESET_LINK` or add
-  `&username=#{USERNAME}` yourself.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
@@ -317,6 +203,168 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
 
+## 2.0.0-rc.113 - 2026-12-27
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **A core restarted while the platform store does not answer now starts on its boot cache** (it stopped before),
+  once `storages.engines.rqlite.readyTimeoutMs` is over, when the cache holds the mark of a start of this same release
+  checked against the store with the same key settings. Until the store answers, the key root is not checked
+  (`[key-root] KEY ROOT NOT CHECKED`, setup check `key-root` blocking), OAuth sessions and DPoP-bound accesses are
+  refused (503), the schema migrations, the setup step and the mail template seed are skipped (a start with the
+  store runs them), and the DNS bootstrap, hosted sites and adapter routes wait for the store; a key root that does
+  not match then stops the core (exit 1). **Operator action: after the upgrade, each core needs
+  one start with the platform store up before it can start without it** (again after a change of a key setting or a
+  rollback). New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former
+  start (wait for the store, then stop).
+- **Run `bin/platform-config.js` as the server's OS user** (`docker exec --user node ...` in the image): a write whose
+  record goes to the core's platform trail is now refused, nothing written (exit 1), when the tool cannot write that
+  record; before, it was written with a warning (exit 3). `--force`, where the command takes it, writes without the
+  record and says so.
+- **`--config <file>`:** `bin/oauth-client.js` accepts it on every command (`bind`, `unbind`, `create`, `update` and
+  the others refused it), and the server and every `bin/` tool now refuse a configuration file that does not exist,
+  `--config` without a file and a repeated `--config`, in every form (`--config <file>`, `--config=<file>`, the
+  environment's `config`), before anything is opened.
+- **New warnings, nothing refused:** rqlite without a password on its HTTP API, and a multi-core node still sending
+  the admin key to the other cores (`cluster.peerAuth: adminKey`), are warned at boot, by `bin/check-config.js` and
+  by the setup check `cluster-credentials`.
+- **Configuration history:** the history routes mask each recorded value by the key's definition at the time of the
+  read; an entry kept in clear for a key that is now sensitive or secret is answered masked and is not revertible.
+- **Access usage counters:** a call made inside a batch is counted once (it was counted twice). Counters stored
+  before this release keep their values.
+- **Password-reset mail:** the link carries the account's username after the token. A custom template that rebuilds
+  the link from `RESET_URL` and `RESET_TOKEN` does not get it; use `RESET_LINK`.
+- **Platform portal 0.17.0** is the default of the `hostedSites` row a setup writes.
+- No schema migration, no package change. Pull the new image, or check out the tag and run `npm install`, then give
+  each core its one start with the platform store up (first point).
+
+### A core starts on its boot cache while the platform store does not answer
+
+- The promise of 2.0.0-rc.108 ("Store down at boot") now holds for a full start of a core, not only for its worker
+  processes: a master restarted while the rqlite platform store gives no leader (the other cores out of reach) or
+  while an external rqlited does not answer starts on its boot cache once `storages.engines.rqlite.readyTimeoutMs`
+  is over (a start without the store therefore takes that long first), when the file is usable, signed under
+  `auth.keyRoot` (not `auth.keyRootPrevious`), and holds the mark of a start of this same release checked against
+  the store with the same key settings (`auth.keyRoot`, `auth.keyRootPrevious`, `auth.accessTokensKey`, the keys of
+  the TOTP secrets, transfer identities and erasure ledger, `core.id`). Otherwise the start needs the store, as
+  before, and the readiness error says why (`this core cannot start without the platform store: <reason>`).
+- The boot cache gains `checked` (the mark), written once a start whose key-root check matched has completed and
+  removed when the key-root check refuses a start. An earlier release ignores it. **After the upgrade, each core
+  needs one start with the store before it can start without it**, and so after a change of a key setting, an
+  upgrade or a rollback.
+- The boot cache is now written with no value at revision 0 when the platform store holds no configuration row
+  (it was removed): a core of a platform that holds none can start without the store too.
+- Such a start logs `[key-root] KEY ROOT NOT CHECKED` (repeated every hour with the time since the key root was
+  last checked), and the setup checks (`GET /system/setup/checks`, check `key-root`) show `blocking`. It skips the
+  schema migrations, the token conversion (rows still in clear refuse the start), the OAuth row conversions, the
+  setup step, the mail template seed and the DNS bootstrap; its workers serve no hosted site nor adapter route until
+  restarted; calls that need the store fail as during any outage.
+- The key root is checked every 5 seconds and at the first load of the store's configuration. On a match the core
+  completes what it deferred (its registration, the site and route checks, the DNS bootstrap) and restarts its
+  workers once. On a mismatch it logs `FATAL: key root: ... This core had started while the platform store did not
+  answer and served <time> without the check. Stopping.`, removes the mark, stops in order and exits with code 1.
+  No limit on the time spent unchecked.
+- When the store answers but the key root cannot be compared (a key-root row this release does not read), the core
+  goes on as a start with the store would, and no mark is written (nor by such a start with the store up). A check
+  that fails without a verdict is tried again with a growing pause and logged at least every hour. Until the check,
+  the master writes nothing to the store (its registration and core-info updates wait for the verdict).
+- While unchecked, every OAuth session and every DPoP-bound access is refused (503: the revoked clients and keys were
+  never read); personal, app and shared accesses are served. On a multi-core platform the wrong-core check of a
+  worker of such a start serves the accounts of this core's own users index (by username) without the placement read
+  (which needs the store), until the store first answers that worker; any other name answers 503. Do not start a core
+  restored from an older copy while the store does not answer (INSTALL.md), and run `bin/reconcile-user-cores.js
+  --dry-run` after such a period.
+- New per-core setting `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start
+  (wait for the store, then stop). A value that is not a boolean stops the boot. It governs the master's start
+  only: a worker restarted while the store does not answer starts without it on every core.
+- Out of scope: the PostgreSQL platform engine (its store is the base storage's database), a spawned rqlited that
+  holds no Raft state, joins, or exits at start.
+- Fixed: a worker process restarted while the platform store does not answer started no more (it failed in the
+  storages' start, then in the platform's registration): it now starts, its registration deferred and retried
+  every 5 seconds, without hosted sites nor adapter routes, and the master restarts the workers once the store
+  answers.
+- Fixed (fail open): a process that never read the revoked OAuth clients, the revoked DPoP keys or a client's status
+  (started while the platform store did not answer) accepted the tokens of a revoked or suspended client; it now
+  refuses them (the store's error, 503) until a read succeeds. A process that read them once keeps the last known
+  set during a later outage, as before.
+
+### Configuration history: values masked when read
+
+- Changed: `GET /system/admin/platform-config/history` and `GET /system/admin/core-config/:coreId/history` mask
+  each recorded value by the key's definition at the time of the read, not only when the change was written: an
+  entry kept in clear for a key that is now sensitive or secret is answered as `{ set: true, fingerprint }` (the
+  keyed fingerprint a write records, `{ set: true }` when the core has none), one for a key this release does not know
+  as `{ set: true }`, and such a change is not revertible. The stored entries are unchanged.
+- Fixed: the per-core secret view (`GET /system/admin/core-config/:coreId` and the matching `bin/platform-config.js`
+  views) also takes a list or an object whose every leaf is empty for no value, such as the `smtp.auth` block
+  `{ user: '', pass: '' }` repeated in the core's own file: it was shown as this core's files' value with a
+  fingerprint, and `seed --with-secrets` now skips it as "no local value". A credential typed into
+  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
+
+### Operator hardening: cluster credential warnings, platform trail refusal, PostgreSQL role
+
+- New: a core whose platform database is rqlite with no password on its HTTP API
+  (`storages.engines.rqlite.auth.password` unset) is warned at boot, by `node bin/check-config.js`, and by a new
+  setup check `cluster-credentials` (`GET /system/setup/checks`, status `warn`), which also warns when a node of a
+  multi-core platform still sends the admin key to the other cores (`cluster.peerAuth: adminKey`, the default;
+  `bin/check-config.js` now says it too, as the boot already did). Nothing is refused: turn the credentials on as in
+  INSTALL.md, "Turning on the cluster credentials".
+- **Changed (`bin/platform-config.js`):** a write whose record goes to the core's platform trail (a row of a core, a
+  secret, a re-key, a signing-key act) is refused, nothing written (exit 1), when the tool cannot write that record,
+  typically run as root in the container while the trail file belongs to the server's `node` user. Before, the row
+  was written and only a warning said its record was missing (exit 3). Run the tool as the server's user
+  (`docker exec --user node ...`); `--force`, where the command takes it, writes anyway and says the record is
+  missing (exit 3). `core prune`, `seed --with-secrets` and `core secrets rekey` take no `--force`.
+- Fixed: `node bin/access-scope-audit.js` said `accesses.childClip is off` on a core where a row of the platform
+  configuration (of the platform, or of that core) sets `enforce`: it reads the setting as the server does, and
+  says when the row and the core's files differ.
+- Docs: INSTALL.md, "The PostgreSQL role (least privilege)": run the core as a role without superuser that owns its
+  database (PostgreSQL 14: give it the `public` schema once); the example configuration uses such a role. The CI
+  now runs the PostgreSQL suites as such a role. `docs/setup-and-administrators.md` brought up to date (the roles and
+  scopes, what the admin key reaches under `break-glass`, the admin key no longer the root of derived keys, the
+  `bin/admin.js` commands, the role routes). The `docker exec` lines of INSTALL.md that run a writing tool carry
+  `--user node`.
+
+### The server and the `bin/` tools: `--config`
+
+- Fixed: `bin/oauth-client.js` accepts `--config <file>` on every command; before, `bind`, `unbind`, `create`,
+  `create-registry`, `update`, `purge-grants`, `rotate-secret` and `reject-submission` refused it ("unknown flag
+  --config"), so a core started with `--config` could not run the 2.0.0-rc.112 pre-upgrade `bind` step with its own
+  configuration. On 2.0.0-rc.112, give the file through the environment instead:
+  `config=<file> node bin/oauth-client.js bind <clientId> --username <name>`.
+- Fixed: the server (`bin/master.js`) and every tool in `bin/` that loads the configuration refuse a bad
+  configuration file before anything is opened, instead of running on the configuration found without it (another
+  storage than the core's, possibly another platform): a file that does not exist (or is a directory), `--config`
+  without a file (last, followed by a flag, or `--config=`) and `--config` given more than once (which loaded no file
+  at all), in every form: `--config <file>`, `--config=<file>` and the environment's `config`. Exit 1, or 2 for the
+  tools whose usage errors exit 2 (`admin.js`, `platform-config.js`, `audit-chain.js`, `erasures.js`,
+  `breach-scope.js`). Before, only `--config <missing file>` was refused, and only by the tools that take
+  `--config`: `--config=<missing file>`, a repeated flag and the environment form slipped through (for
+  `bin/oauth-client.js`: `list`, `show`, `revoke`, `suspend`, `validate`, `revoke-key`, ... then ran on that other
+  configuration), and `bin/master.js`, `dns-records.js`, `backup.js`, `bootstrap.js` and `breach-scope.js` checked
+  nothing although the configuration loader reads `--config` for them too. Every tool that takes `--config <file>`
+  now also takes `--config=<file>`. `--config` without a file now says `--config requires a file` (before:
+  `--config: file not found: (missing <file>)`).
+
+### Access usage counters: a batched call counted once
+
+- Fixed: every call made inside a batch (`callBatch`) was added twice to the calling access's usage counters
+  (`calls` of [`accesses.get`](https://pryv.github.io/reference/#get-accesses), its `lastUsed` unchanged), so
+  clients that batch read about twice their real use, and so did anything built on these counters. A batch now adds
+  each inner call once; a plain call was counted once and still is. Counters stored before this release keep their
+  inflated values.
+
+### Password-reset mail: the link names the account
+
+- The link of the password-reset mail (`RESET_LINK`, sent by `POST /<username>/account/request-password-reset`)
+  now carries the account's username after the token: `<auth.passwordResetPageURL>?resetToken=<token>&username=<username>`
+  (both URL-encoded; `&` instead of `?` when the page URL already has a query, whose parameters stay first). A reset
+  page can show which account is being reset. `RESET_URL` and `RESET_TOKEN` are unchanged. A custom template that
+  rebuilds the link from `RESET_URL` and `RESET_TOKEN` does not get the username; use `RESET_LINK` or add
+  `&username=#{USERNAME}` yourself.
+
 ### Portal: platform portal 0.17.0
 
 - The default platform portal is 0.17.0 (https://pryv.github.io/app-web-platform-portal/0.17.0/): a UX pass over
@@ -425,10 +473,8 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   (`oauth.signingKeys: []`, `oauth.extensionOptions: {}`, the empty SMS endpoints, `services.email.smtp.auth`,
   `sso.providers`) as this core's files' value, with a fingerprint, so the portal offered to copy it from the core's
   shell. Now `local` (and `effective`, when no row applies) shows a value only when the core's own files, environment
-  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none, and so is a list or an object whose
-  every leaf is empty, such as the `smtp.auth` block `{ user: '', pass: '' }` repeated in the core's own file);
-  `seed --with-secrets` skips an empty value the same way. What a core applies is unchanged; a credential typed into
-  `config/default-config.yml` itself (the release's file, not the operator's) is applied but not shown.
+  or command line set one that is not empty (`[]`, `{}`, `null`, `''` are none); `seed --with-secrets` skips an empty
+  value the same way. What a core applies is unchanged.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 

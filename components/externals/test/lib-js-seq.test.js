@@ -152,7 +152,9 @@ if (!libJsAvailable()) {
 
   // Start API + HFS + proxy before all tests
   before(async function () {
-    this.timeout(60000);
+    // Above the three waits below (20 + 30 + 30 s) and the leftover cleanup,
+    // so a slow start fails with the wait's own report, not a bare timeout.
+    this.timeout(90000);
     let overlay = fs.readFileSync(OVERRIDE_SRC, 'utf8');
     overlay = overlay
       .replace('port: 3001', 'port: ' + API_PORT + '\n  hfsPort: ' + HFS_PORT)
@@ -209,13 +211,16 @@ if (!libJsAvailable()) {
       cwd: SERVICE_CORE_DIR,
       stdio: ['ignore', logFd('proxy'), logFd('proxy-err')]
     }));
+    const [apiProc, hfsProc, proxyProc] = childProcesses;
 
+    // Each wait that times out says what it last got and prints the server's
+    // own log (masked): a CI flake is otherwise undiagnosable.
     // Wait for API server to be ready (plain HTTP, no SSL)
-    await waitForServer('http://127.0.0.1:' + API_PORT + '/', 20000);
+    await waitForServer('http://127.0.0.1:' + API_PORT + '/', 20000, false, () => childReport('api', apiProc));
     // Wait for HFS server too (any HTTP response means it is listening)
-    await waitForServer('http://127.0.0.1:' + HFS_PORT + '/', 30000, true);
+    await waitForServer('http://127.0.0.1:' + HFS_PORT + '/', 30000, true, () => childReport('hfs', hfsProc));
     // Wait for proxy to be ready (it sits in front of everything)
-    await waitForServer(SERVER_URL + 'reg/service/info', 30000);
+    await waitForServer(SERVER_URL + 'reg/service/info', 30000, false, () => childReport('proxy', proxyProc));
   });
 
   // Stop all child processes after tests
@@ -280,20 +285,59 @@ function loadTestFiles (component) {
     .forEach(f => require(path.join(testDir, f)));
 }
 
-function waitForServer (url, timeoutMs, anyResponse) {
+/**
+ * Resolves once `url` answers 200 (any status with `anyResponse`). On timeout
+ * the error names the last outcome (an error code or a status) and appends
+ * `report()`, if given.
+ */
+function waitForServer (url, timeoutMs, anyResponse, report) {
   const mod = url.startsWith('https') ? require('node:https') : require('node:http');
   const deadline = Date.now() + timeoutMs;
+  let last = 'no attempt finished';
   return new Promise((resolve, reject) => {
     (function attempt () {
-      if (Date.now() > deadline) return reject(new Error('Server not ready after ' + timeoutMs + 'ms: ' + url));
+      if (Date.now() > deadline) {
+        return reject(new Error('Server not ready after ' + timeoutMs + 'ms: ' + url + ' (last: ' + last + ')' +
+          (report != null ? '\n' + report() : '')));
+      }
       const req = mod.get(url, { rejectUnauthorized: false }, (res) => {
         res.on('data', () => {});
-        res.on('end', () => (anyResponse || res.statusCode === 200) ? resolve() : setTimeout(attempt, 500));
+        res.on('end', () => {
+          if (anyResponse || res.statusCode === 200) return resolve();
+          last = 'HTTP ' + res.statusCode;
+          setTimeout(attempt, 500);
+        });
       });
-      req.on('error', () => setTimeout(attempt, 500));
+      req.on('error', (err) => { last = err.code || err.message; setTimeout(attempt, 500); });
       req.end();
     })();
   });
+}
+
+/**
+ * A spawned server's state and the tail of its two log files, masked: URL
+ * credentials, query strings and long tokens (a log may carry a secret, and CI
+ * logs are public).
+ */
+function childReport (name, proc) {
+  const mask = (text) => text
+    .replace(/(:\/\/[^:/@\s]+:)[^@\s]+@/g, '$1<redacted>@')
+    .replace(/\?[^\s'"]+/g, '?<redacted>')
+    .replace(/[A-Za-z0-9+/_=-]{32,}/g, '<long>');
+  const tail = (file) => {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      return text.length > 3000 ? '...' + text.slice(-3000) : (text || '(empty)');
+    } catch (e) {
+      return '(not readable: ' + e.code + ')';
+    }
+  };
+  const state = proc.exitCode != null || proc.signalCode != null
+    ? 'exited (code ' + proc.exitCode + ', signal ' + proc.signalCode + ')'
+    : 'running';
+  return '[' + name + '] ' + state + '\n' +
+    '--- /tmp/externals-' + name + '.log\n' + mask(tail('/tmp/externals-' + name + '.log')) + '\n' +
+    '--- /tmp/externals-' + name + '-err.log\n' + mask(tail('/tmp/externals-' + name + '-err.log'));
 }
 
 /**
