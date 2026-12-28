@@ -101,12 +101,22 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     return { ids, main };
   }
 
-  /** The indexes the plan of a statement reads. */
+  /**
+   * The indexes the plan of a statement reads, each with the JSON value it
+   * searches on (`#>`, `#>>` or the prefix key in its index condition), for
+   * instance `pryv_cq_<hash>_ju searching`; an index read for the account alone
+   * is listed without it. A 100-value `in` on an account of a few thousand
+   * entries reads them all and checks the values on each (fewer pages than a
+   * hundred searches); on a larger one it searches each value. Either reads
+   * the account's entries of the path only.
+   */
   async function indexesOf ({ sql, params }) {
     const plan = (await db.query('EXPLAIN (FORMAT JSON) ' + sql, params)).rows[0]['QUERY PLAN'][0].Plan;
     const names = [];
     (function walk (node) {
-      if (node['Index Name'] != null) names.push(node['Index Name']);
+      if (node['Index Name'] != null) {
+        names.push(node['Index Name'] + (/#>|left\(/.test(node['Index Cond'] ?? '') ? ' searching' : ''));
+      }
       for (const child of node.Plans ?? []) walk(child);
     })(plan);
     return names;
@@ -119,7 +129,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     const { ids, main } = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', keyOf(userId, 10)) });
     assert.deepStrictEqual(ids, ['pgcq-10']);
     const used = await indexesOf(main);
-    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(used.includes(base + '_ju searching'), 'plan: ' + used);
     assert.ok(!used.includes('idx_event_type'), 'plan: ' + used);
   });
 
@@ -133,7 +143,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     const { ids, main } = await read(userId, { types: ['cq/heavy'], clientData: cd('in', values) });
     assert.deepStrictEqual(ids, present.map((i) => 'pgcq-' + i));
     const used = await indexesOf(main);
-    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(used.some((n) => n.startsWith(base + '_ju')), 'plan: ' + used);
     assert.ok(!used.includes('idx_event_type'), 'plan: ' + used);
   });
 
@@ -143,7 +153,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     const { ids, main } = await read(userId, { clientData: cd('in', values) });
     assert.deepStrictEqual(ids, wanted);
     const used = await indexesOf(main);
-    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(used.some((n) => n.startsWith(base + '_ju')), 'plan: ' + used);
     assert.ok(!used.includes('idx_event_time_id'), 'plan: ' + used);
   });
 
@@ -154,7 +164,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
       assert.deepStrictEqual(ids, seededIds((i) => hasKey(i) && (types == null || isHeavy(i)) && keyOf(userId, i).startsWith(prefix)));
       assert.ok(ids.includes('pgcq-10'));
       const used = await indexesOf(main);
-      assert.ok(used.includes(base + '_tp'), 'plan: ' + used);
+      assert.ok(used.includes(base + '_tp searching'), 'plan: ' + used);
     }
   });
 
@@ -174,7 +184,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
         // A prefix the prefix index key holds: served by it, large value included.
         const short = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 40)) });
         assert.deepStrictEqual(short.ids, ['pgcq-big']);
-        assert.ok((await indexesOf(short.main)).includes(base + '_tp'));
+        assert.ok((await indexesOf(short.main)).includes(base + '_tp searching'));
         // Longer than the key: found by the condition alone.
         const long = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 300)) });
         assert.deepStrictEqual(long.ids, ['pgcq-big']);
@@ -184,7 +194,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
       }
       // Short keys keep the index.
       const { main } = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', keyOf(userId, 10)) });
-      assert.ok((await indexesOf(main)).includes(base + '_ju'));
+      assert.ok((await indexesOf(main)).includes(base + '_ju searching'));
     } finally {
       await db.query("DELETE FROM event_streams WHERE user_id = $1 AND event_id = 'pgcq-big'", [userId]);
       await db.query("DELETE FROM events WHERE user_id = $1 AND id = 'pgcq-big'", [userId]);
