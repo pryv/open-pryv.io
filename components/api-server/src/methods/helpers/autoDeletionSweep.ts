@@ -241,6 +241,8 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
   return createAutoDeletionSweep<AccountFacts>({
     getConfig: () => autoDeletionConfig(config),
     listAccounts: async () => await (await getUsersRepository()).getAllUsersIdAndName() as SweepAccount[],
+    // A few reads over all the accounts instead of two per account: those with nothing to look at are left out.
+    loadHints: (userIds) => state.loadHints(userIds),
     listPendingErasures: async () => await (await getErasuresLocal()).listAll(),
     state,
     loadFacts: passFacts.loadFacts,

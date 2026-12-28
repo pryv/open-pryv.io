@@ -43,6 +43,15 @@ interface UserExport {
 
 let db: PgDb;
 
+/** Ids per statement of the reads over many accounts (`getAccountFieldForUsers`, `getAllForUsers`). */
+const IDS_PER_STATEMENT = 1000;
+
+function chunksOf (ids: string[]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += IDS_PER_STATEMENT) out.push(ids.slice(i, i + IDS_PER_STATEMENT));
+  return out;
+}
+
 const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknown) => unknown)({
   async init (): Promise<void> {
     db = _internals.databasePG as PgDb;
@@ -137,6 +146,20 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
       [userId, field]
     );
     return res.rows.length > 0 ? res.rows[0].value : null;
+  },
+
+  async getAccountFieldForUsers (userIds: string[], field: string): Promise<Map<string, unknown>> {
+    const out = new Map<string, unknown>();
+    for (const ids of chunksOf(userIds)) {
+      const res = await db.query(
+        'SELECT DISTINCT ON (user_id) user_id, value FROM account_fields WHERE user_id = ANY($1::text[]) AND field = $2 ORDER BY user_id, time DESC',
+        [ids, field]
+      );
+      for (const row of res.rows) {
+        if (row.value != null) out.set(row.user_id as string, row.value);
+      }
+    }
+    return out;
   },
 
   async setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<{ field: string; value: unknown; time: number; createdBy: string }> {
@@ -291,6 +314,26 @@ class StoreKeyValueData {
       result[row.key as string] = row.value;
     }
     return result;
+  }
+
+  async getAllForUsers (userIds: string[]): Promise<Map<string, Record<string, unknown>>> {
+    const out = new Map<string, Record<string, unknown>>();
+    for (const ids of chunksOf(userIds)) {
+      const res = await db.query(
+        'SELECT user_id, key, value FROM store_key_values WHERE user_id = ANY($1::text[]) AND store_id = $2',
+        [ids, this.storeId]
+      );
+      for (const row of res.rows) {
+        const userId = row.user_id as string;
+        let entry = out.get(userId);
+        if (entry == null) {
+          entry = {};
+          out.set(userId, entry);
+        }
+        entry[row.key as string] = row.value;
+      }
+    }
+    return out;
   }
 
   async get (userId: string, key: string): Promise<unknown | null> {

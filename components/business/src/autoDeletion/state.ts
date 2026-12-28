@@ -149,10 +149,17 @@ export type Identity = { name?: string; dateOfBirth?: string };
 type KeyValue = {
   get (userId: string, key: string): Promise<unknown>;
   set (userId: string, key: string, value: unknown): Promise<void>;
+  /** Optional: every key of the store for each account at once (an account without any left out). */
+  getAllForUsers? (userIds: string[]): Promise<Map<string, Record<string, unknown>>>;
 };
+
+/** What the sweep reads of many accounts at once to decide which to look at (`loadHints`). */
+export type AccountHint = { setting: Setting | null; bookkeeping: Bookkeeping | null; hasTransfer: boolean };
 
 export type AccountStorage = {
   getAccountField (userId: string, field: string): Promise<unknown>;
+  /** Optional: the latest value of a field for each account at once (none or cleared: left out). */
+  getAccountFieldForUsers? (userIds: string[], field: string): Promise<Map<string, unknown>>;
   setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<unknown>;
   deleteAccountField (userId: string, field: string): Promise<void>;
   getKeyValueDataForStore (storeId: string): KeyValue;
@@ -281,6 +288,29 @@ export function createAutoDeletionState (storage: AccountStorage) {
 
     async getBookkeeping (userId: string): Promise<Bookkeeping | null> {
       return (await kv.get(userId, BOOKKEEPING_KEY) as Bookkeeping | null | undefined) ?? null;
+    },
+
+    /**
+     * The setting, the schedule row and whether a transfer record exists, of
+     * each of `userIds`, in a few reads over all of them (an account with none
+     * of the three is left out). Null when the storage cannot read them so
+     * (each account is then read on its own, as before). A snapshot: what acts
+     * on an account reads it again.
+     */
+    async loadHints (userIds: string[]): Promise<Map<string, AccountHint> | null> {
+      if (typeof storage.getAccountFieldForUsers !== 'function' || typeof kv.getAllForUsers !== 'function') return null;
+      const settings = await storage.getAccountFieldForUsers(userIds, SETTING_FIELD);
+      const rows = await kv.getAllForUsers(userIds);
+      const out = new Map<string, AccountHint>();
+      for (const userId of new Set([...settings.keys(), ...rows.keys()])) {
+        const row = rows.get(userId);
+        out.set(userId, {
+          setting: (settings.get(userId) as Setting | null | undefined) ?? null,
+          bookkeeping: (row?.[BOOKKEEPING_KEY] as Bookkeeping | null | undefined) ?? null,
+          hasTransfer: row?.[TRANSFER_KEY] != null
+        });
+      }
+      return out;
     },
 
     /** Writes `next` (null removes the row) only on a material change; true when written. */

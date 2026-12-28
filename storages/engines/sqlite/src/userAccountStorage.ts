@@ -61,6 +61,7 @@ const userAccountStorage = _internals.createUserAccountStorage({
   getAccountFields,
   getAccountFieldsWithMeta,
   getAccountField,
+  getAccountFieldForUsers,
   setAccountField,
   getAccountFieldHistory,
   deleteAccountField,
@@ -170,6 +171,16 @@ async function getAccountField (userId: string, field: string): Promise<unknown 
     'SELECT value FROM account_fields WHERE field = ? ORDER BY time DESC LIMIT 1'
   ).get(field) as { value: string } | undefined;
   return row ? JSON.parse(row.value) : null;
+}
+
+/** Each account has its own file: one read per account, as `getAccountField`. */
+async function getAccountFieldForUsers (userIds: string[], field: string): Promise<Map<string, unknown>> {
+  const out = new Map<string, unknown>();
+  for (const userId of userIds) {
+    const value = await getAccountField(userId, field);
+    if (value != null) out.set(userId, value);
+  }
+  return out;
 }
 
 async function setAccountField (userId: string, field: string, value: unknown, createdBy: string, time: number = timestamp.now()): Promise<{ field: string, value: unknown, time: number, createdBy: string }> {
@@ -284,6 +295,16 @@ class StoreKeyValueData {
       res[item.key] = JSON.parse(item.value);
     }
     return res;
+  }
+
+  /** Each account has its own file: one read per account, as `getAll`. */
+  async getAllForUsers (userIds: string[]): Promise<Map<string, Record<string, unknown>>> {
+    const out = new Map<string, Record<string, unknown>>();
+    for (const userId of userIds) {
+      const all = await this.getAll(userId);
+      if (Object.keys(all).length > 0) out.set(userId, all);
+    }
+    return out;
   }
 
   async get (userId: string, key: string): Promise<unknown | null> {

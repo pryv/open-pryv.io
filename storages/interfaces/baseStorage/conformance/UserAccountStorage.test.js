@@ -147,6 +147,77 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
       });
     });
 
+    // Optional methods (feature-detected by their callers): reads over many accounts at once.
+    describe('reads over many accounts', () => {
+      it('[UABR1] getAccountFieldForUsers() answers the latest version per account, leaves out a cleared field, an account without it and an unknown id', async function () {
+        if (typeof storage.getAccountFieldForUsers !== 'function') this.skip();
+        const [a, b, c] = [await newId(), await newId(), await newId()];
+        const unknown = cuid();
+        try {
+          await storage.setAccountField(a, 'uabr', { v: 1 }, 'test', 1000);
+          await storage.setAccountField(a, 'uabr', { v: 3 }, 'test', 3000);
+          await storage.setAccountField(a, 'uabr', { v: 2 }, 'test', 2000);
+          await storage.setAccountField(a, 'other', 'not this one', 'test', 4000);
+          await storage.setAccountField(b, 'uabr', 'set', 'test', 1000);
+          await storage.setAccountField(b, 'uabr', null, 'test', 2000);
+          await storage.setAccountField(c, 'other', 'x', 'test', 1000);
+          const got = await storage.getAccountFieldForUsers([a, b, c, unknown], 'uabr');
+          assert.ok(got instanceof Map);
+          assert.deepStrictEqual([...got.entries()], [[a, { v: 3 }]]);
+          assert.deepStrictEqual(await storage.getAccountFieldForUsers([], 'uabr'), new Map());
+        } finally {
+          if (cleanupFn) for (const id of [a, b, c, unknown]) await cleanupFn(id);
+        }
+      });
+
+      it('[UABR2] getAllForUsers() answers each account\'s keys of the store only, leaves out an account without any', async function () {
+        const storeId = 'uabr-store-' + cuid();
+        const kv = storage.getKeyValueDataForStore(storeId);
+        if (typeof kv.getAllForUsers !== 'function') this.skip();
+        const otherStore = storage.getKeyValueDataForStore(storeId + '-other');
+        const [a, b, c] = [await newId(), await newId(), await newId()];
+        const unknown = cuid();
+        try {
+          await kv.set(a, 'state', { deadline: 5 });
+          await kv.set(a, 'transfer', { status: 'open' });
+          await otherStore.set(a, 'state', 'other store');
+          await otherStore.set(b, 'state', 'other store only');
+          await kv.set(c, 'state', 'gone');
+          await kv.set(c, 'state', null);
+          const got = await kv.getAllForUsers([a, b, c, unknown]);
+          assert.ok(got instanceof Map);
+          assert.deepStrictEqual([...got.keys()], [a]);
+          assert.deepStrictEqual(got.get(a), { state: { deadline: 5 }, transfer: { status: 'open' } });
+          assert.deepStrictEqual(got.get(a), await kv.getAll(a), 'what getAll answers');
+        } finally {
+          if (cleanupFn) for (const id of [a, b, c, unknown]) await cleanupFn(id);
+        }
+      });
+
+      it('[UABR3] both answer every account of a list longer than one statement takes', async function () {
+        const storeId = 'uabr-many-' + cuid();
+        const kv = storage.getKeyValueDataForStore(storeId);
+        if (typeof storage.getAccountFieldForUsers !== 'function' || typeof kv.getAllForUsers !== 'function') this.skip();
+        this.timeout(120000);
+        const first = await newId();
+        const last = await newId();
+        const unknown = Array.from({ length: 1100 }, () => cuid());
+        try {
+          for (const id of [first, last]) {
+            await storage.setAccountField(id, 'uabr', id, 'test', 1000);
+            await kv.set(id, 'state', id);
+          }
+          const ids = [first, ...unknown, last];
+          const fields = await storage.getAccountFieldForUsers(ids, 'uabr');
+          assert.deepStrictEqual([...fields.entries()].sort(), [[first, first], [last, last]].sort());
+          const all = await kv.getAllForUsers(ids);
+          assert.deepStrictEqual([...all.entries()].sort(), [[first, { state: first }], [last, { state: last }]].sort());
+        } finally {
+          if (cleanupFn) for (const id of [first, last, ...unknown]) await cleanupFn(id);
+        }
+      });
+    });
+
     describe('clearHistory()', () => {
       it('must clear password history for user', async () => {
         const uId = await newId();

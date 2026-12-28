@@ -7,6 +7,12 @@
 
 export interface StoreKeyValueData {
   getAll (userId: string): Promise<Record<string, unknown>>;
+  /**
+   * Optional (feature-detected): `getAll` of each of `userIds` at once, an
+   * account without any key of the store left out. An engine with one table
+   * for every account answers in a few statements.
+   */
+  getAllForUsers? (userIds: string[]): Promise<Map<string, Record<string, unknown>>>;
   get (userId: string, key: string): Promise<unknown>;
   set (userId: string, key: string, value: unknown): Promise<void>;
 }
@@ -73,6 +79,12 @@ export interface UserAccountStorage {
   getAccountFields (userId: string): Promise<Record<string, unknown>>;
   getAccountFieldsWithMeta (userId: string): Promise<Record<string, AccountFieldWithMeta>>;
   getAccountField (userId: string, field: string): Promise<unknown>;
+  /**
+   * Optional (feature-detected): the current value of `field` (its latest
+   * version) of each of `userIds` at once; an account without the field, or
+   * whose latest version is null (cleared), is left out.
+   */
+  getAccountFieldForUsers? (userIds: string[], field: string): Promise<Map<string, unknown>>;
   setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<AccountFieldEntry>;
   getAccountFieldHistory (userId: string, field: string, limit?: number): Promise<AccountFieldHistoryEntry[]>;
   deleteAccountField (userId: string, field: string): Promise<void>;

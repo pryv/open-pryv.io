@@ -1149,6 +1149,46 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.ok(start >= 0 && end > start, JSON.stringify(info));
   });
 
+  it('[ADSW33] the schedules are read for all accounts at once: an account with nothing set is not read on its own; a setting, a row left after a cleared setting and a preset still get their look', async function () {
+    const plain = await freshUser();
+    const withSetting = await freshUser();
+    const cleared = await freshUser();
+    await state.setSetting(withSetting.id, inactivity(100), 'test');
+    await state.setSetting(cleared.id, inactivity(100), 'test');
+    const s = await sweepFor([plain, withSetting, cleared]);
+    await s.run(T0);
+    assert.ok(await state.getBookkeeping(cleared.id) != null);
+    await state.setSetting(cleared.id, null, 'test');
+    const uas = require('storages').userAccountStorage;
+    const spy = sinon.spy(uas, 'getAccountField');
+    try {
+      const r = await s.run(T0 + DAY);
+      assert.equal(r.accounts, 1, JSON.stringify(r));
+      const readsOf = (u) => spy.getCalls().filter((c) => c.args[0] === u.id && c.args[1] === 'autoDeletion').length;
+      assert.equal(readsOf(plain), 0, 'nothing set: not read on its own');
+      assert.ok(readsOf(withSetting) > 0, 'a setting: looked at');
+      assert.ok(readsOf(cleared) > 0, 'a row left: looked at');
+    } finally {
+      spy.restore();
+    }
+    assert.equal(await state.getBookkeeping(cleared.id), null, 'the row left after the cleared setting goes');
+    assert.ok(s.lines.some((l) => /pass ended in \d+ ms, 3 account\(s\) listed, 2 looked at, 1 skipped/.test(l.msg)), JSON.stringify(s.lines));
+    await withInjectedConfig({ account: { autoDeletion: { inactivity: { defaultDays: 365 } } } }, async () => {
+      await s.run(T0 + 2 * DAY);
+    });
+    assert.equal((await state.getBookkeeping(plain.id))?.appliedPolicy.source, 'operator', 'under a preset every account is looked at');
+  });
+
+  it('[ADSW34] a failed read of the schedules of many accounts is logged and the pass reads each account on its own', async function () {
+    const u = await freshUser();
+    await state.setSetting(u.id, inactivity(100), 'test');
+    const s = await sweepFor([u], { loadHints: async () => { throw new Error('adsw34 read failure'); } });
+    const r = await s.run(T0);
+    assert.equal(r.accounts, 1);
+    assert.ok(await state.getBookkeeping(u.id) != null, 'looked at all the same');
+    assert.ok(s.lines.some((l) => l.level === 'warn' && l.msg.includes('could not be read at once') && l.msg.includes('adsw34 read failure')), JSON.stringify(s.lines));
+  });
+
   it('[ADSW18] the sweep runs in the worker the master designates for the background loops', function () {
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '1' }), true);
     assert.equal(isDesignatedLoopWorker({ PRYV_CMC_LOOP_WORKER: '0' }), false);

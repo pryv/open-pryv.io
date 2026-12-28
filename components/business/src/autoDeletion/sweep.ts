@@ -76,7 +76,7 @@
  */
 
 import type { AutoDeletionConfig } from './config.ts';
-import type { Setting, Bookkeeping, TransferRecord, Suspension } from './state.ts';
+import type { Setting, Bookkeeping, TransferRecord, Suspension, AccountHint } from './state.ts';
 import { isMaterialChange, sameState } from './state.ts';
 import { suspensionStep, suspend, finalNoticeDue } from './suspension.ts';
 import type { AccountActivity } from '../accesses/accountActivity.ts';
@@ -212,6 +212,14 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   /** Read at every pass: a config change applies from the next one. */
   getConfig: () => AutoDeletionConfig;
   listAccounts: () => Promise<SweepAccount[]>;
+  /**
+   * The setting, the schedule row and whether a transfer record exists, of
+   * many accounts at once (an account left out has none of the three); null,
+   * a throw, or no such dependency: each account is looked at on its own. A
+   * snapshot used only to leave accounts out of the pass: an account looked
+   * at is read again.
+   */
+  loadHints?: (userIds: string[]) => Promise<Map<string, AccountHint> | null>;
   /** The erasures in progress on this core. */
   listPendingErasures: () => Promise<PendingErasure[]>;
   state: SweepState;
@@ -376,6 +384,16 @@ function withoutBlocked (b: Bookkeeping): Bookkeeping {
 
 const isGuardBlock = (blocked: Bookkeeping['blocked'] | undefined): boolean => blocked != null && !ENGINE_BLOCKS.includes(blocked.reason);
 
+/** Accounts whose hints are read at once (`loadHints`), then looked at before the next read. */
+const HINTS_PER_READ = 1000;
+/** The hint of an account `loadHints` left out: no setting, no schedule row, no transfer record. */
+const NO_HINT: AccountHint = Object.freeze({ setting: null, bookkeeping: null, hasTransfer: false }) as AccountHint;
+
+/** No policy applies (no setting and no preset, or the holder's `never`). */
+function nothingSet (setting: Setting | null, config: AutoDeletionConfig): boolean {
+  return setting == null ? config.inactivity.defaultDays == null : setting.mode === 'never';
+}
+
 /**
  * The holder's setting, the schedule row or the transfer record changed
  * while the pass was checking the account (the holder changed their setting,
@@ -457,20 +475,24 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const accounts = await deps.listAccounts();
     logger.info(`auto-deletion sweep: pass started, ${accounts.length} account(s) listed`);
     let visited = 0;
-    for (const account of accounts) {
-      if (ctx.erasing.has(account.id)) continue;
-      visited++;
-      try {
-        await processAccount(account, ctx);
-      } catch (err) {
-        // Its transfer, if any, is neither mailed again nor counted: reported as such.
-        ctx.result.unprocessed++;
-        if (err instanceof ChangedMeanwhile) {
-          logger.info(`auto-deletion sweep: the schedule of account "${account.username}" (${account.id}) changed while being checked: ${err.act} left to the next pass`);
-          continue;
+    for (let i = 0; i < accounts.length; i += HINTS_PER_READ) {
+      const chunk = accounts.slice(i, i + HINTS_PER_READ).filter((a) => !ctx.erasing.has(a.id));
+      const hints = await readHints(chunk);
+      for (const account of chunk) {
+        if (hints != null && canSkip(hints.get(account.id) ?? NO_HINT, ctx)) continue;
+        visited++;
+        try {
+          await processAccount(account, ctx);
+        } catch (err) {
+          // Its transfer, if any, is neither mailed again nor counted: reported as such.
+          ctx.result.unprocessed++;
+          if (err instanceof ChangedMeanwhile) {
+            logger.info(`auto-deletion sweep: the schedule of account "${account.username}" (${account.id}) changed while being checked: ${err.act} left to the next pass`);
+            continue;
+          }
+          ctx.result.failed++;
+          logger.error(`auto-deletion sweep: account "${account.username}" (${account.id}) not processed, retried on the next pass: ${errorText(err)}`);
         }
-        ctx.result.failed++;
-        logger.error(`auto-deletion sweep: account "${account.username}" (${account.id}) not processed, retried on the next pass: ${errorText(err)}`);
       }
     }
     const r = ctx.result;
@@ -501,6 +523,30 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     }
     if (ctx.renewal != null) await reportRenewal(ctx, false);
     return r;
+  }
+
+  /**
+   * The hints of `chunk` (see `SweepDeps.loadHints`); null when there is no
+   * such read or it failed (logged): each account of the chunk is then looked
+   * at, as before, never skipped on a guess.
+   */
+  async function readHints (chunk: SweepAccount[]): Promise<Map<string, AccountHint> | null> {
+    if (deps.loadHints == null || chunk.length === 0) return null;
+    try {
+      return await deps.loadHints(chunk.map((a) => a.id));
+    } catch (err) {
+      logger.warn(`auto-deletion sweep: the schedules of ${chunk.length} account(s) could not be read at once, each is read on its own in this pass: ${errorText(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Whether the account needs no look this pass, from its hint: nothing
+   * applies to it and nothing is left to clean up (the test `processAccount`
+   * starts with, here without its two reads).
+   */
+  function canSkip (hint: AccountHint, ctx: PassContext): boolean {
+    return hint.bookkeeping == null && nothingSet(hint.setting, ctx.config);
   }
 
   function readLinkKeyId (): string | null {
@@ -621,8 +667,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const setting = await state.getSetting(account.id);
     const prev = await state.getBookkeeping(account.id);
     // Nothing applies and nothing to clean up: the common case, never written.
-    const nothingSet = setting == null ? config.inactivity.defaultDays == null : setting.mode === 'never';
-    if (prev == null && nothingSet) return;
+    if (prev == null && nothingSet(setting, config)) return;
 
     const facts = await deps.loadFacts(account);
     const policy = effectivePolicy(setting, config, facts.presetApplies);
