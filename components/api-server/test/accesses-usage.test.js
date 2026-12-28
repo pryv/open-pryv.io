@@ -304,9 +304,9 @@ describe('[AUG] accesses usage for the owner', function () {
       // a suspension before the erasure: set and lifted by the sweep (no access
       // calls them), and lifted by the holder from the suspended screen
       'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate',
-      // relationship reach: the roster and the mint (the rules are shared with the account app; kept unchanged),
-      // and the mint's audit rows (no access calls them)
-      'cmc.reachRoster', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
+      // relationship reach: the roster, the ids of one relationship and the mint (the rules are shared with the
+      // account app; kept unchanged), and the mint's audit rows (no access calls them)
+      'cmc.reachRoster', 'cmc.reachId', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

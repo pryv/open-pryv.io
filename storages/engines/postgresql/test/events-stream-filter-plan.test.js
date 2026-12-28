@@ -169,7 +169,49 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     const { ids, main } = await read([[{ any: ['big', 'sparse'], not: ['sparse'] }]], { sortAscending: false, skip: 10, limit: 20 });
     assert.deepStrictEqual(ids, expected('big', 10, 20));
     assert.ok((await linkLookups(main)).includes('per event'));
-    assert.match(main.sql, /NOT EXISTS \(SELECT 1 FROM event_streams es WHERE [^)]*\)\)/);
+    assert.match(main.sql, /NOT EXISTS \(SELECT 1 FROM event_streams es WHERE .*?::text\[\]\)\)/);
+  });
+
+  /** The `event_streams` nodes of a statement's plan: their index condition and their filter. */
+  async function linkSearches ({ sql, params }) {
+    const plan = (await db.query('EXPLAIN (FORMAT JSON) ' + sql, params)).rows[0]['QUERY PLAN'][0].Plan;
+    const found = [];
+    (function walk (node) {
+      if (node['Relation Name'] === 'event_streams') found.push({ cond: node['Index Cond'] ?? '', filter: node.Filter ?? '' });
+      for (const child of node.Plans ?? []) walk(child);
+    })(plan);
+    return found;
+  }
+
+  it('[PGSF12] a list checked per event, and a `not` list, filter the event\'s links instead of entering the index search', async function () {
+    // A thousand streams in no particular order, the real one among them.
+    const fillers = Array.from({ length: 1000 }, (_, k) => 'pgsf-none-' + ((k * 7919) % 1000));
+    const any = [...fillers.slice(0, 600), 'big', ...fillers.slice(600)];
+    const not = ['sparse', ...fillers.slice(0, 400)];
+    const { ids, main } = await read([[{ any, not }]], { sortAscending: false, skip: 0, limit: 20 });
+    assert.deepStrictEqual(ids, expected('big', 0, 20));
+    assert.ok((await linkLookups(main)).includes('per event'));
+    assert.strictEqual(main.params.filter(Array.isArray).length, 2, 'one array parameter per list');
+    const searches = await linkSearches(main);
+    assert.strictEqual(searches.length, 2);
+    for (const { cond, filter } of searches) {
+      assert.doesNotMatch(cond, /stream_id/, 'index condition: ' + cond);
+      assert.match(filter, /stream_id/, 'filter: ' + filter);
+    }
+  });
+
+  it('[PGSF13] the probe filters the slice\'s links by the list, and cursor reads run with JIT off', async function () {
+    const { own, probes } = freshStore();
+    await own.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, { sortAscending: false, skip: 0, limit: 20 });
+    const sliced = probes().find((sql) => sql.includes('AS sliced'));
+    assert.ok(sliced, 'the slice was measured');
+    assert.match(sliced, /\(es\.stream_id \|\| ''\) = ANY\(\$\d+::text\[\]\)/);
+    assert.doesNotMatch(sliced, /es\.stream_id = ANY/);
+    const before = (await db.query('SHOW jit')).rows[0].jit;
+    const seen = [];
+    for await (const row of db.queryIterable("SELECT current_setting('jit') AS jit")) seen.push(row.jit);
+    assert.deepStrictEqual(seen, ['off']);
+    assert.strictEqual((await db.query('SHOW jit')).rows[0].jit, before, 'the setting ends with the cursor');
   });
 
   it('[PGSF9] a probe that fails leaves the read as it was', async function () {

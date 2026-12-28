@@ -474,7 +474,9 @@ class DatabasePG {
     let completed = false;
     try {
       try {
-        await client.query('BEGIN; SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL cursor_tuple_fraction = 1');
+        // JIT off too: a paged read is costed above the JIT thresholds by its
+        // per-row checks and compiled for 100+ ms to run in a few.
+        await client.query('BEGIN; SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL cursor_tuple_fraction = 1; SET LOCAL jit = off');
         await client.query(`DECLARE ${cursorName} NO SCROLL CURSOR FOR ${text}`, params);
       } catch (err) {
         cursorFailed = !sessionSurvives(err);

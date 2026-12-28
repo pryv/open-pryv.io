@@ -356,5 +356,5 @@ async function recordEnd (params: {
   });
 }
 
-export { recordIdOf, findRecord, recordAccept, recordEnd, endRecord, recordReachOff, ID_PREFIX };
+export { recordIdOf, findRecord, recordAccept, recordEnd, endRecord, recordReachOff, ID_PREFIX, MAX_SUFFIX };
 export type { RelationshipContent, StoredRecord, RecordDeps, RecordOutcome, EndedBy, RelationshipMode };

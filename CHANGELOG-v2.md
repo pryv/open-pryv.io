@@ -215,6 +215,24 @@ Docs: `SINGLE-TO-MULTIPLE.md` ("How adding a core works", "Node certificates: li
 "Upgrading a multi-core platform to this release", "Removing a core", "Rolling back to a release before the join by
 certificate request"), `INSTALL.md` (prerequisites, "Cluster security", "Container user").
 
+### The roster id of one relationship (`cmc.reachId`)
+
+- New method `cmc.reachId` (`GET /{username}/cmc/reach/id?relationshipEventId=`, batch included) on the requesting
+  account: the relationship reach ids of one relationship, named by the id of its record event
+  (`consent/relationship-cmc`). Answer `{ entry: { id, scope, reach, sameCore } }`, the values `cmc.reachRoster`
+  gives for that relationship. It is for an application that shows relationships from their records and hands one
+  to a tool that reaches it by its roster id.
+- Any access that reads the record may call it (the personal access, or an access with `read` on the
+  relationship's scope stream); `relationshipReach: allowed` is not needed. One answer, `404 unknown-resource`,
+  when the record does not exist, is not readable by the caller, is a membership, or the relationship has no
+  reach. It needs `cmc.reach.enabled: true` (`cmc-reach-disabled`) and takes one request token of the caller's
+  reach budget (`cmc-reach-rate-limited`).
+- The answer never carries an endpoint, a token, a username, a host or a stream id, and the method creates no
+  access. An access under an OAuth registry client's consent does not read relationship records: it uses
+  `cmc.reachRoster`.
+- Fixed: `cmc.reachRoster` refused the access token given in the query string (`?auth=`) with
+  `400 invalid-parameters-format`; it and `cmc.reachId` now accept it, as the other GET routes do.
+
 ### Event types 1.6.3: a concentration is never negative
 
 - The seven `concentration/*` types (`mmol-l`, `iu-l`, `g-dl`, `g-l`, `mg-l`, `ug-l`, `mg-dl`) gain `minimum: 0`:
@@ -399,6 +417,12 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   core where it was removed; **`auth.keyRootPrevious` can be
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
+
+### Portal: platform portal 0.17.1
+
+- The default platform portal is 0.17.1 (https://pryv.github.io/app-web-platform-portal/0.17.1/): the signing keys'
+  acts wait while the keys are read again (a quick click no longer sends an old revision to be refused a second
+  time), and the configuration key descriptions of this release. Contract 1, unchanged.
 
 ## 2.0.0-rc.113 - 2026-12-27
 

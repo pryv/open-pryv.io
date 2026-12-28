@@ -505,7 +505,8 @@ be intersected with them.
   such a client the entry gives no read of those streams: it designates the
   relationships (those whose scope stream is the named stream or below it) the
   client may list and reach through `cmc.reachRoster` and `cmc.reachAccess`
-  (`components/cmc/README.md` § "Relationship reach"). An access under a
+  (`components/cmc/README.md` § "Relationship reach"); `cmc.reachId`, which
+  needs a read of the relationship record, answers such an access 404. An access under a
   registry client's consent (its grant, its sessions, the sessions derived from
   them and the accesses they create), and any OAuth session that holds
   `relationshipReach`, reads, lists and writes nothing under `:_cmc:`, whatever

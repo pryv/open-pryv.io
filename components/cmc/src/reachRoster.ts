@@ -7,7 +7,8 @@
 
 /**
  * CMC plugin, relationship reach: who may call the reach methods, over which
- * relationships, and the roster (`cmc.reachRoster`).
+ * relationships, the roster (`cmc.reachRoster`) and the roster ids of one
+ * relationship named by its record event (`cmc.reachId`).
  *
  * The anchors of an access are the canonical ids of its own permission
  * entries at `read` or above under `:_cmc:apps:` (every scope for the
@@ -25,6 +26,10 @@
  * The roster names relationships by ids that mean nothing outside the account
  * (reachIds.ts) and never answers an endpoint, a token, a username, a host,
  * an access id or a stream id of the counterparty.
+ *
+ * `cmc.reachId` is authorized otherwise: by the caller's read permission on
+ * the record event itself (the read path's rule), not by
+ * `relationshipReach`; every refusal is one answer.
  */
 
 import * as C from './constants.ts';
@@ -32,6 +37,8 @@ import { counterpartyIdOf, scopeIdOf, reachKeyOf, isReachId } from './reachIds.t
 import type { ReachKeyMall } from './reachIds.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import { hasReach } from './features.ts';
+import { ID_PREFIX as RECORD_ID_PREFIX } from './relationshipRecord.ts';
+import { slugifyHost } from './slug.ts';
 import type { CmcAccessLike, CmcLogger, MallAccessesLike } from './_types.ts';
 import { REACH_ANCHOR_LEVELS, anchorsOfPermissions, anchorsCover } from 'business/src/accesses/reachAnchors.ts';
 
@@ -264,19 +271,111 @@ async function isLocal (deps: RosterDeps, counterparty: { username?: unknown; ho
   }
 }
 
+type StoredEventLike = { id?: unknown; type?: unknown; deleted?: unknown; streamIds?: unknown; content?: unknown } | null | undefined;
+
+/**
+ * A relationship record (not a membership) with a usable counterparty and
+ * scope, or null: the roster's per-event checks.
+ */
+function recordOfEvent (e: StoredEventLike): RecordEvent | null {
+  if (e?.type !== C.ET_RELATIONSHIP || e.deleted != null || typeof e.id !== 'string') return null;
+  const content = e.content as Record<string, unknown> | null | undefined;
+  if (content == null || typeof content !== 'object' || content.membership === true || typeof content.scopeStreamId !== 'string') return null;
+  const cp = content.counterparty as { username?: unknown; host?: unknown } | null | undefined;
+  if (typeof cp?.username !== 'string' || typeof cp?.host !== 'string') return null;
+  return { id: e.id, content };
+}
+
+/**
+ * The record of one event read by id, for `cmc.reachId`: the roster's checks,
+ * plus the record id shape and the record standing on its own scope stream
+ * (the read permission is judged on the event's streams, the answer names the
+ * content's scope: they must be the same stream).
+ */
+function lookupRecordOf (e: StoredEventLike): RecordEvent | null {
+  const record = recordOfEvent(e);
+  if (record == null || !record.id.startsWith(RECORD_ID_PREFIX)) return null;
+  const streamIds = e?.streamIds;
+  if (!Array.isArray(streamIds) || !streamIds.includes(record.content.scopeStreamId)) return null;
+  return record;
+}
+
 /** Every relationship record of the account (not memberships), with a usable counterparty and scope. */
 async function relationshipRecords (deps: RosterDeps, userId: string): Promise<RecordEvent[]> {
   const events = await deps.mall.events.get(userId, { types: [C.ET_RELATIONSHIP], limit: 100_000 });
   const out: RecordEvent[] = [];
   for (const e of events ?? []) {
-    if (e?.type !== C.ET_RELATIONSHIP || e.deleted != null || typeof e.id !== 'string') continue;
-    const content = e.content as Record<string, unknown> | null | undefined;
-    if (content == null || content.membership === true || typeof content.scopeStreamId !== 'string') continue;
-    const cp = content.counterparty as { username?: unknown; host?: unknown } | null | undefined;
-    if (typeof cp?.username !== 'string' || typeof cp?.host !== 'string') continue;
-    out.push({ id: e.id, content });
+    const record = recordOfEvent(e as StoredEventLike);
+    if (record != null) out.push(record);
   }
   return out;
+}
+
+/**
+ * Whether a relationship may be reached, as the roster says it: the live
+ * requester-side relationship access's feature when that access exists, else
+ * the record's.
+ */
+function reachOf (access: CmcAccessLike | null, record: RecordEvent): boolean {
+  return access != null ? hasReach(access.clientData?.cmc?.features) : hasReach(record.content.features);
+}
+
+/**
+ * The launch restriction of a caller (`clientData.oauth.launch.reach`):
+ * absent or null, none; a reach id, that counterparty only; anything else
+ * restricts to nothing (fails closed).
+ */
+function launchRestrictionOf (caller: { clientData?: unknown } | null | undefined): { restricted: boolean; id: string | null } {
+  const oauth = (caller?.clientData as { oauth?: unknown } | null | undefined)?.oauth;
+  const launch = oauth != null && typeof oauth === 'object' ? (oauth as { launch?: unknown }).launch : undefined;
+  const reach = launch != null && typeof launch === 'object' ? (launch as { reach?: unknown }).reach : undefined;
+  if (reach == null) return { restricted: false, id: null };
+  const id = typeof reach === 'object' ? (reach as { id?: unknown }).id : undefined;
+  return { restricted: true, id: isReachId(id) ? id : null };
+}
+
+type LookupEntry = { id: string; scope: string; reach: true; sameCore: boolean };
+type LookupDeps = RosterDeps & {
+  // Whether the caller reads this event (the read path's own rule).
+  canRead: (event: unknown) => Promise<boolean>;
+};
+
+/**
+ * The roster ids of the relationship whose record event is `eventId`, for a
+ * caller that reads that record; null for every refusal (one answer). The
+ * accesses read, the key and the local-index lookup happen only for a record
+ * the caller reads and that has reach.
+ */
+async function lookupEntry (deps: LookupDeps, userId: string, eventId: string,
+  launch: { restricted: boolean; id: string | null }): Promise<LookupEntry | null> {
+  const getOne = deps.mall.events.getOne;
+  if (getOne == null) throw new Error('cmc/reachRoster: the mall view cannot read an event by id');
+  const event = await getOne.call(deps.mall.events, userId, eventId);
+  const record = lookupRecordOf(event as StoredEventLike);
+  if (record == null || record.id !== eventId) return null;
+  const counterparty = record.content.counterparty as { username: string; host: string };
+  try {
+    slugifyHost(counterparty.host);
+  } catch (_e) {
+    return null;
+  }
+  if (!(await deps.canRead(event))) return null;
+  if (launch.restricted && launch.id == null) return null;
+
+  const accesses = await deps.mall.accesses.get(userId, {});
+  const access = accessOfRecord(requesterRelationships(Array.isArray(accesses) ? accesses : []), record);
+  if (!reachOf(access, record)) return null;
+
+  const key = await reachKeyOf({ mall: deps.mall, logger: deps.logger }, userId);
+  const id = counterpartyIdOf(key, counterparty);
+  if (id == null) return null;
+  if (launch.restricted && id !== launch.id) return null;
+  return {
+    id,
+    scope: scopeIdOf(key, record.content.scopeStreamId as string),
+    reach: true,
+    sameCore: await isLocal(deps, counterparty),
+  };
 }
 
 async function streamNameOf (deps: RosterDeps, userId: string, streamId: string): Promise<string | null> {
@@ -337,7 +436,7 @@ async function buildRoster (deps: RosterDeps, userId: string, authority: ReachAu
       scope: r.scope,
       state: live ? 'active' : 'ended',
       delegable: await delegableOf(deps, userId, r.record, cache),
-      reach: access != null ? hasReach(access.clientData?.cmc?.features) : hasReach(r.record.content.features),
+      reach: reachOf(access, r.record),
       sameCore: await isLocal(deps, r.record.content.counterparty as { username?: unknown; host?: unknown }),
       since: r.since,
     });
@@ -359,6 +458,11 @@ export {
   accessOfRecord,
   handshakeCompleted,
   relationshipRecords,
+  recordOfEvent,
+  lookupRecordOf,
+  reachOf,
+  launchRestrictionOf,
+  lookupEntry,
   buildRoster,
 };
-export type { ReachCaller, ReachAuthority, Principal, PrincipalRow, RosterDeps, RosterEntry, RosterPage, RecordEvent, AuthorityDeps };
+export type { ReachCaller, ReachAuthority, Principal, PrincipalRow, RosterDeps, RosterEntry, RosterPage, RecordEvent, AuthorityDeps, LookupEntry, LookupDeps };

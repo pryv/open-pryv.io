@@ -534,9 +534,11 @@ class AccessLogic {
         return !this.isShared();
 
       // -- Relationship reach: judged by the methods (canReachRelationships
-      // on the caller and its principal), for their own refusal ids.
+      // on the caller and its principal), for their own refusal ids;
+      // `cmc.reachId` by the record's read permission, for a single 404.
       case 'cmc.reachRoster':
       case 'cmc.reachAccess':
+      case 'cmc.reachId':
         return true;
 
       // -- Profile
