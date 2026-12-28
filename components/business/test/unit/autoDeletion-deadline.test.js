@@ -246,6 +246,7 @@ describe('[ACXP] auto-deletion schedule engine', function () {
     const pick = (list) => list[Math.floor(rnd() * list.length)];
     const leadSets = [[60, 30, 7, 1], [80, 75, 1], [7], [365, 30], [100, 50, 2], [1]];
     let checked = 0;
+    let redrawnChecked = 0;
     let acting = 0;
     for (let i = 0; i < 600; i++) {
       const cfg = normalizeAutoDeletionConfig({ inactivity: { defaultDays: 365 }, reminders: { leadDays: pick(leadSets), minNoticeDays: pick([1, 7, 30]) } });
@@ -273,17 +274,36 @@ describe('[ACXP] auto-deletion schedule engine', function () {
         assert.ok(row.blocked != null, 'only a blocked row proves nothing here: ' + JSON.stringify(row));
         continue;
       }
-      // Any instant before it, with any use since the row was written: nothing to do.
+      // Any instant before it, with any use since the row was written: nothing
+      // to do. The sweep skips on the row alone, so the account's facts are
+      // drawn again too (address, acknowledgement, use recorded or not, a use
+      // time older than the row's or gone): still nothing to do. Only then
+      // may a block appear (an engine block, set at the first look instead).
       for (let k = 0; k < 6; k++) {
         const now = v + rnd() * Math.max(0, at - v);
         if (!(now < at)) continue;
-        const use = lastUse == null || rnd() < 0.5 ? lastUse : lastUse + rnd() * (now - lastUse);
-        const r = evaluate({ ...facts(use), prev: row, now });
-        const where = JSON.stringify({ policy, leadDays: cfg.reminders.leadDays, row, now, at, use });
+        const redrawn = rnd() < 0.5;
+        let use = lastUse == null || rnd() < 0.5 ? lastUse : lastUse + rnd() * (now - lastUse);
+        let input = { ...facts(use), prev: row, now };
+        if (redrawn) {
+          const u = rnd();
+          use = u < 0.3 ? null : u < 0.6 ? v - Math.floor(rnd() * 600 * DAY) : use;
+          input = {
+            ...facts(use),
+            notifiable: rnd() < 0.5,
+            acknowledgedNoReminders: rnd() < 0.5,
+            inactivityMeasurable: rnd() < 0.7,
+            prev: row,
+            now
+          };
+        }
+        const r = evaluate(input);
+        const where = JSON.stringify({ policy, leadDays: cfg.reminders.leadDays, row, now, at, use, redrawn, notifiable: input.notifiable, ack: input.acknowledgedNoReminders, measurable: input.inactivityMeasurable });
         assert.equal(r.reminder, null, 'no reminder before it: ' + where);
         assert.equal(r.due, false, 'not due before it: ' + where);
-        assert.equal(r.bookkeeping?.blocked, undefined, 'no new block before it: ' + where);
+        if (!redrawn) assert.equal(r.bookkeeping?.blocked, undefined, 'no new block before it: ' + where);
         checked++;
+        if (redrawn) redrawnChecked++;
       }
       // Without use since, a pass at it or after gets what the engine asks then (it is not skipped).
       const later = Math.max(at, v) + rnd() * 30 * DAY;
@@ -291,6 +311,7 @@ describe('[ACXP] auto-deletion schedule engine', function () {
       if (r.reminder != null || r.due) acting++;
     }
     assert.ok(checked > 1000, `enough instants checked (${checked})`);
+    assert.ok(redrawnChecked > 500, `enough instants checked with the facts drawn again (${redrawnChecked})`);
     assert.ok(acting > 100, `enough rows with something to do after it (${acting})`);
   });
 

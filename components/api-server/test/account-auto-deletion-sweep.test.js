@@ -1145,7 +1145,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     await s.run(T0);
     const info = s.lines.filter((l) => l.level === 'info').map((l) => l.msg);
     const start = info.findIndex((m) => /^auto-deletion sweep: pass started, 1 account\(s\) listed, full pass/.test(m));
-    const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 0 looked at, 1 skipped; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
+    const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 0 looked at, 1 skipped, 0 under erasure; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
     assert.ok(start >= 0 && end > start, JSON.stringify(info));
   });
 
@@ -1263,7 +1263,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     }
   });
 
-  it('[ADSW37] a full pass that ended with a failure is followed by another full pass', async function () {
+  it('[ADSW37] a full pass that ended with a failure, or with an account changed while it was checked, is followed by another full pass', async function () {
     const { loadAccountFacts } = require('api-server/src/methods/helpers/autoDeletion.ts');
     const ok = await freshUser();
     const bad = await freshUser();
@@ -1288,8 +1288,34 @@ describe('[ADSW] account auto-deletion sweep', function () {
     } finally {
       spy.restore();
     }
-    const starts = s.lines.filter((l) => l.msg.startsWith('auto-deletion sweep: pass started')).map((l) => l.msg.includes('full pass'));
-    assert.deepEqual(starts, [true, true, false]);
+    const starts = (sw) => sw.lines.filter((l) => l.msg.startsWith('auto-deletion sweep: pass started')).map((l) => l.msg.includes('full pass'));
+    assert.deepEqual(starts(s), [true, true, false]);
+
+    // The schedule row written by someone else while the pass checked the
+    // account (an administrator's reset, the holder's setting): left to the
+    // next pass, which is a full one again.
+    const meddled = await freshUser();
+    await state.setSetting(meddled.id, inactivity(100), 'test');
+    const pre = await sweepFor([meddled]);
+    await pre.run(T0);
+    const row = await state.getBookkeeping(meddled.id);
+    await state.saveBookkeeping(meddled.id, row, null);
+    let meddle = true;
+    const m = await sweepFor([meddled], {
+      loadFacts: async (account) => {
+        if (meddle) {
+          meddle = false;
+          await state.saveBookkeeping(account.id, null, row);
+        }
+        return await loadAccountFacts(config, account, m.clock.t);
+      }
+    });
+    const r0 = await m.run(T0);
+    assert.equal(r0.failed, 0, JSON.stringify(r0));
+    assert.ok(m.lines.some((l) => l.msg.includes('changed while being checked') && l.msg.includes(meddled.id)), JSON.stringify(m.lines));
+    await m.run(T0 + DAY);
+    await m.run(T0 + 2 * DAY);
+    assert.deepEqual(starts(m), [true, true, false], 'the pass after a change while checking is a full one');
   });
 
   it('[ADSW38] a reminder refused for good is tried again after a wait doubling up to 7 days; a deferral keeps every pass; a change of the setting ends the wait', async function () {
@@ -1329,7 +1355,10 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.deepEqual(b.reminders.sent.map((x) => x.leadDays), [60]);
   });
 
-  it('[ADSW39] an address another account holds is a refusal for good: the real reminder mail answers so and the sweep backs off', async function () {
+  // `emailHeld` is forced on facts that stay notifiable (loading the facts
+  // makes such an account not notifiable): this pins how the real reminder
+  // mail answers an address held at send time.
+  it('[ADSW39] an address another account holds at send time is a refusal for good: the real reminder mail answers so and the sweep backs off', async function () {
     const { loadAccountFacts } = require('api-server/src/methods/helpers/autoDeletion.ts');
     const u = await freshUser();
     await state.setSetting(u.id, inactivity(100), 'test');
@@ -1355,6 +1384,125 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(mark.count, 1);
     assert.equal(mark.retryAt, T0 + 40.5 * DAY);
     assert.ok(lines.some((l) => l.msg.includes('refused for good')), JSON.stringify(lines));
+  });
+
+  it('[ADSW40] on passes that are not full: a suspended account is erased at the end of its grace, a guard-blocked one is asked again, a reset by the administrator is judged on its new schedule', async function () {
+    const { resetAutoDeletion } = require('api-server/src/methods/helpers/autoDeletionAdminReset.ts');
+    const suspended = await freshUser();
+    const held = await freshUser();
+    for (const u of [suspended, held]) await state.setSetting(u.id, inactivity(100), 'test');
+    const s = await sweepFor([suspended, held], { sendSuspended: async () => 'sent' });
+    guarded.add(held.id);
+    try {
+      await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+        for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
+        const r = await s.run(T0 + 100 * DAY);
+        assert.equal(r.suspended, 1, JSON.stringify(r));
+        assert.equal(r.blocked, 1, JSON.stringify(r));
+        assert.equal((await state.getBookkeeping(held.id)).blocked?.reason, 'deletion-guard');
+        assert.equal((await s.run(T0 + 101 * DAY)).blocked, 0, 'held, asked again, not newly blocked');
+        guarded.delete(held.id);
+        assert.equal((await s.run(T0 + 102 * DAY)).suspended, 1, 'the guard asked again lets go: suspended');
+        await s.run(T0 + 129.75 * DAY);
+        assert.ok(await exists(suspended), 'not before the end of its grace');
+        assert.equal((await s.run(T0 + 130 * DAY)).erased, 1);
+        assert.equal(await exists(suspended), false);
+      });
+    } finally {
+      guarded.delete(held.id);
+    }
+    const starts = s.lines.filter((l) => l.msg.startsWith('auto-deletion sweep: pass started')).map((l) => l.msg.includes('full pass'));
+    assert.deepEqual(starts, [true, ...starts.slice(1).map(() => false)], 'only the first pass is a full one');
+
+    // A reset restarts the clock from now (the real time, close to T0 here):
+    // the next pass reads the new row, nothing is due before its first reminder.
+    const reset = await freshUser();
+    await state.setSetting(reset.id, inactivity(100), 'test');
+    const s2 = await sweepFor([reset]);
+    await s2.run(T0);
+    // A schedule started 95 days ago: its deadline in 5 days.
+    const b0 = await state.getBookkeeping(reset.id);
+    const early = T0 + 5 * DAY;
+    await state.saveBookkeeping(reset.id, b0, { ...b0, policyAppliedAt: T0 - 95 * DAY, deadline: early, deleteAt: early, reminders: { deadlineDay: Math.floor(early / DAY), sent: [] } });
+    const res = await resetAutoDeletion(config, {}, { username: reset.username, reason: 'adsw40 support call' });
+    assert.equal(res.result.cleared, true, JSON.stringify(res));
+    const restarted = (await state.getBookkeeping(reset.id)).deadline;
+    assert.ok(restarted >= T0 + 100 * DAY, 'restarted from now: ' + restarted);
+    const spy = sinon.spy(require('storages').userAccountStorage, 'getAccountField');
+    try {
+      await s2.run(T0 + 8 * DAY);
+      assert.equal(settingReads(spy, reset), 0, 'nothing due before the new first reminder: skipped');
+      assert.ok(await exists(reset), 'not erased at the former deadline');
+      await s2.run(restarted - 60 * DAY + 3600);
+      assert.ok(settingReads(spy, reset) > 0);
+    } finally {
+      spy.restore();
+    }
+    assert.deepEqual(leadsTo(s2, reset.username).slice(-1), [60], 'the reminders start again with the new schedule');
+  });
+
+  it('[ADSW41] a reminder held back after a refusal for good is tried at the next pass after a use of the account or a change of its address, the count starting again', async function () {
+    const { loadAccountFacts } = require('api-server/src/methods/helpers/autoDeletion.ts');
+    const used = await freshUser();
+    const moved = await freshUser();
+    for (const u of [used, moved]) await state.setSetting(u.id, onDate(T0 + 20 * DAY), 'test');
+    const attempts = { [used.username]: [], [moved.username]: [] };
+    const newAddress = new Set();
+    let s = null;
+    s = await sweepFor([used, moved], {
+      sendReminder: async (account) => { attempts[account.username].push((s.clock.t - T0) / DAY); return 'refused'; },
+      loadFacts: async (account) => {
+        const facts = await loadAccountFacts(config, account, s.clock.t);
+        return newAddress.has(account.id) ? { ...facts, email: 'adsw41-new@acsw.example.com' } : facts;
+      }
+    });
+    for (const d of [0, 13, 13.25, 13.5, 13.75]) await s.run(T0 + d * DAY);
+    for (const u of [used, moved]) {
+      assert.deepEqual(attempts[u.username], [13, 13.5], u.username + ': 12 h, then a day');
+      assert.equal((await state.getBookkeeping(u.id)).reminders.refused.count, 2);
+    }
+    // A date schedule: use of the account does not move its deadline.
+    await setLastUsed(used, used.personalAccessId, T0 + 13.8 * DAY);
+    newAddress.add(moved.id);
+    await s.run(T0 + 14 * DAY);
+    for (const u of [used, moved]) {
+      assert.deepEqual(attempts[u.username], [13, 13.5, 14], u.username + ': tried at once');
+      assert.equal((await state.getBookkeeping(u.id)).reminders.refused.count, 1, u.username + ': the count starts again');
+    }
+  });
+
+  it('[ADSW42] reminders refused for good never delay the erasure: erased at its deadline, as an account whose reminders all went out', async function () {
+    const refused = await freshUser();
+    const control = await freshUser();
+    for (const u of [refused, control]) await state.setSetting(u.id, inactivity(100), 'test');
+    let s = null;
+    s = await sweepFor([refused, control], {
+      sendReminder: async (account, facts, notice) => {
+        s.sent.reminder.push({ username: account.username, leadDays: notice.leadDays, at: notice.now });
+        return account.id === refused.id && notice.leadDays !== 60 ? 'refused' : 'sent';
+      }
+    });
+    for (const d of [0, 40, 70, 70.25, 70.5, 93, 93.5, 99, 99.5, 99.75]) await s.run(T0 + d * DAY);
+    assert.deepEqual(leadsTo(s, control.username), [60, 30, 7, 1]);
+    const mark = (await state.getBookkeeping(refused.id)).reminders.refused;
+    assert.ok(mark != null && mark.retryAt > T0 + 100 * DAY, 'its back-off runs past the deadline: ' + JSON.stringify(mark));
+    for (const u of [refused, control]) assert.ok(await exists(u), 'not before the deadline');
+    const r = await s.run(T0 + 100 * DAY);
+    assert.equal(r.erased, 2, JSON.stringify(r));
+    for (const u of [refused, control]) assert.equal(await exists(u), false);
+  });
+
+  it('[ADSW43] the schedules are read a chunk at a time: every account of every chunk gets its look', async function () {
+    const users = [];
+    for (let i = 0; i < 5; i++) users.push(await freshUser());
+    for (const i of [1, 4]) await state.setSetting(users[i].id, inactivity(100), 'test');
+    const chunks = [];
+    const s = await sweepFor(users, { hintsPerRead: 2, loadHints: async (ids) => { chunks.push(ids.length); return await state.loadHints(ids); } });
+    const r = await s.run(T0);
+    assert.deepEqual(chunks, [2, 2, 1]);
+    assert.equal(r.accounts, 2, JSON.stringify(r));
+    for (const i of [1, 4]) assert.ok(await state.getBookkeeping(users[i].id) != null, 'account ' + i);
+    assert.ok(s.lines.some((l) => /5 account\(s\) listed, 2 looked at, 3 skipped, 0 under erasure;/.test(l.msg)), JSON.stringify(s.lines));
   });
 
   it('[ADSW18] the sweep runs in the worker the master designates for the background loops', function () {
