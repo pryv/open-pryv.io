@@ -292,6 +292,8 @@ reissue, the removal, and the tests across them.
   handshake without a restart (server and client side), serves the prior pair while key and certificate are renamed
   apart, and does not reload files older than the pair it holds (the CA file, by rqlite's source, is read only at
   its start). Run on rqlited 10.1.0 and 10.7.5.
+
+
 ### Bundled rqlite 10.11.1
 
 - `Dockerfile`, `storages/engines/rqlite/scripts/setup`: rqlite 10.11.1 (was 10.7.5) and its per-arch sha256
