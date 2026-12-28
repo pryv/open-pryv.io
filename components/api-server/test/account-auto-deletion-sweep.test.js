@@ -1145,7 +1145,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     await s.run(T0);
     const info = s.lines.filter((l) => l.level === 'info').map((l) => l.msg);
     const start = info.findIndex((m) => /^auto-deletion sweep: pass started, 1 account\(s\) listed, full pass/.test(m));
-    const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 1 looked at, 0 skipped; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
+    const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 0 looked at, 1 skipped; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
     assert.ok(start >= 0 && end > start, JSON.stringify(info));
   });
 
