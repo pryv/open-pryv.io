@@ -31,7 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
-const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
+const { isComputableEventId, isComputableStreamId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenStreamId, hiddenRegionOf, mayWriteHidden } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
@@ -1476,6 +1476,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  /** Whether an access may be told that a stream exists: it lists it or creates events in it. */
+  async function mayNameComputableStream (access: MethodContext['access'], streamId: string): Promise<boolean> {
+    if (access == null) return false;
+    return (await access.canListStream(streamId)) || (await access.canCreateEventsOnStream(streamId));
+  }
   async function normalizeStreamIdAndStreamIds (context: MethodContext, params: EventsCreateOrUpdateParams, result: EventsCreateOrUpdateResult, next: MethodNext) {
     // Invariant: on events.update the schema requires params.update.
     const event = isEventsUpdateMethod() ? params.update! : params;
@@ -1529,6 +1534,13 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
           stream = await context.streamForStreamId(streamId, storeId);
         }
         if (!stream) {
+          streamIdsNotFoundList.push(streamId);
+        } else if (storeId === storeDataUtils.LocalStoreId && isComputableStreamId(fullStreamId) &&
+                   !(await mayNameComputableStream(context.access, fullStreamId))) {
+          // A stream id a caller can compute (a CMC channel, named after a
+          // counterparty) that this access can neither read nor write to is
+          // answered as an absent one: a later refusal would tell that it
+          // exists.
           streamIdsNotFoundList.push(streamId);
         } else if (stream.trashed) {
           streamIdsTrashed.push(streamId);
