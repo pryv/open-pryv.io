@@ -23,7 +23,9 @@ import cache from 'cache';
 import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars, formatInstant } from './autoDeletion.ts';
 import { getTransferDelegation } from './transferDelegation.ts';
 import type { AccountFacts } from './autoDeletion.ts';
-import { autoDeletionConfig, transferLinkKeyId, transferLinksOutliveRoot } from './autoDeletionPolicy.ts';
+import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKeyId, transferLinksOutliveRoot } from './autoDeletionPolicy.ts';
+import { describeMailCapability } from 'business/src/emails/mailCapability.ts';
+import { createHash } from 'node:crypto';
 import { transferLinksRenewal, writeTransferLinksRow, releaseTransferLinksRow } from 'business/src/keys/keyRootGuard.ts';
 import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { Deletion } from 'business/src/auth/deletion.ts';
@@ -229,6 +231,19 @@ export function createPassFactsLoader (config: ConfigLike, now: () => number): {
   };
 }
 
+/**
+ * What the sweep's `evaluationFingerprint` digests: the auto-deletion settings
+ * in effect (from the files or the platform store) but the pass interval and
+ * cap, whether mail can be sent, and the triggers and actions the holders may
+ * use (account use recorded, self-deletion allowed). A change of any of them
+ * makes the next pass a full one. A digest: the settings hold key material.
+ */
+export function evaluationFingerprint (config: ConfigLike): string {
+  const { sweepIntervalMs: _interval, maxDeletionsPerPass: _cap, ...settings } = autoDeletionConfig(config);
+  const inputs = { settings, mailOk: describeMailCapability(config).ok, triggers: availableTriggers(config), actions: availableActions(config) };
+  return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+}
+
 /** The sweep with its real dependencies; tests replace some (clock, mailer, list of accounts). */
 export async function createAccountAutoDeletionSweep (config: ConfigLike, overrides: Partial<SweepDeps<AccountFacts>> = {}): Promise<AutoDeletionSweep> {
   const logger = getLogger('account-auto-deletion');
@@ -243,6 +258,7 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     listAccounts: async () => await (await getUsersRepository()).getAllUsersIdAndName() as SweepAccount[],
     // A few reads over all the accounts instead of two per account: those with nothing to look at are left out.
     loadHints: (userIds) => state.loadHints(userIds),
+    evaluationFingerprint: () => evaluationFingerprint(config),
     listPendingErasures: async () => await (await getErasuresLocal()).listAll(),
     state,
     loadFacts: passFacts.loadFacts,

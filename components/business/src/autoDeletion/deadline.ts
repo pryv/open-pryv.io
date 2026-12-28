@@ -208,6 +208,49 @@ export function withNotice (b: Bookkeeping, at: number, leadDays?: number): Book
   return next;
 }
 
+/** Whether the schedule row `applied` was written under `policy` (same source, mode and figure). */
+export function sameAppliedPolicy (applied: Bookkeeping['appliedPolicy'] | null | undefined, policy: Policy): boolean {
+  if (applied == null || applied.source !== policy.source || applied.mode !== policy.mode) return false;
+  if (policy.mode === 'inactivity') return applied.inactivityDays === policy.inactivityDays;
+  if (policy.mode === 'date') return applied.date === policy.date;
+  return true;
+}
+
+/**
+ * The earliest instant `evaluate` can ask for anything on the schedule row
+ * `row` (a reminder, the deadline, a block), while the policy in effect is
+ * still `policy` and the configuration still `config`: its first reminder
+ * (the longest lead before the deadline), else its deadline. Before it a pass
+ * has nothing to do for the account. This holds whatever the use of the
+ * account since the row was written: use only moves an inactivity deadline
+ * later (the stored activity is a floor), never earlier.
+ *
+ * Null (look at the account now) when the row proves nothing: no policy, a
+ * suspension or a block (the sweep acts on them at every pass), a row written
+ * under another policy (a changed setting or preset restarts or moves the
+ * schedule), no deadline, or a stored use time past `now` (no floor, see
+ * `evaluate`: the deadline may come earlier).
+ */
+export function earliestActionAt (row: Bookkeeping, policy: Policy | null, config: AutoDeletionConfig, now: number): number | null {
+  if (policy == null || policy.mode === 'never') return null;
+  if (row.suspended != null || row.blocked != null) return null;
+  if (!sameAppliedPolicy(row.appliedPolicy, policy)) return null;
+  if (typeof row.deadline !== 'number' || !Number.isFinite(row.deadline)) return null;
+  const max = row.lastActivity?.max ?? null;
+  if (max != null && !(max <= now + ACTIVITY_CLOCK_SKEW_SECONDS)) return null;
+  let base = row.deadline;
+  if (policy.mode === 'inactivity') {
+    // The deadline the row's own activity and start give, when it is earlier than the one it holds.
+    if (typeof row.policyAppliedAt !== 'number' || !Number.isFinite(row.policyAppliedAt)) return null;
+    base = Math.min(base, Math.max(max ?? row.policyAppliedAt, row.policyAppliedAt) + (policy.inactivityDays as number) * DAY_SECONDS);
+  } else {
+    base = Math.min(base, policy.date as number);
+  }
+  if (!Number.isFinite(base)) return null;
+  const leads = leadsFor(policy, config);
+  return leads.length > 0 ? base - Math.max(...leads) * DAY_SECONDS : base;
+}
+
 /** Next reminder instant still to come (for display), or null. */
 export function nextReminderAt (policy: Policy | null, b: Bookkeeping | null, config: AutoDeletionConfig, now: number): number | null {
   if (policy == null || b == null || b.reminders.deadlineDay == null || policy.mode === 'never') return null;

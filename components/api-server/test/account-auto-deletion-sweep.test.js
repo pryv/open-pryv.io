@@ -1144,7 +1144,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     const s = await sweepFor([plain]);
     await s.run(T0);
     const info = s.lines.filter((l) => l.level === 'info').map((l) => l.msg);
-    const start = info.findIndex((m) => /^auto-deletion sweep: pass started, 1 account\(s\) listed$/.test(m));
+    const start = info.findIndex((m) => /^auto-deletion sweep: pass started, 1 account\(s\) listed, full pass/.test(m));
     const end = info.findIndex((m) => /^auto-deletion sweep: pass ended in \d+ ms, 1 account\(s\) listed, 1 looked at, 0 skipped; 0 account\(s\) with a schedule, 0 reminder\(s\) sent/.test(m));
     assert.ok(start >= 0 && end > start, JSON.stringify(info));
   });
@@ -1166,13 +1166,13 @@ describe('[ADSW] account auto-deletion sweep', function () {
       assert.equal(r.accounts, 1, JSON.stringify(r));
       const readsOf = (u) => spy.getCalls().filter((c) => c.args[0] === u.id && c.args[1] === 'autoDeletion').length;
       assert.equal(readsOf(plain), 0, 'nothing set: not read on its own');
-      assert.ok(readsOf(withSetting) > 0, 'a setting: looked at');
+      assert.equal(readsOf(withSetting), 0, 'a schedule with nothing due before its first reminder: not read on its own (counted)');
       assert.ok(readsOf(cleared) > 0, 'a row left: looked at');
     } finally {
       spy.restore();
     }
     assert.equal(await state.getBookkeeping(cleared.id), null, 'the row left after the cleared setting goes');
-    assert.ok(s.lines.some((l) => /pass ended in \d+ ms, 3 account\(s\) listed, 2 looked at, 1 skipped/.test(l.msg)), JSON.stringify(s.lines));
+    assert.ok(s.lines.some((l) => /pass ended in \d+ ms, 3 account\(s\) listed, 1 looked at, 2 skipped/.test(l.msg)), JSON.stringify(s.lines));
     await withInjectedConfig({ account: { autoDeletion: { inactivity: { defaultDays: 365 } } } }, async () => {
       await s.run(T0 + 2 * DAY);
     });
@@ -1187,6 +1187,109 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(r.accounts, 1);
     assert.ok(await state.getBookkeeping(u.id) != null, 'looked at all the same');
     assert.ok(s.lines.some((l) => l.level === 'warn' && l.msg.includes('could not be read at once') && l.msg.includes('adsw34 read failure')), JSON.stringify(s.lines));
+  });
+
+  /** Reads of the holder's setting of `u` (each account looked at reads it first), counted by a spy on the account storage. */
+  function settingReads (spy, u) {
+    return spy.getCalls().filter((c) => c.args[0] === u.id && c.args[1] === 'autoDeletion').length;
+  }
+
+  it('[ADSW35] under a preset, an account is not looked at before its first reminder and gets it at the first pass after', async function () {
+    const u = await freshUser();
+    await setLastUsed(u, u.personalAccessId, T0 - DAY);
+    const s = await sweepFor([u]);
+    const spy = sinon.spy(require('storages').userAccountStorage, 'getAccountField');
+    try {
+      await withInjectedConfig({ account: { autoDeletion: { inactivity: { defaultDays: 365 } } } }, async () => {
+        await s.run(T0);
+        assert.equal((await state.getBookkeeping(u.id)).deadline, T0 + 365 * DAY);
+        spy.resetHistory();
+        for (const d of [1, 100, 304.9]) {
+          const r = await s.run(T0 + d * DAY);
+          assert.equal(r.accounts, 1, 'still counted');
+        }
+        assert.equal(settingReads(spy, u), 0, 'not looked at before its first reminder');
+        assert.deepEqual(s.sent.reminder, []);
+        await s.run(T0 + 305.1 * DAY);
+        assert.ok(settingReads(spy, u) > 0);
+        assert.deepEqual(leadsTo(s, u.username), [60], 'the reminder at the first pass after its time');
+      });
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('[ADSW36] a skipped account is looked at again after a change of its setting or of its transfer record, of the settings or of access tracking, and by a new sweep', async function () {
+    const a = await freshUser();
+    const b = await freshUser();
+    const c = await freshUser();
+    for (const u of [a, b, c]) await state.setSetting(u.id, inactivity(100), 'test');
+    const s = await sweepFor([a, b, c]);
+    await s.run(T0);
+    const spy = sinon.spy(require('storages').userAccountStorage, 'getAccountField');
+    const looked = () => {
+      const out = [a, b, c].map((u) => settingReads(spy, u) > 0);
+      spy.resetHistory();
+      return out;
+    };
+    try {
+      await s.run(T0 + DAY);
+      assert.deepEqual(looked(), [false, false, false], 'nothing due before T0 + 40 days');
+      await state.setSetting(a.id, inactivity(200), 'test');
+      await state.saveTransfer(b.id, { email: 'adsw36@acsw.example.com', status: 'cancelled', createdAt: T0, closedAt: T0 });
+      await s.run(T0 + 2 * DAY);
+      assert.deepEqual(looked(), [true, true, false], 'the changed setting and the transfer record');
+      assert.equal((await state.getBookkeeping(a.id)).appliedPolicy.inactivityDays, 200, 'judged on the new setting');
+      await s.run(T0 + 3 * DAY);
+      assert.deepEqual(looked(), [false, true, false], 'a transfer record is looked at at every pass');
+      await withInjectedConfig({ account: { autoDeletion: { reminders: { minNoticeDays: 8 } } } }, async () => {
+        await s.run(T0 + 4 * DAY);
+        assert.deepEqual(looked(), [true, true, true], 'the settings changed: a full pass');
+        await s.run(T0 + 5 * DAY);
+        assert.deepEqual(looked(), [false, true, false]);
+      });
+      await s.run(T0 + 6 * DAY);
+      assert.deepEqual(looked(), [true, true, true], 'back to the previous settings: a full pass');
+      await withInjectedConfig({ accessTracking: { isActive: false } }, async () => {
+        await s.run(T0 + 7 * DAY);
+        assert.deepEqual(looked(), [true, true, true], 'access tracking turned off: a full pass');
+      });
+      assert.equal((await state.getBookkeeping(c.id)).blocked?.reason, 'inactivity-unavailable');
+      const fresh = await sweepFor([a]);
+      await fresh.run(T0 + 8 * DAY);
+      assert.deepEqual(looked(), [true, false, false], 'the first pass of a new sweep is a full one');
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('[ADSW37] a full pass that ended with a failure is followed by another full pass', async function () {
+    const { loadAccountFacts } = require('api-server/src/methods/helpers/autoDeletion.ts');
+    const ok = await freshUser();
+    const bad = await freshUser();
+    for (const u of [ok, bad]) await state.setSetting(u.id, inactivity(100), 'test');
+    let failing = true;
+    const s = await sweepFor([ok, bad], {
+      loadFacts: async (account) => {
+        if (failing && account.id === bad.id) throw new Error('adsw37 failure');
+        return await loadAccountFacts(config, account, s.clock.t);
+      }
+    });
+    assert.equal((await s.run(T0)).failed, 1);
+    failing = false;
+    const spy = sinon.spy(require('storages').userAccountStorage, 'getAccountField');
+    try {
+      await s.run(T0 + DAY);
+      assert.ok(settingReads(spy, ok) > 0, 'the pass after a failed full pass is a full one');
+      assert.ok(await state.getBookkeeping(bad.id) != null);
+      spy.resetHistory();
+      await s.run(T0 + 2 * DAY);
+      assert.equal(settingReads(spy, ok) + settingReads(spy, bad), 0, 'then the idle rows are skipped');
+    } finally {
+      spy.restore();
+    }
+    const starts = s.lines.filter((l) => l.msg.startsWith('auto-deletion sweep: pass started')).map((l) => l.msg.includes('full pass'));
+    assert.deepEqual(starts, [true, true, false]);
   });
 
   it('[ADSW18] the sweep runs in the worker the master designates for the background loops', function () {

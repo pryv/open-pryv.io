@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const { normalizeAutoDeletionConfig } = require('../../src/autoDeletion/config.ts');
-const { effectivePolicy, evaluate, withNotice, nextReminderAt, leadsFor, DAY_SECONDS: DAY } = require('../../src/autoDeletion/deadline.ts');
+const { effectivePolicy, evaluate, withNotice, nextReminderAt, leadsFor, earliestActionAt, DAY_SECONDS: DAY } = require('../../src/autoDeletion/deadline.ts');
 
 const T0 = 1800000000; // a fixed "now" in pryv seconds
 const config = normalizeAutoDeletionConfig({ inactivity: { defaultDays: 365 } });
@@ -237,6 +237,84 @@ describe('[ACXP] auto-deletion schedule engine', function () {
     // a date does not depend on use: not suspended
     const date = evaluate({ policy: userDate(T0 + 30 * DAY), activity: noActivity, prev: null, now: T0, config, notifiable: true, inactivityMeasurable: false });
     assert.equal(date.bookkeeping.blocked, undefined);
+  });
+
+  it('[ACXP20] earliestActionAt: before it, whatever the use since, a pass gets no reminder, no deadline and no new block; at it or after, it gets what it would', function () {
+    // A small deterministic generator: the same cases at every run.
+    let seed = 20261228;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const pick = (list) => list[Math.floor(rnd() * list.length)];
+    const leadSets = [[60, 30, 7, 1], [80, 75, 1], [7], [365, 30], [100, 50, 2], [1]];
+    let checked = 0;
+    let acting = 0;
+    for (let i = 0; i < 600; i++) {
+      const cfg = normalizeAutoDeletionConfig({ inactivity: { defaultDays: 365 }, reminders: { leadDays: pick(leadSets), minNoticeDays: pick([1, 7, 30]) } });
+      const days = pick([90, 100, 120, 365, 400]);
+      const policy = pick([
+        { source: 'operator', mode: 'inactivity', inactivityDays: days, action: 'delete' },
+        { source: 'user', mode: 'inactivity', inactivityDays: days, action: 'delete' },
+        { source: 'user', mode: 'date', date: T0 + Math.floor(rnd() * 300 * DAY), action: 'delete' }
+      ]);
+      const notifiable = rnd() < 0.9;
+      const acknowledgedNoReminders = rnd() < 0.5;
+      let lastUse = rnd() < 0.3 ? null : T0 - Math.floor(rnd() * 500 * DAY);
+      const facts = (at) => ({ activity: at == null ? noActivity : used(at), config: cfg, notifiable, acknowledgedNoReminders, policy });
+      // The row as passes left it: a few passes, each reminder they asked for sent.
+      let row = null;
+      let v = T0;
+      for (let k = 0, n = 1 + Math.floor(rnd() * 4); k < n; k++) {
+        if (k > 0) v += Math.floor(rnd() * 120 * DAY);
+        if (lastUse != null && rnd() < 0.3) lastUse = v - Math.floor(rnd() * DAY);
+        const r = evaluate({ ...facts(lastUse), prev: row, now: v });
+        row = r.reminder != null ? withNotice(r.bookkeeping, v, r.reminder) : r.bookkeeping;
+      }
+      const at = earliestActionAt(row, policy, cfg, v);
+      if (at == null) {
+        assert.ok(row.blocked != null, 'only a blocked row proves nothing here: ' + JSON.stringify(row));
+        continue;
+      }
+      // Any instant before it, with any use since the row was written: nothing to do.
+      for (let k = 0; k < 6; k++) {
+        const now = v + rnd() * Math.max(0, at - v);
+        if (!(now < at)) continue;
+        const use = lastUse == null || rnd() < 0.5 ? lastUse : lastUse + rnd() * (now - lastUse);
+        const r = evaluate({ ...facts(use), prev: row, now });
+        const where = JSON.stringify({ policy, leadDays: cfg.reminders.leadDays, row, now, at, use });
+        assert.equal(r.reminder, null, 'no reminder before it: ' + where);
+        assert.equal(r.due, false, 'not due before it: ' + where);
+        assert.equal(r.bookkeeping?.blocked, undefined, 'no new block before it: ' + where);
+        checked++;
+      }
+      // Without use since, a pass at it or after gets what the engine asks then (it is not skipped).
+      const later = Math.max(at, v) + rnd() * 30 * DAY;
+      const r = evaluate({ ...facts(lastUse), prev: row, now: later });
+      if (r.reminder != null || r.due) acting++;
+    }
+    assert.ok(checked > 1000, `enough instants checked (${checked})`);
+    assert.ok(acting > 100, `enough rows with something to do after it (${acting})`);
+  });
+
+  it('[ACXP21] earliestActionAt: a row that proves nothing is looked at now', function () {
+    const policy = { source: 'user', mode: 'inactivity', inactivityDays: 100, action: 'delete' };
+    const row = pass(null, T0, { policy }).b;
+    assert.equal(earliestActionAt(row, policy, config, T0), T0 + 40 * DAY, 'the first lead, 60 days before the deadline');
+    assert.equal(earliestActionAt(row, { ...policy, inactivityDays: 200 }, config, T0), null, 'another period');
+    assert.equal(earliestActionAt(row, { ...policy, source: 'operator' }, config, T0), null, 'another source');
+    assert.equal(earliestActionAt(row, userDate(T0 + 100 * DAY), config, T0), null, 'another mode');
+    assert.equal(earliestActionAt(row, null, config, T0), null, 'no policy');
+    assert.equal(earliestActionAt(row, { ...policy, mode: 'never' }, config, T0), null, 'never');
+    assert.equal(earliestActionAt({ ...row, blocked: { reason: 'deletion-guard', at: T0 } }, policy, config, T0), null, 'blocked');
+    assert.equal(earliestActionAt({ ...row, suspended: { at: T0, eraseAt: T0 + DAY } }, policy, config, T0), null, 'suspended');
+    assert.equal(earliestActionAt({ ...row, deadline: null }, policy, config, T0), null, 'no deadline');
+    const planted = { ...row, lastActivity: { ...row.lastActivity, max: T0 + 2 * 3600 } };
+    assert.equal(earliestActionAt(planted, policy, config, T0), null, 'a stored use time past now is no floor');
+    assert.equal(earliestActionAt(planted, policy, config, T0 + 3600), T0 + 40 * DAY, 'within the clock skew it is one (the deadline the row holds is the earlier)');
+    // a row holding a later deadline than its own fields give: the earlier one counts
+    assert.equal(earliestActionAt({ ...row, deadline: T0 + 300 * DAY }, policy, config, T0), T0 + 40 * DAY);
+    const dated = pass(null, T0, { policy: userDate(T0 + 20 * DAY) }).b;
+    assert.equal(earliestActionAt(dated, userDate(T0 + 20 * DAY), config, T0), T0 - 40 * DAY, 'leads already past: now');
+    const noLead = normalizeAutoDeletionConfig({ reminders: { leadDays: [200] } });
+    assert.equal(earliestActionAt(row, policy, noLead, T0), T0 + 100 * DAY, 'no lead shorter than the period: the deadline');
   });
 
   it('[ACXP15] next reminder instant for display', function () {

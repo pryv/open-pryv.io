@@ -13,8 +13,15 @@
  *
  * A pass first completes the account erasures left unfinished on this core
  * (whatever started them: this sweep or `auth.delete`), from the core's record
- * of erasures in progress; this runs even with the feature off. Then, per
- * account:
+ * of erasures in progress; this runs even with the feature off. Then the
+ * settings and schedule rows of the accounts are read in batches
+ * (`loadHints`): an account with nothing set is not read on its own, and,
+ * outside a full pass, neither is one whose schedule row has nothing due
+ * before its first reminder or its deadline (`earliestActionAt`). The first
+ * pass of a process is a full one, and so is a pass after a change of what
+ * the schedules are judged on (`evaluationFingerprint`). Each pass logs a
+ * start line and an end line (its duration and counts). Then, per account
+ * looked at:
  *  - nothing applies (no setting, no preset, no bookkeeping): skipped, nothing
  *    read beyond the setting and the bookkeeping, nothing written;
  *  - a reminder is due: the bookkeeping is saved first, then the mail is sent,
@@ -80,7 +87,7 @@ import type { Setting, Bookkeeping, TransferRecord, Suspension, AccountHint } fr
 import { isMaterialChange, sameState } from './state.ts';
 import { suspensionStep, suspend, finalNoticeDue } from './suspension.ts';
 import type { AccountActivity } from '../accesses/accountActivity.ts';
-import { effectivePolicy, evaluate, withNotice, ENGINE_BLOCKS, DAY_SECONDS } from './deadline.ts';
+import { effectivePolicy, evaluate, withNotice, earliestActionAt, ENGINE_BLOCKS, DAY_SECONDS } from './deadline.ts';
 import type { Policy, Evaluation } from './deadline.ts';
 import { STALE_ERASURE_MS } from '../auth/erasures.ts';
 import { newSalt, claimMailDue, windowEnded, linkRenewalDue, linkRenewalWaiting, liveLinkMail } from './transfer.ts';
@@ -220,6 +227,16 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
    * at is read again.
    */
   loadHints?: (userIds: string[]) => Promise<Map<string, AccountHint> | null>;
+  /**
+   * A digest of what the schedule engine's results depend on besides each
+   * account's own state (the auto-deletion settings but the pass interval and
+   * cap, whether mail can be sent, whether use is recorded, whether the holder
+   * may delete the account). A pass is a full one (every account with a
+   * schedule row looked at) when it differs from the last full pass that ended
+   * without a failure in this process, and the first pass of the process is.
+   * Without it, or when it throws, every pass is a full one.
+   */
+  evaluationFingerprint?: () => string;
   /** The erasures in progress on this core. */
   listPendingErasures: () => Promise<PendingErasure[]>;
   state: SweepState;
@@ -433,7 +450,24 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     linkKeyId: string | null;
     /** Links to mail again after a change of the key root (see `linkRenewal`), null: none this pass. */
     renewal: { keyId: string; renews: boolean } | null;
+    /** Every account with a schedule row is looked at (see `evaluationFingerprint`). */
+    full: boolean;
   };
+
+  // The evaluation fingerprint of the last full pass that ended without a
+  // failure, in this process: null until one did, so the first pass of a
+  // process (a start, an upgrade) is a full one.
+  let fullPassFingerprint: string | null = null;
+
+  /** The fingerprint of this pass's evaluation inputs; null (a full pass) when there is none or it cannot be computed. */
+  function readFingerprint (): string | null {
+    try {
+      return deps.evaluationFingerprint?.() ?? null;
+    } catch (err) {
+      logger.warn(`auto-deletion sweep: the evaluation settings could not be read, this pass looks at every account with a schedule: ${errorText(err)}`);
+      return null;
+    }
+  }
 
   async function runPass (): Promise<PassResult> {
     if (running) {
@@ -460,8 +494,11 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       mailDown: false,
       erasing: new Set(),
       linkKeyId: readLinkKeyId(),
-      renewal: null
+      renewal: null,
+      full: true
     };
+    const fingerprint = readFingerprint();
+    ctx.full = fingerprint == null || fingerprint !== fullPassFingerprint;
     await completeErasures(ctx);
     // Read in a dry run too: nothing is mailed, the transfers waiting are counted and reported.
     ctx.renewal = await readLinkRenewal(ctx.linkKeyId);
@@ -473,7 +510,8 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       return ctx.result;
     }
     const accounts = await deps.listAccounts();
-    logger.info(`auto-deletion sweep: pass started, ${accounts.length} account(s) listed`);
+    logger.info(`auto-deletion sweep: pass started, ${accounts.length} account(s) listed, ` +
+      (ctx.full ? 'full pass (every account with a schedule is looked at)' : 'accounts with nothing due before their next reminder or deadline are skipped'));
     let visited = 0;
     for (let i = 0; i < accounts.length; i += HINTS_PER_READ) {
       const chunk = accounts.slice(i, i + HINTS_PER_READ).filter((a) => !ctx.erasing.has(a.id));
@@ -496,6 +534,8 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       }
     }
     const r = ctx.result;
+    // Later passes skip what this one proved idle, until the evaluation inputs change.
+    if (ctx.full && r.failed === 0 && fingerprint != null) fullPassFingerprint = fingerprint;
     if (r.dryRun && (r.wouldRemind > 0 || r.wouldErase > 0 || r.wouldOpen > 0)) {
       logger.info(`auto-deletion sweep (dry run): ${r.wouldRemind} reminder(s), ${r.wouldErase} erasure(s) and ${r.wouldOpen} transfer(s) would have been done; nothing was sent, erased or written`);
     }
@@ -541,12 +581,27 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   }
 
   /**
-   * Whether the account needs no look this pass, from its hint: nothing
-   * applies to it and nothing is left to clean up (the test `processAccount`
-   * starts with, here without its two reads).
+   * Whether the account needs no look this pass, from its hint:
+   *  - nothing applies to it and nothing is left to clean up (the test
+   *    `processAccount` starts with, here without its two reads);
+   *  - outside a full pass, its schedule row has nothing due before
+   *    `earliestActionAt` (its first reminder, else its deadline) and that
+   *    instant is still to come. The policy the row was written under must be
+   *    the one its setting and the configuration give now; a transfer (a
+   *    setting or a record) is always looked at, and so is a row that proves
+   *    nothing (see `earliestActionAt`). It still counts in `accounts`.
    */
   function canSkip (hint: AccountHint, ctx: PassContext): boolean {
-    return hint.bookkeeping == null && nothingSet(hint.setting, ctx.config);
+    const row = hint.bookkeeping;
+    if (row == null) return nothingSet(hint.setting, ctx.config);
+    if (ctx.full || hint.hasTransfer || hint.setting?.action === 'transfer' || hint.setting?.transfer != null) return false;
+    // Without a setting, the preset (the accounts it does not cover any more keep their row until it is judged).
+    const policy = effectivePolicy(hint.setting, ctx.config, true);
+    const now = deps.now();
+    const at = earliestActionAt(row, policy, ctx.config, now);
+    if (at == null || !(now < at)) return false;
+    ctx.result.accounts++;
+    return true;
   }
 
   function readLinkKeyId (): string | null {
