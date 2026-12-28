@@ -16,8 +16,16 @@
   decision only picks the plan. Tests [PGPC1]-[PGPC8].
 - The probe's statements run in one transaction with `SET LOCAL jit = off`: with a long stream list the per-row
   `EXISTS` is costed above the JIT thresholds (PostgreSQL defaults), and the compilation took 100-250 ms for a few
-  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). The page read keeps
-  the server's setting. Test [PGPC9].
+  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). Test [PGPC9].
+- A stream list checked event by event (the probe's slice, the per-event `EXISTS`, and every `not` list) is now a
+  filter on the event's own links, `(es.stream_id || '') = ANY($n::text[])`, instead of `es.stream_id IN (...)`.
+  With `IN`, PostgreSQL 18 put the list into the index condition of `event_streams_pkey` and prepared it again at
+  each of the up to 1000 rescans: 2.2-11.9 s for a 1721-stream list where the filter form takes 5.7 ms (probe) and
+  13 ms (page read). The expression keeps the list out of the index search; the event's few links are read by
+  `(user_id, event_id)` and compared to the list hashed once. The joined form (a list with few links) keeps `IN`,
+  where the index search by stream is what makes it cheap. Cursor reads (`queryIterable`, the streamed events
+  reads) run with `SET LOCAL jit = off` too, for the same JIT cost as the probe. Results are unchanged. Tests
+  [PGSF12], [PGSF13].
 
 ### externals: server waits that explain a timeout
 
