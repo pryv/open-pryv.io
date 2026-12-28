@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 49 (2026-12-23), covering releases 2.0.0-rc.40 to 2.0.0-rc.112.
+**Report revision:** 50 (2026-12-28), covering releases 2.0.0-rc.40 to 2.0.0-rc.113.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -81,7 +81,10 @@ two fixed in 2.0.0-rc.103, and a review of how an administrator session records 
 December 2026 alongside the work on the sign-in policy settings, added the one fixed in 2.0.0-rc.104, and the
 independent review of a fix to how scoped notifications follow stream changes, made in December 2026, added the
 one fixed in 2.0.0-rc.105, and a review of the plugins' internal streams, made in December 2026 alongside the
-work on one rule for those streams on every read and write path, added the one fixed in 2.0.0-rc.110; they were
+work on one rule for those streams on every read and write path, added the one fixed in 2.0.0-rc.110, and the work
+on starting a core while the platform store does not answer, and a write of a core's setting on a platform the
+maintainers operate, left without its platform-trail record, both in December 2026, added the two fixed in
+2.0.0-rc.113; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -93,7 +96,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 106 findings, each rated and described individually in
+The review and its follow-ups recorded 108 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -101,9 +104,9 @@ items reported through the public issue tracker or privately, are described but 
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
 | High | 31 | 0 | 0 |
-| Medium | 54 | 0 | 0 |
-| Low | 15 | 0 | 0 |
-| **Total** | **106** | **0** | **0** |
+| Medium | 55 | 0 | 0 |
+| Low | 16 | 0 | 0 |
+| **Total** | **108** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -191,6 +194,7 @@ its applicability is stated with it.
 | 2.0.0-rc.110 | 2026-12-21 | 1 Medium (account delegation records readable through a granted permission); one rule keeps the plugins' internal streams out of every read and write (hardening); new administration surface reviewed before release (a core's third-party sign-in providers in the platform store, sealed with their issuer; the telemetry headers bound to their endpoint, with an owner-only write route; tools to seal the stored secrets again under a new key); `bin/keys.js` and a key root check in the command-line tools (hardening); the change of the key root prepared (`auth.keyRootPrevious`, read only; pinned keys carried by the bootstrap bundle, version 7) (hardening); `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; the OAuth `launch` parameter and the bound of group-account member mints reviewed with no defect found; operator action: set `auth.keyRoot` on every core before 2.0.0-rc.112; enter the telemetry headers again once every core runs this release; pull the new image, or check out the tag and run `npm install` (no migration, no dependency changed) | yes (2026-12-21) |
 | 2.0.0-rc.111 | 2026-12-22 | no counted finding; a declared change of the key root (`bin/keys.js change-root`; stored tokens, platform secrets and telemetry credentials re-sealed under the new root) (hardening); platform secret and telemetry header writes refused during a declared change unless forced; new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, no route taking a private key; the options of the OAuth extension in the platform store); the exchange of a shared access, client credentials bound to one account and relationship reach (off by default) reviewed with no defect found; dependency update (`parse5`); operator action: none unless changing the root (INSTALL.md "Changing the key root") or moving file signing keys into the store (`signing-keys adopt`); set `auth.keyRoot` on every core before 2.0.0-rc.112; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-22) |
 | 2.0.0-rc.112 | 2026-12-23 | no new counted finding; seven fixes of 2.0.0-rc.111 from an implementer's review, reported privately and not counted (three rated Medium, one Low to Medium, three Low: relationship reach, the exchange of a shared access, clients bound to one account); `auth.keyRoot` mandatory; the TOTP secrets moved to a key of their own without loss, and a start refused on a changed TOTP key without its former value (hardening); a shared access limited at use time to its managing access (opt-in); dependency update (`axios`), six `domutils` advisories accepted (mail templates only); operator action: set `auth.keyRoot` on every core before upgrading, bind every account-bound registry client (`bin/oauth-client.js bind`) before upgrading, change neither the TOTP key nor the root in the restart that brings this release; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-23) |
+| 2.0.0-rc.113 | 2026-12-27 | 2 counted (1 Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; 1 Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user); a core restarted while the platform store does not answer may start on its signed boot cache (only with the mark of a checked start of the same release and unchanged key settings; key root checked once the store answers, stop on a mismatch; OAuth sessions and DPoP-bound accesses refused meanwhile), not counted; access usage counters count each call of a batch once; `--config` checked by the server and every `bin/` tool; operator action: run `bin/platform-config.js` as the server's user (`docker exec --user node` in the image); one start with the platform store up on this release before a core can start on its boot cache; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-28) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -326,7 +330,8 @@ sessions, on the platform database directly; since 2.0.0-rc.92 also role grants 
 trail), and since 2.0.0-rc.92 platform-wide configuration (`bin/platform-config.js`) and the stored
 form of access tokens (`bin/access-tokens.js`: status, re-key, rollback); since 2.0.0-rc.98
 `bin/dns-records.js` records each write and removal in the platform trail and refuses a write it
-cannot record. Since 2.0.0-rc.99 `bin/platform-config.js` also lists and reverts the configuration
+cannot record (since 2.0.0-rc.113 `bin/platform-config.js` too, for the writes it records there).
+Since 2.0.0-rc.99 `bin/platform-config.js` also lists and reverts the configuration
 history and reports which file lines the store can replace, and `bin/admin.js audit export` writes the
 platform trail to a file and `bin/admin.js audit prune` removes its oldest records under the
 retention's rules. Since 2.0.0-rc.100 `bin/admin.js limits report` reads what the accounts store
@@ -4785,6 +4790,81 @@ apply only to registry clients that an operator configured for them. Affected: 2
   templates render operator-written HTML, and their fix (domutils 4.1.0) breaks the CSS inliner (cheerio 1.2.0);
   allowlisted in `scripts/audit-prod-deps` until cheerio accepts it.
 
+### Fixed in 2.0.0-rc.113 (deployed)
+
+2.0.0-rc.113 fixes two counted findings (one Medium, one Low). The Medium was found in December 2026 in the work
+that lets a core restarted while the platform store does not answer start on the configuration it last applied: such
+a process starts without having read the revoked OAuth clients, which showed that a process in that state accepted
+their tokens. The Low was found in December 2026, when a write of a core's setting on a
+platform the maintainers operate was left without its platform-trail record. The release also lets a core restarted
+while the platform store does not answer start on its boot cache, as the documentation promised since 2.0.0-rc.108,
+without accepting a key root it has not checked before, and fixes the usage counters of batched calls.
+
+#### A server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client
+
+- **Severity:** Medium (counted). Authorization of OAuth clients on the data API (fail open); precondition: a server
+  process whose first read of the revoked OAuth clients, of the revoked DPoP keys or of a client's status failed
+  (the platform store not answering at that moment), and a token of a client revoked, suspended or under review, or
+  bound to a revoked DPoP key, before that.
+- **What could happen:** the data API checks every `oauth:<clientId>` access against a per-process copy of the
+  revoked clients and DPoP keys and of each client's status, read from the platform store. When the first read of a
+  process failed, that copy stayed empty instead of refusing, so the process served the access tokens of a revoked,
+  suspended or under-review client, and DPoP-bound accesses of a revoked key, until a read succeeded (tried again at
+  most once per cache period). A process that had read them once kept the last known set during a later outage, as
+  intended.
+- **Affected:** 2.0.0-rc.12 to 2.0.0-rc.112 (revoked clients and revoked DPoP keys from 2.0.0-rc.12, the status of
+  suspended or under-review clients from 2.0.0-rc.71).
+- **What changed:** from 2.0.0-rc.113 a process that never read them refuses those accesses (the store's error,
+  503) until a read succeeds; a process that read them once keeps the last known set during a later outage, as
+  before.
+- **Operator action:** none beyond the upgrade.
+
+#### `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user
+
+- **Severity:** Low (counted). Accountability of administration acts (the platform trail); precondition: an operator
+  running `bin/platform-config.js` as an OS user that cannot write the core's platform trail, typically root in the
+  container while the server runs as `node`.
+- **What could happen:** a write whose record goes to the core's platform trail (a row of one core, a platform
+  secret, a re-key of the stored secrets, an act on the OpenID Connect signing keys) was made anyway, and only a
+  warning (exit 3) said that its record was missing. The platform trail then held no record of that change of the
+  configuration: who made it, and the fingerprints of the values before and after. Nothing was exposed, and the rows
+  written so still appear in the configuration history (`history`, `core history`).
+- **Affected:** 2.0.0-rc.107 to 2.0.0-rc.112 (rows of one core from 2.0.0-rc.107, platform secrets from
+  2.0.0-rc.109, re-keys from 2.0.0-rc.110, signing-key acts from 2.0.0-rc.111), where the tool was run as another OS
+  user than the server's.
+- **What changed:** from 2.0.0-rc.113 the tool checks before the write that it can write the record, and otherwise
+  refuses with nothing written (exit 1), naming the OS user to run it as. `--force`, where the command takes it,
+  writes without the record and says so (exit 3); `core prune`, `seed --with-secrets` and `core secrets rekey` take
+  no `--force`.
+- **Operator action:** run the tool as the server's user (`docker exec --user node ...` in the image). Where it was
+  run as another user, compare the configuration history (`history`, `core history`) with the platform trail to find
+  the changes recorded in one and not in the other.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **A core restarted while the platform store does not answer** (availability, not counted: the promise of
+  2.0.0-rc.108 held only for worker processes, and a master started with the store down exited, which exposed
+  nothing). It may now start on its signed boot cache without the key-root check, only when the cache holds the mark
+  of a start of the same release checked against the store with unchanged key settings. Such a start logs a warning
+  repeated every hour, the setup check `key-root` shows `blocking`, and the key root is checked every 5 seconds once
+  the store answers: a mismatch stops the core and removes the mark. While unchecked, OAuth sessions and DPoP-bound
+  accesses are refused (503); the schema migrations, the token conversion and the writes to the store wait for the
+  check or a start with the store. Residual: until the store answers, such a core serves the other accesses on the
+  configuration it last applied, unaware of a change of the key root made meanwhile; a core restored from an older
+  copy must not be started while the store does not answer (INSTALL.md). Per-core switch
+  `platform.configStore.startWithoutStore` (default `true`); `false` keeps the former start (wait for the store,
+  then stop).
+- **Access usage counters count each call of a batch once (they counted it twice).**
+- **`--config`** (operator tools): `bin/oauth-client.js` takes the configuration file a core runs with on every
+  command, so the binding step of 2.0.0-rc.112 can run with that file; and the server and every tool in `bin/`
+  refuse a configuration file that does not exist, `--config` without a file and a repeated `--config`, in every
+  form, before the configuration loads, instead of running on another configuration.
+- **Configuration history:** the history routes mask each recorded value by the key's definition at the time of the
+  read, so an entry kept in clear for a key that is now sensitive or secret is answered masked.
+- **Cluster credentials:** a core whose rqlite platform database has no password on its HTTP API, and a node of a
+  multi-core platform still sending the admin key to the other cores (`cluster.peerAuth: adminKey`), are warned at
+  boot, by `bin/check-config.js` and by the setup check `cluster-credentials` (nothing refused).
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -5032,3 +5112,4 @@ This report is updated with every release that carries a security fix:
 | 47 | 2026-12-21 | 2.0.0-rc.40 to 2.0.0-rc.110 | Adds 2.0.0-rc.110: one counted finding (Medium: account delegation records readable through a granted permission), counts 106 (54 Medium); the plugins' internal streams kept out of every read and write, new administration surface reviewed before release (sign-in providers and telemetry headers in the platform store, the headers bound to their endpoint, re-key tools), `bin/keys.js` and the key root check of the command-line tools, the change of the key root prepared, `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; section 4.1 qualifies the store-prefixed reads item; section 5 extends the secrets in the platform store. Deployed on the maintainers' platforms (2026-12-21). |
 | 48 | 2026-12-22 | 2.0.0-rc.40 to 2.0.0-rc.111 | Adds 2.0.0-rc.111: no counted finding, counts unchanged (106); a declared change of the key root (hardening), platform secret and telemetry header writes refused during a change, new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, the options of the OAuth extension in the store), three OAuth and group-account features reviewed with no defect found, a dependency update (`parse5`); section 5 extends the secrets in the platform store (signing keys). Deployed on the maintainers' platforms (2026-12-22). |
 | 49 | 2026-12-23 | 2.0.0-rc.40 to 2.0.0-rc.112 | Adds 2.0.0-rc.112: fixes from an implementer's review of relationship reach, of the token exchange of a shared access and of clients bound to one account, all released in 2.0.0-rc.111 (reach is off by default). Three rated Medium: a reach access left in place after its expiry made every later request for the same application fail; the accepting core set no limit on the live reach accesses of one relationship (now 32 by default, held under concurrent requests); a client bound to one account was bound by the first account that consented (binding is now an operator act, and a former account's refresh tokens stop working after an unbind). One rated Low to Medium: a session obtained by exchanging a shared access kept reading a stream moved out of that access (a stream move or a final stream deletion now ends these sessions, including an exchange under way). Three rated Low: a client assertion, and a DPoP proof, could be presented again during the clock tolerance after their expiry; reach turned off while a reach access was being created left that access in place until its expiry; a reach access was recreated at every request when the grant held narrower entries below a stream asked by name. Counts: unchanged (106): reported privately by an implementer, described and not counted. Also `auth.keyRoot` mandatory, the TOTP secrets moved to a key of their own (hardening), use-time limit of shared accesses (opt-in), `axios` update, `domutils` advisories accepted. Deployed on the maintainers' platforms (2026-12-23). |
+| 50 | 2026-12-28 | 2.0.0-rc.40 to 2.0.0-rc.113 | Adds 2.0.0-rc.113: two counted findings (Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user), counts 108 (55 Medium, 16 Low); a start on the boot cache while the platform store does not answer (availability, not counted); access usage counters count each call of a batch once (they counted it twice); `--config` checked by the server and every `bin/` tool; configuration history masked at read; cluster credential warnings; section 3.3 updated. Deployed on the maintainers' platforms (2026-12-28). |
