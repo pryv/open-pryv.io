@@ -1022,9 +1022,12 @@ account:
     addressesPerAccountPerDay: 10
   # Storage used by each account (`account.get` `storageUsed`: dbDocuments,
   # attachedFiles in bytes), recomputed by the core for its own accounts: a
-  # first pass about 15 minutes after boot, then every `intervalHours`. 0 turns
-  # the job off (the figures then stay as last computed; run
-  # components/api-server/bin/nightly yourself, e.g. from cron).
+  # first pass about 15 minutes after boot, then every `intervalHours`. The end
+  # of each complete pass is recorded in the platform store: a restart within
+  # `intervalHours` of it runs no pass at boot, the next one comes
+  # `intervalHours` after the last. 0 turns the job off (the figures then stay
+  # as last computed; run components/api-server/bin/nightly yourself, e.g.
+  # from cron, which always runs one pass).
   storageUsed:
     intervalHours: 24
   # Account auto-deletion: an account is deleted (or handed to a beneficiary,
@@ -1090,6 +1093,10 @@ account:
     # core: bin/master.js runs it in one API worker. Running several API
     # processes for one core without it, set PRYV_CMC_LOOP_WORKER=0 on all
     # but one of them (the same variable designates the CMC loop's process).
+    # Each pass logs a start and an end line (duration, accounts looked at and
+    # skipped). The first pass after a start, and the next one after a change
+    # of these settings, look at every account with a schedule; the others
+    # skip those with nothing due before their next reminder or deadline.
     sweepIntervalMs: 21600000
     # At most this many deletions per sweep; the rest wait for the next one.
     # 0 = no limit.

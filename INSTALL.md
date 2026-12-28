@@ -1303,7 +1303,10 @@ access per worker per `caching.accessMaxAgeSeconds`.
 `account.get` answers each account's `storageUsed` (`dbDocuments`, `attachedFiles` in
 bytes). The core recomputes it for its own accounts in one API worker: a first pass about
 15 minutes after boot, then every `account.storageUsed.intervalHours` (about 2 minutes for
-17,000 accounts):
+17,000 accounts). The end of each complete pass is recorded per core in the platform store:
+a restart less than `intervalHours` after it runs no pass at boot (the log says when the next
+one runs), so the figures are refreshed `intervalHours` after the last complete pass, not
+15 minutes after each restart. Each pass logs a start line and an end line with its duration:
 
 ```yaml
 account:

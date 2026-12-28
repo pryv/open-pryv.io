@@ -13,7 +13,7 @@
  * Pattern C: initCore + coreRequest + getNewFixture + cuid.
  */
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid, sinon */
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
 const { storageUsedIntervalMs, computeStorageUsedForAllAccounts, startStorageUsedJob, DEFAULT_INTERVAL_HOURS } =
   require('api-server/src/methods/helpers/storageUsedJob.ts');
 const { getUsersRepository } = require('business/src/users/index.ts');
+const { Size } = require('storage');
 
 const quietLogger = () => {
   const errors = [];
@@ -83,11 +84,11 @@ describe('[STUJ] storage-size job', function () {
     const other = cuid();
     await fixtures.user(other);
     const otherId = await repository.getUserIdForUsername(other);
-    const original = repository.getUserById;
-    repository.getUserById = async function (id, ...rest) {
-      if (id === otherId) throw new Error('stuj read failure');
-      return original.call(this, id, ...rest);
-    };
+    const original = Size.prototype.computeForUser;
+    const stub = sinon.stub(Size.prototype, 'computeForUser').callsFake(async function (user, ...rest) {
+      if (user.id === otherId) throw new Error('stuj read failure');
+      return original.call(this, user, ...rest);
+    });
     try {
       await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
       assert.strictEqual((await storageUsed()).dbDocuments, 0);
@@ -98,7 +99,7 @@ describe('[STUJ] storage-size job', function () {
       assert.match(logger.errors[0], new RegExp(`"${other}".*stuj read failure`));
       assert.ok((await storageUsed()).dbDocuments >= 4, 'the healthy account was still updated');
     } finally {
-      repository.getUserById = original;
+      stub.restore();
     }
   });
 
@@ -107,7 +108,7 @@ describe('[STUJ] storage-size job', function () {
     const userId = await repository.getUserIdForUsername(username);
     await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
     assert.strictEqual((await storageUsed()).dbDocuments, 0);
-    const job = startStorageUsedJob({ get: () => undefined }, { firstPassDelayMs: 50 });
+    const job = startStorageUsedJob({ get: () => undefined }, { firstPassDelayMs: 50, state: null });
     try {
       let figures = await storageUsed();
       for (let i = 0; i < 100 && figures.dbDocuments === 0; i++) {
@@ -118,5 +119,95 @@ describe('[STUJ] storage-size job', function () {
     } finally {
       job.stop();
     }
+  });
+
+  /** The platform store's expiring entries, in memory. */
+  function memoryState () {
+    const rows = new Map();
+    return {
+      rows,
+      async getAccessState (key) { return rows.get(key) ?? null; },
+      async setAccessStateIfAbsent (key, value, expiresAt) {
+        if (rows.has(key)) return false;
+        rows.set(key, { value, expiresAt });
+        return true;
+      },
+      async deleteAccessState (key) { rows.delete(key); }
+    };
+  }
+
+  function capture () {
+    const lines = [];
+    return { lines, info: (m) => lines.push(m), warn: (m) => lines.push(m), error: (m) => lines.push(m), debug: () => {} };
+  }
+
+  const until = async (check) => {
+    for (let i = 0; i < 1000 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  const cfg = { get: (k) => (k === 'core:id' ? 'stuj-core' : undefined) };
+
+  it('[STUJ5] a complete pass is recorded for one interval; a start within it runs no pass and says when the next one runs', async function () {
+    this.timeout(60000);
+    const state = memoryState();
+    const logger = capture();
+    const t = 1800000000000;
+    const job = startStorageUsedJob(cfg, { firstPassDelayMs: 20, state, logger, now: () => t });
+    try {
+      await until(() => state.rows.size > 0);
+    } finally {
+      job.stop();
+    }
+    const row = state.rows.get('storage-used-last-pass:stuj-core');
+    assert.ok(row != null, JSON.stringify(logger.lines));
+    assert.strictEqual(row.value.at, t);
+    assert.strictEqual(row.expiresAt, t + DEFAULT_INTERVAL_HOURS * 3600000);
+    assert.ok(row.value.accounts >= 1);
+    assert.ok(logger.lines.some((l) => /^storage-size pass started, \d+ account\(s\) listed$/.test(l)), JSON.stringify(logger.lines));
+    // A restart three hours later: no pass at boot.
+    const again = capture();
+    const restarted = startStorageUsedJob(cfg, { firstPassDelayMs: 20, state, logger: again, now: () => t + 3 * 3600000 });
+    try {
+      await until(() => again.lines.some((l) => l.includes('no pass at this start')));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } finally {
+      restarted.stop();
+    }
+    assert.ok(again.lines.some((l) => l.includes('no pass at this start') && l.includes(new Date(t + DEFAULT_INTERVAL_HOURS * 3600000).toISOString())), JSON.stringify(again.lines));
+    assert.ok(!again.lines.some((l) => l.startsWith('storage-size pass started')), 'no pass: ' + JSON.stringify(again.lines));
+  });
+
+  it('[STUJ6] a pass that threw is not recorded: the next start runs one', async function () {
+    this.timeout(60000);
+    const state = memoryState();
+    const logger = capture();
+    const repository = await getUsersRepository();
+    const stub = sinon.stub(repository, 'getAllUsersIdAndName').rejects(new Error('stuj6 listing failure'));
+    const job = startStorageUsedJob(cfg, { firstPassDelayMs: 20, state, logger });
+    try {
+      await until(() => logger.lines.some((l) => l.includes('stuj6 listing failure')));
+    } finally {
+      job.stop();
+      stub.restore();
+    }
+    assert.ok(logger.lines.some((l) => l.startsWith('storage-size pass failed') && l.includes('stuj6 listing failure')), JSON.stringify(logger.lines));
+    assert.strictEqual(state.rows.size, 0, 'nothing recorded');
+  });
+
+  it('[STUJ7] an account gone from the users index during the pass is not written to', async function () {
+    this.timeout(60000);
+    const repository = await getUsersRepository();
+    const userId = await repository.getUserIdForUsername(username);
+    await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
+    const stub = sinon.stub(repository, 'getUsernameForUserId').callsFake(async () => null);
+    let r;
+    try {
+      r = await computeStorageUsedForAllAccounts(quietLogger());
+    } finally {
+      stub.restore();
+    }
+    assert.strictEqual(r.updated, 0, JSON.stringify(r));
+    assert.strictEqual(r.failed, 0);
+    assert.strictEqual(r.gone, r.accounts);
+    assert.strictEqual((await storageUsed()).dbDocuments, 0, 'left alone');
   });
 });

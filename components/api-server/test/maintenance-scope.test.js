@@ -155,7 +155,8 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
       seen.push(isInMaintenance());
       resolvePass();
     });
-    const job = startStorageUsedJob({ get: (key) => key === 'account:storageUsed:intervalHours' ? 24 : config.get(key) }, { firstPassDelayMs: 0 });
+    // No record of the last pass: a pass recorded by another test would hold this one back a day.
+    const job = startStorageUsedJob({ get: (key) => key === 'account:storageUsed:intervalHours' ? 24 : config.get(key) }, { firstPassDelayMs: 0, state: null });
     try {
       await passed;
     } finally {
