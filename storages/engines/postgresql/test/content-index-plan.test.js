@@ -1,0 +1,248 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+/**
+ * [PGCQ] Reads by a content or clientData key on a declared path
+ * (`storages.contentIndexes`) use the path's indexes, whatever the account
+ * holds of other events; values too large for an index are written and found
+ * all the same. The plan shape is asserted, not a timing, and the events read
+ * are checked against the reference matcher.
+ */
+
+import assert from 'node:assert';
+import { createHash } from 'node:crypto';
+import * as helpers from '../../../test/helpers/index.js';
+import { DatabasePG } from '../src/DatabasePG.ts';
+import { userEvents } from '../src/dataStore/localUserEventsPG.ts';
+import { reconcileContentIndexes, buildIndexStatements } from '../src/contentIndexReconciler.ts';
+import { validateAndNormalizeConditions, matchesConditions } from '../../../shared/contentQueryConditions.ts';
+import { FIXTURES, CONDITION_CATALOGUE } from '../../../test/fixtures/content-query-fixtures.js';
+
+const FILES = { removeAllForUser: async () => {}, removeAllForEvent: async () => {}, getFileStorageInfos: async () => 0 };
+const noopLogger = { debug () {}, info () {}, warn () {}, error () {} };
+
+// Per account: event i has the time 1e9 + i, the type `cq/heavy` (even i) or
+// `cq/other`, and a `sourceKey` unless i % 5 === 4.
+const SEEDED = 5000;
+const SOURCE_KEY = { field: 'clientData', path: 'sourceKey' };
+const ROOT_CONTENT = { field: 'content', path: '$' };
+const md5 = (s) => createHash('md5').update(s).digest('hex');
+
+describe('[PGCQ] PostgreSQL reads by key on a declared content path', function () {
+  this.timeout(60000);
+  let db, userId, otherId, store, statements, base;
+
+  const keyOf = (user, i) => 'imp-' + md5(user + '-' + i);
+  const hasKey = (i) => i % 5 !== 4;
+  const isHeavy = (i) => i % 2 === 0;
+  // Large and poorly compressible: past what a B-tree entry holds.
+  const BIG = Array.from({ length: 320 }, (_, k) => md5('big-' + k)).join('');
+
+  before(async function () {
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+    await helpers.dependencies.init();
+    db = new DatabasePG(helpers.state.config);
+    await db.waitForConnection();
+    await db.initSchema();
+    userId = 'pgcq-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    otherId = userId + '-b';
+    for (const user of [userId, otherId]) {
+      await db.query('INSERT INTO users_index (username, user_id) VALUES ($1, $1)', [user]);
+      await db.query(
+        'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, client_data, trashed, created, created_by, modified, modified_by) ' +
+        "SELECT $1, 'pgcq-' || i, '[\"cq\"]'::jsonb, 1e9 + i, 1e9 + i, CASE WHEN i % 2 = 0 THEN 'cq/heavy' ELSE 'cq/other' END, " +
+        "CASE WHEN i % 5 = 4 THEN NULL ELSE jsonb_build_object('sourceKey', 'imp-' || md5($1 || '-' || i)) END, " +
+        "false, 1, 'a', 1, 'a' FROM generate_series(1, $2::int) i",
+        [user, SEEDED]);
+      await db.query("INSERT INTO event_streams (user_id, event_id, stream_id) SELECT $1, 'pgcq-' || i, 'cq' FROM generate_series(1, $2::int) i", [user, SEEDED]);
+    }
+    await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
+    base = buildIndexStatements(SOURCE_KEY)[0].name.slice(0, -3);
+    statements = [];
+    store = Object.create(userEvents);
+    store.init(spyOn(statements), FILES, {}, () => {}, {});
+  });
+
+  after(async function () {
+    if (db == null || userId == null) return;
+    await reconcileContentIndexes(db, [], noopLogger);
+    for (const user of [userId, otherId, userId + '-p']) {
+      await db.query('DELETE FROM event_streams WHERE user_id = $1', [user]);
+      await db.query('DELETE FROM events WHERE user_id = $1', [user]);
+      await db.query('DELETE FROM users_index WHERE user_id = $1', [user]);
+    }
+    await db.close();
+  });
+
+  /** A database handle recording the statements sent through it. */
+  function spyOn (sent) {
+    return {
+      query: (sql, params) => { sent.push({ sql, params }); return db.query(sql, params); },
+      queryIterable: (sql, params, batch) => { sent.push({ sql, params }); return db.queryIterable(sql, params, batch); },
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: (sql, params) => { sent.push({ sql, params }); return client.query(sql, params); }
+      }))
+    };
+  }
+
+  /** The events read (through `get` and through the cursor of `getStreamed`) and the read statement. */
+  async function read (user, { types, ...query }, options = { sortAscending: true, skip: 0, limit: 1000 }) {
+    if (types != null) query.types = types;
+    statements.length = 0;
+    const ids = (await store.get(user, { state: 'default', ...query }, options)).map((e) => e.id);
+    const main = statements.filter((s) => s.sql.startsWith('SELECT e.* ')).pop();
+    const viaCursor = [];
+    for await (const e of await store.getStreamed(user, { state: 'default', ...query }, options)) viaCursor.push(e.id);
+    assert.deepStrictEqual(viaCursor, ids, 'the cursor reads the same events');
+    return { ids, main };
+  }
+
+  /** The indexes the plan of a statement reads. */
+  async function indexesOf ({ sql, params }) {
+    const plan = (await db.query('EXPLAIN (FORMAT JSON) ' + sql, params)).rows[0]['QUERY PLAN'][0].Plan;
+    const names = [];
+    (function walk (node) {
+      if (node['Index Name'] != null) names.push(node['Index Name']);
+      for (const child of node.Plans ?? []) walk(child);
+    })(plan);
+    return names;
+  }
+
+  const cd = (op, value, path = ['sourceKey']) => [{ field: 'clientData', path, op, value }];
+  const seededIds = (accept) => Array.from({ length: SEEDED }, (_, k) => k + 1).filter(accept).map((i) => 'pgcq-' + i);
+
+  it('[PGCQ1] eq with a types filter reads the value index of the account, not the type index', async () => {
+    const { ids, main } = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', keyOf(userId, 10)) });
+    assert.deepStrictEqual(ids, ['pgcq-10']);
+    const used = await indexesOf(main);
+    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(!used.includes('idx_event_type'), 'plan: ' + used);
+  });
+
+  it('[PGCQ2] in with 100 values (half of them present) with a types filter: the value index', async () => {
+    const present = Array.from({ length: 50 }, (_, k) => 10 * (k + 1)); // heavy, with a key
+    const values = [
+      ...present.map((i) => keyOf(userId, i)),
+      ...present.slice(0, 25).map((i) => keyOf(otherId, i)), // another account's keys
+      ...Array.from({ length: 25 }, (_, k) => 'imp-missing-' + k)
+    ];
+    const { ids, main } = await read(userId, { types: ['cq/heavy'], clientData: cd('in', values) });
+    assert.deepStrictEqual(ids, present.map((i) => 'pgcq-' + i));
+    const used = await indexesOf(main);
+    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(!used.includes('idx_event_type'), 'plan: ' + used);
+  });
+
+  it('[PGCQ3] in without types: the value index, not the time index', async () => {
+    const wanted = seededIds((i) => hasKey(i) && i % 37 === 1).slice(0, 100);
+    const values = wanted.map((id) => keyOf(userId, Number(id.slice(5))));
+    const { ids, main } = await read(userId, { clientData: cd('in', values) });
+    assert.deepStrictEqual(ids, wanted);
+    const used = await indexesOf(main);
+    assert.ok(used.includes(base + '_ju'), 'plan: ' + used);
+    assert.ok(!used.includes('idx_event_time_id'), 'plan: ' + used);
+  });
+
+  it('[PGCQ4] prefix, with and without types: the prefix index of the account', async () => {
+    const prefix = keyOf(userId, 10).slice(0, 12);
+    for (const types of [['cq/heavy'], undefined]) {
+      const { ids, main } = await read(userId, { types, clientData: cd('prefix', prefix) });
+      assert.deepStrictEqual(ids, seededIds((i) => hasKey(i) && (types == null || isHeavy(i)) && keyOf(userId, i).startsWith(prefix)));
+      assert.ok(ids.includes('pgcq-10'));
+      const used = await indexesOf(main);
+      assert.ok(used.includes(base + '_tp'), 'plan: ' + used);
+    }
+  });
+
+  it('[PGCQ5] a value too large for an index is written, and found by the same conditions', async () => {
+    const at = 2e9;
+    // Rejected by a B-tree on the whole value ("index row requires ... bytes").
+    await db.query(
+      'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, content, client_data, trashed, created, created_by, modified, modified_by) ' +
+      "VALUES ($1, 'pgcq-big', '[\"cq\"]'::jsonb, $2, $2, 'cq/heavy', to_jsonb($3::text), jsonb_build_object('sourceKey', $3::text), false, 1, 'a', 1, 'a')",
+      [userId, at, BIG]);
+    await db.query("INSERT INTO event_streams (user_id, event_id, stream_id) VALUES ($1, 'pgcq-big', 'cq')", [userId]);
+    try {
+      for (const types of [['cq/heavy'], undefined]) {
+        assert.deepStrictEqual((await read(userId, { types, clientData: cd('eq', BIG) })).ids, ['pgcq-big']);
+        assert.deepStrictEqual((await read(userId, { types, clientData: cd('in', [keyOf(userId, 10), BIG]) })).ids, ['pgcq-10', 'pgcq-big']);
+        assert.deepStrictEqual((await read(userId, { types, content: [{ field: 'content', path: null, op: 'eq', value: BIG }] })).ids, ['pgcq-big']);
+        // A prefix the prefix index key holds: served by it, large value included.
+        const short = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 40)) });
+        assert.deepStrictEqual(short.ids, ['pgcq-big']);
+        assert.ok((await indexesOf(short.main)).includes(base + '_tp'));
+        // Longer than the key: found by the condition alone.
+        const long = await read(userId, { types, clientData: cd('prefix', BIG.slice(0, 300)) });
+        assert.deepStrictEqual(long.ids, ['pgcq-big']);
+        assert.doesNotMatch(long.main.sql, /left\(/);
+        const rootPrefix = await read(userId, { types, content: [{ field: 'content', path: null, op: 'prefix', value: BIG.slice(0, 300) }] });
+        assert.deepStrictEqual(rootPrefix.ids, ['pgcq-big']);
+      }
+      // Short keys keep the index.
+      const { main } = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', keyOf(userId, 10)) });
+      assert.ok((await indexesOf(main)).includes(base + '_ju'));
+    } finally {
+      await db.query("DELETE FROM event_streams WHERE user_id = $1 AND event_id = 'pgcq-big'", [userId]);
+      await db.query("DELETE FROM events WHERE user_id = $1 AND id = 'pgcq-big'", [userId]);
+    }
+  });
+
+  it('[PGCQ6] reads with and without the indexes conform to the reference matcher', async function () {
+    const parity = userId + '-p';
+    await db.query('INSERT INTO users_index (username, user_id) VALUES ($1, $1)', [parity]);
+    for (const [i, fixture] of FIXTURES.entries()) {
+      const json = fixture === undefined ? null : JSON.stringify(fixture);
+      await db.query(
+        'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, content, client_data, trashed, created, created_by, modified, modified_by) ' +
+        "VALUES ($1, $2, '[\"cq\"]'::jsonb, $3, $3, 'cq/fixture', $4::jsonb, $4::jsonb, false, 1, 'a', 1, 'a')",
+        [parity, 'pgcq-p-' + String(i).padStart(2, '0'), 1e9 + i, json]);
+    }
+    const paths = [...new Set(CONDITION_CATALOGUE.map((c) => c.path))];
+    const declarations = ['content', 'clientData'].flatMap((field) => paths.map((path) => ({ field, path })));
+
+    async function check (declared) {
+      let withClause = 0;
+      for (const rawCondition of CONDITION_CATALOGUE) {
+        for (const field of ['content', 'clientData']) {
+          const conditions = validateAndNormalizeConditions([rawCondition], field);
+          const { ids, main } = await read(parity, { [field]: conditions });
+          const expected = FIXTURES
+            .map((fixture, i) => ({ fixture, id: 'pgcq-p-' + String(i).padStart(2, '0') }))
+            .filter(({ fixture }) => matchesConditions({ [field]: fixture }, conditions))
+            .map(({ id }) => id);
+          assert.deepStrictEqual(ids, expected, `${declared ? 'declared' : 'undeclared'} ${field} ${JSON.stringify(rawCondition)}: ${main.sql}`);
+          if (/octet_length|left\(/.test(main.sql)) withClause++;
+        }
+      }
+      return withClause;
+    }
+    try {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT, ...declarations], noopLogger);
+      // eq / in / prefix on both fields carry the clause of their index
+      assert.strictEqual(await check(true), 2 * CONDITION_CATALOGUE.filter((c) => c.eq != null || c.in != null || c.prefix != null).length);
+      await reconcileContentIndexes(db, [SOURCE_KEY], noopLogger);
+      assert.strictEqual(await check(false), 0);
+    } finally {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
+    }
+  });
+
+  it('[PGCQ7] a key lookup with a value too large for the index is planned apart from the others', async function () {
+    const sent = [];
+    const own = Object.create(userEvents);
+    own.init(spyOn(sent), FILES, {}, () => {}, {});
+    const probes = () => sent.filter(({ sql }) => !sql.startsWith('SELECT e.* ') && !sql.startsWith('SET LOCAL')).length;
+    const lookup = (value) => own.get(userId, { state: 'all', streams: [[{ any: ['cq'] }]], clientData: cd('eq', value) }, { sortAscending: false, skip: 0, limit: 1000 });
+    assert.deepStrictEqual((await lookup(keyOf(userId, 10))).map((e) => e.id), ['pgcq-10']);
+    const first = probes();
+    assert.ok(first > 0, 'the first lookup probes');
+    await lookup(keyOf(userId, 20));
+    assert.strictEqual(probes(), first, 'another key of the same shape: no probe');
+    assert.deepStrictEqual(await lookup(BIG), []);
+    assert.ok(probes() > first, 'a key the index cannot hold is another shape');
+  });
+});
