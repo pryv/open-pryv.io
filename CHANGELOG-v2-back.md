@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### PostgreSQL: a cheaper stream-filter probe
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: the probe of a paged events read with a stream
+  filter (`streamFiltersCheckedPerEvent`) names in its 1000-row slice only the columns its conditions use (was
+  `SELECT *`; PostgreSQL already left the others out of the plan, `EXPLAIN (VERBOSE)` shows the same columns read,
+  so this only makes it explicit), and its decision is kept for a minute (`STREAM_PLAN_CACHE_TTL_MS`, at most 1000
+  entries per database handle, least recently used out) per tables, account, order, `any` lists and other
+  conditions: the upper time bound rounded down to the minute (lower bounds exact), content / clientData conditions
+  by shape (field, path, operator, number of `in` values rounded up to a power of two, the boolean of `exists`), and
+  `skip + limit` rounded up to a power of two (the probe measures for that page size), exact for a read with a lower
+  time bound. Concurrent identical reads share one probe; a failed probe is not kept. Results are unchanged: the
+  decision only picks the plan. Tests [PGPC1]-[PGPC8].
+- The probe's statements run in one transaction with `SET LOCAL jit = off`: with a long stream list the per-row
+  `EXISTS` is costed above the JIT thresholds (PostgreSQL defaults), and the compilation took 100-250 ms for a few
+  ms of execution (measured on a 231-stream list: 136 ms with JIT, 3.6 ms without, same plan). The page read keeps
+  the server's setting. Test [PGPC9].
+
 ### Start on the boot cache while the platform store does not answer
 
 - `storages/engines/rqlite/src/rqliteProcess.ts`: `waitForStore` (the readiness wait, then, with
