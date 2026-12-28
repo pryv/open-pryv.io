@@ -266,8 +266,8 @@ export default async function (api: Api) {
 
   // The roster ids of one relationship, named by its record event. Judged by
   // the record's own read permission (the rule of events.getOne), not by
-  // `relationshipReach`; one 404 for every refusal, with no storage read
-  // between "absent" and "not readable".
+  // `relationshipReach`; one 404 for every refusal, and no accesses read, no
+  // key and no index lookup before the caller is known to read the record.
   api.register('cmc.reachId',
     basicAccessAuthorizationCheck,
     getParamsValidation(methodsSchema.id.params),

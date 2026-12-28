@@ -1774,7 +1774,7 @@ Answer `{ entry: { id, scope, reach, sameCore } }`, the values `cmc.reachRoster`
 
 **One answer for every refusal.** `404 unknown-resource`, with the same message for the same id and no `data`, when the event does not exist, is not a relationship record (another type, a membership, not on its scope stream), is not readable by the caller, the relationship has no reach, or the caller's launch restriction names another counterparty. An ended relationship whose reach is still true, or one whose handshake is not completed, is answered 200: read `state` on the record.
 
-The call needs `cmc:reach:enabled: true` (`cmc-reach-disabled`) and takes one ask token of the caller's principal, as the roster does, before the record is read (`cmc-reach-rate-limited`, 429 with `Retry-After`). It creates no access and never answers an endpoint, a token, a username, a host or a stream id. Its first answered call on an account creates the account's reach key, as the roster's does; a refused call never does. Each call leaves the ordinary method-call audit row (the method, the access and the record event id).
+The call needs `cmc:reach:enabled: true` (`cmc-reach-disabled`) and takes one ask token of the caller's principal, as the roster does, before the record is read (`cmc-reach-rate-limited`, 429 with `Retry-After`). It creates no access and never answers an endpoint, a token, a username, a host or a stream id. Its first answered call on an account creates the account's reach key, as the roster's does; a call refused because the record is absent, not readable by the caller or without reach never does. Each call leaves the ordinary method-call audit row (the method, the access and the record event id).
 
 ## `cmc.reachAccess`
 

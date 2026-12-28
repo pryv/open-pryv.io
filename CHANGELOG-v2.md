@@ -17,6 +17,8 @@
 - The answer never carries an endpoint, a token, a username, a host or a stream id, and the method creates no
   access. An access under an OAuth registry client's consent does not read relationship records: it uses
   `cmc.reachRoster`.
+- Fixed: `cmc.reachRoster` refused the access token given in the query string (`?auth=`) with
+  `400 invalid-parameters-format`; it and `cmc.reachId` now accept it, as the other GET routes do.
 
 ### Event types 1.6.3: a concentration is never negative
 

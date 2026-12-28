@@ -857,6 +857,64 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       for (const s of [patient.username, recWith.content.counterparty.host]) assert.ok(!text.includes(s), s + ' in ' + text);
     });
 
+    it('[CRIDB] the token in the query string (`auth`) instead of the Authorization header: both reach GET routes answer', async function () {
+      const byQuery = await coreRequest.get('/' + practice.username + '/cmc/reach/id').query({ relationshipEventId: recA.id, auth: practice.token });
+      assert.strictEqual(byQuery.status, 200, JSON.stringify(byQuery.body));
+      assert.deepStrictEqual(byQuery.body.entry, (await reachId(practice.token, recA.id)).body.entry);
+      const rosterByQuery = await coreRequest.get('/' + practice.username + '/cmc/reach/roster').query({ auth: practice.token, limit: 1 });
+      assert.strictEqual(rosterByQuery.status, 200, JSON.stringify(rosterByQuery.body));
+      assert.strictEqual(rosterByQuery.body.entries.length, 1, JSON.stringify(rosterByQuery.body));
+    });
+
+    it('[CRIDC] an access of OAuth lineage that names no grant (no principal) and reads the scope: the same 404, and no budget token', async function () {
+      const row = await plantAccess({
+        permissions: [{ streamId: ridA.inviteStream, level: 'read' }],
+        clientData: { oauth: {} },
+      });
+      const read = await coreRequest.get(practice.eventsPath + '/' + recA.id).set('Authorization', row.token);
+      assert.strictEqual(read.status, 200, 'fixture: the row reads the record ' + JSON.stringify(read.body));
+      const expected = refusalShape(await reachId(practice.token, UNKNOWN_ID), UNKNOWN_ID);
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: true, askBurst: 1, askRatePerMinute: 1 } } });
+      try {
+        for (let i = 0; i < 3; i++) {
+          const res = await reachId(row.token, recA.id);
+          assert.strictEqual(res.status, 404, i + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(refusalShape(res, recA.id), expected, 'call ' + i);
+        }
+      } finally {
+        restore();
+      }
+    });
+
+    it('[CRIDD] `create-only` on the scope stream: 404; a record off its scope stream: 404 though events.getOne returns it; a trashed record: 200; a plain shared access: 200', async function () {
+      const createOnly = await appAccess([{ streamId: '*', level: 'read' }, { streamId: ridA.inviteStream, level: 'create-only' }]);
+      const refused = await reachId(createOnly.token, recA.id);
+      assert.strictEqual(refused.status, 404, JSON.stringify(refused.body));
+      // Moved off its scope stream (onto a plain stream an app reads).
+      const elsewhere = 'rid-elsewhere-' + cuid().slice(-6);
+      await ensureStream(practice.streamsPath, practice.token, { id: elsewhere, name: elsewhere });
+      const movedId = await plant({ streamIds: [elsewhere], type: 'consent/relationship-cmc', content: { ...recA.content } });
+      const onElsewhere = await appAccess([{ streamId: elsewhere, level: 'read' }]);
+      const got = await coreRequest.get(practice.eventsPath + '/' + movedId).set('Authorization', onElsewhere.token);
+      assert.strictEqual(got.status, 200, 'fixture: events.getOne gives it ' + JSON.stringify(got.body));
+      const moved = await reachId(onElsewhere.token, movedId);
+      assert.strictEqual(moved.status, 404, JSON.stringify(moved.body));
+      assert.strictEqual(refusalShape(moved, movedId), refusalShape(await reachId(practice.token, UNKNOWN_ID), UNKNOWN_ID));
+      // Trashed, still readable: answered as any record.
+      const trashedId = await plant({ streamIds: [ridA.inviteStream], type: 'consent/relationship-cmc', content: { ...recA.content }, trashed: true });
+      const trashed = await reachId(practice.token, trashedId);
+      assert.strictEqual(trashed.status, 200, JSON.stringify(trashed.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.strictEqual(trashed.body.entry.id, entry.id);
+      // A shared access the owner created, read on the scope, no managing app.
+      const shared = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token)
+        .send({ type: 'shared', name: 'rid-shared-' + cuid().slice(-8), permissions: [{ streamId: ridA.inviteStream, level: 'read' }] });
+      assert.strictEqual(shared.status, 201, JSON.stringify(shared.body));
+      const viaShared = await reachId(shared.body.access.token, recA.id);
+      assert.strictEqual(viaShared.status, 200, JSON.stringify(viaShared.body));
+      assert.deepStrictEqual(viaShared.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+    });
+
     it('[CRIDA] reach turned off by the patient: the lookup turns 404; an app reading `*` with `none` on the scope stream: 404', async function () {
       const rel = await relate('rid-off');
       const rec = await recordOf(rel.inviteStream);
