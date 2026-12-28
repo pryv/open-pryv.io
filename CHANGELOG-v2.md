@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### CMC: no existence answer for a relationship record the caller cannot read
+### CMC: no existence answer for a relationship the caller cannot read
 
 - Changed (status code): an event whose id a caller can compute, the CMC relationship record
   (`consent/relationship-cmc`, id `cmcrl_` + a digest of the scope stream and the counterparty), now answers
@@ -19,6 +19,25 @@
   `events.get` lists with `includeDeletions` for them. Before, an access reading the whole store got 200
   `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
   out of the CMC namespace). Deletion records at random ids are unchanged.
+- Changed (status code): the CMC channel streams of a relationship (`<scope>:chats:<counterparty-slug>`,
+  `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors` parents), whose ids a caller can compute
+  too, now answer an access that cannot read them exactly as an absent stream: `events.get` naming one in `streams`
+  answers 400 `unknown-referenced-resource` (was 403 `forbidden`); `streams.update` 404 `unknown-resource` (was 403);
+  `events.create` and `events.update` naming one in `streamIds` 400 `unknown-referenced-resource` to an access that
+  can neither read it nor create events in it (was 403, or the trashed refusal). The permission on such a stream is
+  judged from the parent its id names, whether it exists or not: an access holding `*` with a `none` entry on the
+  scope is now refused an absent channel id as an existing one by `streams.get` (`parentId`, 403), `streams.delete`
+  and the trash of `streams.update` (400 `cmc-reserved-stream-undeletable` / `cmc-reserved-stream`) and
+  `accesses.create` (403); before, an absent id fell back to the `*` level and was answered differently. Accesses
+  that read the scope get the same answers as before; other streams are unchanged.
+- Changed: `accesses.create`, and `accesses.update` changing the name, refuse the names the CMC plugin gives a
+  relationship's accesses (`cmc-back-channel-<app-code>--<counterparty-slug>...`, and
+  `cmc:<app-code>:<username>@<host>` / `cmc-member:...` for the accepter's default data grant): 400
+  `invalid-operation`, `data.id` `cmc-reserved-access-name`, for every token, whether such an access exists or not.
+  Before, `item-already-exists` told any access allowed to create accesses whether the account had that
+  relationship, and an access created first under a back-channel name made that relationship's accept fail on the
+  requester's side. An update that
+  keeps an access's stored name passes.
 
 ### Let's Encrypt: rotating the at-rest key
 
