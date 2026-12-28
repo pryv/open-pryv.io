@@ -84,9 +84,9 @@ storages:
   # builds acceleration indexes for it, per account: `eq`, `in` (up to 100
   # values) and range conditions on the path, and `prefix` conditions, are
   # then served by index. A `types` scope serves reads naming exactly those
-  # types (not `type/*`). Values too large for an index (strings over 1 kB;
-  # for `prefix`, past their first 256 characters) are still written and
-  # found, by scan. Declare identically on every core; the indexes are built
+  # types (not `type/*`). Values too large for an index (strings over 512
+  # characters; for `prefix`, past their first 256 characters) are still
+  # written and found, by scan. Declare identically on every core; the indexes are built
   # at start, concurrently (writes go on), and the start waits for them.
   # Engines without index support (SQLite) ignore this and serve by scan.
   # In the configuration files only: read when the storages start, before the

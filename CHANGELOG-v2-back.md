@@ -10,7 +10,8 @@ and a 100-value `in` not at all (45 to 70 ms). Cause: PostgreSQL does not use th
 index when it estimates a condition, so an `eq` was estimated at 0.5 % of the table and a 100-value `in` at half of it.
 
 - **Shapes** (`storages/engines/postgresql/src/contentIndexReconciler.ts`, `contentIndexShape.ts`), per declaration:
-  `<base>_ju` B-tree on `(user_id, <jsonb value>)`, partial on numbers, booleans and strings of at most 1024 bytes;
+  `<base>_ju` B-tree on `(user_id, <jsonb value>)`, partial on numbers, booleans and strings of at most 512
+  characters;
   `<base>_tp` B-tree on `(user_id, left(<text value>, 256) text_pattern_ops)`, partial on strings; `<base>_st`
   statistics object on the jsonb value (expression statistics, PostgreSQL 14+), not for the root `$`, a plain column
   that has its own statistics. They replace `<base>_jb` and `<base>_tx`. Measured: `eq` 0.03 ms, `in` 100 about
@@ -18,9 +19,11 @@ index when it estimates a condition, so an `eq` was estimated at 0.5 % of the ta
   its estimate had the same blind spot, and leading by the account settles it without a statistics object), a
   `prefix` matching 1 in 16 strings 2.8 ms (10 ms).
 - **Bounded entries:** a B-tree entry holds about 2.7 kB, so an index on the whole value made the insert of an event
-  carrying a large, poorly compressible value fail. The `_ju` predicate leaves out strings over 1024 bytes (and
+  carrying a large, poorly compressible value fail. The `_ju` predicate leaves out strings over 512 characters (and
   objects, arrays, `null`, which no `eq`, `in` or range condition matches); the `_tp` key is the first 256
-  characters, so every string is in it.
+  characters, so every string is in it. Bounds count characters (`length`, `left`), not bytes: at most 4 bytes per
+  character in any server encoding, and the same count as JavaScript's code points, so the compile decides exactly
+  which values fit whatever the database encoding.
 - **Reads on a declared path** (`localUserEventsPG.ts` `convertJsonCondition`): the reconciler hands the declared
   paths to the compile of its process (`setDeclaredPaths`); there an `eq` or `in` whose string values all fit
   repeats the `_ju` predicate, and a `prefix` of at most 256 characters adds `left(<text>, 256) LIKE <pattern>`, so

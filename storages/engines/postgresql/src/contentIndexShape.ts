@@ -13,9 +13,13 @@
  * value makes the insert of an event carrying a large one fail. Each index
  * therefore holds bounded values only:
  * - the value index holds numbers, booleans and strings of at most
- *   `MAX_INDEXED_STRING_BYTES` bytes (partial predicate `valueIndexPredicate`);
+ *   `MAX_INDEXED_STRING_CHARS` characters (partial predicate
+ *   `valueIndexPredicate`);
  * - the prefix index holds the first `PREFIX_INDEX_CHARS` characters of a
  *   string (`prefixIndexKey`).
+ * Bounds count characters, not bytes: a character takes at most 4 bytes in
+ * any server encoding (so at most about 2 kB here), and the count is the same
+ * in JavaScript (code points) and in PostgreSQL whatever the encoding.
  * Events left out are still found: by a scan, read for read.
  *
  * The planner uses a partial index only for a read whose conditions imply its
@@ -30,7 +34,7 @@
 
 import type { NormalizedCondition, ScalarValue } from '../../../shared/contentQueryConditions.ts';
 
-const MAX_INDEXED_STRING_BYTES = 1024;
+const MAX_INDEXED_STRING_CHARS = 512;
 const PREFIX_INDEX_CHARS = 256;
 
 type IndexedField = 'content' | 'clientData';
@@ -40,7 +44,7 @@ type IndexClause = 'value' | 'prefix' | null;
 let declaredPaths: ReadonlySet<string> = new Set();
 
 export {
-  MAX_INDEXED_STRING_BYTES, PREFIX_INDEX_CHARS,
+  MAX_INDEXED_STRING_CHARS, PREFIX_INDEX_CHARS,
   valueIndexPredicate, prefixIndexKey, setDeclaredPaths, indexClauseOf
 };
 export type { IndexClause };
@@ -54,10 +58,15 @@ function setDeclaredPaths (paths: Array<{ field: IndexedField, segments: string[
   declaredPaths = new Set(paths.map((p) => pathKey(p.field, p.segments)));
 }
 
+/** Characters as PostgreSQL's `length` and `left` count them (code points). */
+function charCount (s: string): number {
+  return [...s].length;
+}
+
 /** Partial predicate of the value index: the values it holds. */
 function valueIndexPredicate (jsonbExpr: string, textExpr: string): string {
   return `(jsonb_typeof(${jsonbExpr}) IN ('number', 'boolean') OR ` +
-    `(jsonb_typeof(${jsonbExpr}) = 'string' AND octet_length(${textExpr}) <= ${MAX_INDEXED_STRING_BYTES}))`;
+    `(jsonb_typeof(${jsonbExpr}) = 'string' AND length(${textExpr}) <= ${MAX_INDEXED_STRING_CHARS}))`;
 }
 
 /** Key of the prefix index: the start of the text value. */
@@ -76,12 +85,11 @@ function indexClauseOf (condition: NormalizedCondition): IndexClause {
     case 'eq':
     case 'in': {
       const values: ScalarValue[] = Array.isArray(condition.value) ? condition.value : [condition.value as ScalarValue];
-      const fit = values.every((v) => typeof v !== 'string' || Buffer.byteLength(v, 'utf8') <= MAX_INDEXED_STRING_BYTES);
+      const fit = values.every((v) => typeof v !== 'string' || charCount(v) <= MAX_INDEXED_STRING_CHARS);
       return fit ? 'value' : null;
     }
     case 'prefix':
-      // `left` counts characters (code points), as the spread does.
-      return [...(condition.value as string)].length <= PREFIX_INDEX_CHARS ? 'prefix' : null;
+      return charCount(condition.value as string) <= PREFIX_INDEX_CHARS ? 'prefix' : null;
     default:
       return null;
   }

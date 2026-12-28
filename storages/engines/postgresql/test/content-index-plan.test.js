@@ -195,9 +195,22 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
       // Short keys keep the index.
       const { main } = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', keyOf(userId, 10)) });
       assert.ok((await indexesOf(main)).includes(base + '_ju searching'));
+
+      // The bound counts characters: 512 four-byte characters (2 kB) are
+      // indexed and searched, 513 are left to the scan; both are found.
+      const wide = (n) => Array.from({ length: n }, (_, k) => String.fromCodePoint(0x20000 + parseInt(md5('w' + k).slice(0, 4), 16))).join('');
+      for (const [id, value, indexed] of [['pgcq-w512', wide(512), true], ['pgcq-w513', wide(513), false]]) {
+        await db.query(
+          'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, client_data, trashed, created, created_by, modified, modified_by) ' +
+          "VALUES ($1, $2, '[\"cq\"]'::jsonb, $3, $3, 'cq/heavy', jsonb_build_object('sourceKey', $4::text), false, 1, 'a', 1, 'a')",
+          [userId, id, at + (indexed ? 1 : 2), value]);
+        const found = await read(userId, { types: ['cq/heavy'], clientData: cd('eq', value) });
+        assert.deepStrictEqual(found.ids, [id]);
+        assert.strictEqual((await indexesOf(found.main)).includes(base + '_ju searching'), indexed, id);
+      }
     } finally {
       await db.query("DELETE FROM event_streams WHERE user_id = $1 AND event_id = 'pgcq-big'", [userId]);
-      await db.query("DELETE FROM events WHERE user_id = $1 AND id = 'pgcq-big'", [userId]);
+      await db.query("DELETE FROM events WHERE user_id = $1 AND id IN ('pgcq-big', 'pgcq-w512', 'pgcq-w513')", [userId]);
     }
   });
 
@@ -225,7 +238,7 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
             .filter(({ fixture }) => matchesConditions({ [field]: fixture }, conditions))
             .map(({ id }) => id);
           assert.deepStrictEqual(ids, expected, `${declared ? 'declared' : 'undeclared'} ${field} ${JSON.stringify(rawCondition)}: ${main.sql}`);
-          if (/octet_length|left\(/.test(main.sql)) withClause++;
+          if (/AND length\(|left\(/.test(main.sql)) withClause++;
         }
       }
       return withClause;

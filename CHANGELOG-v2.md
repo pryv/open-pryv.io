@@ -13,7 +13,7 @@
   those types (not `type/*`). `exists: true` conditions are no longer served by these indexes.
 - Fixed: with a path declared, an `events.create` or `events.update` whose value at that path was a large, poorly
   compressible string (from about 2.7 kB) failed with an internal error (`index row requires ... bytes`). The indexes
-  now leave out strings over 1 kB (the `prefix` index keeps the first 256 characters of any string): such an event is
+  now leave out strings over 512 characters (the `prefix` index keeps the first 256 characters of any string): such an event is
   written, and found by the same conditions, by scan.
 - Upgrade: deployments that already declare paths get their indexes rebuilt once at the next start (concurrently,
   writes go on, the start waits; about 3 s per million events and per declared path on a development machine, more on

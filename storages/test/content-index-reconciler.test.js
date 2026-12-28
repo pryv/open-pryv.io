@@ -28,7 +28,7 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
       const text = '(content #>> \'{"drug","codes","atc"}\')';
       const types = " AND type IN ('medication/exposure-assertion-v1')";
       assert.strictEqual(ju.sql, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_ju ON events (user_id, (${value})) ` +
-        `WHERE (jsonb_typeof(${value}) IN ('number', 'boolean') OR (jsonb_typeof(${value}) = 'string' AND octet_length(${text}) <= 1024))${types}`);
+        `WHERE (jsonb_typeof(${value}) IN ('number', 'boolean') OR (jsonb_typeof(${value}) = 'string' AND length(${text}) <= 512))${types}`);
       assert.strictEqual(tp.sql, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_tp ON events (user_id, (left(${text}, 256)) text_pattern_ops) ` +
         `WHERE jsonb_typeof(${value}) = 'string'${types}`);
       assert.strictEqual(st.sql, `CREATE STATISTICS IF NOT EXISTS ${base}_st ON (${value}) FROM events`);
@@ -37,7 +37,7 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
     it('[IX02] supports root $ (no statistics object) and clientData column', () => {
       const root = buildIndexStatements({ path: '$' });
       assert.deepStrictEqual(root.map((s) => s.name.slice(-3)), ['_ju', '_tp']);
-      assert.match(root[0].sql, /ON events \(user_id, \(content\)\) WHERE \(jsonb_typeof\(content\) IN \('number', 'boolean'\) OR \(jsonb_typeof\(content\) = 'string' AND octet_length\(\(content #>> '\{\}'\)\) <= 1024\)\)$/);
+      assert.match(root[0].sql, /ON events \(user_id, \(content\)\) WHERE \(jsonb_typeof\(content\) IN \('number', 'boolean'\) OR \(jsonb_typeof\(content\) = 'string' AND length\(\(content #>> '\{\}'\)\) <= 512\)\)$/);
       assert.match(root[1].sql, /ON events \(user_id, \(left\(\(content #>> '\{\}'\), 256\)\) text_pattern_ops\) WHERE jsonb_typeof\(content\) = 'string'$/);
       const [juCd] = buildIndexStatements({ field: 'clientData', path: 'ehr-sync:v2.externalId' });
       assert.match(juCd.sql, /ON events \(user_id, \(\(client_data #> '\{"ehr-sync:v2","externalId"\}'\)\)\)/);

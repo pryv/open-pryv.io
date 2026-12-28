@@ -1657,8 +1657,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # core). Queries are correct without indexes; declaring paths only speeds
 # # them up, per account: eq, in (up to 100 values), range and prefix
 # # conditions on the path. A types scope serves reads naming exactly those
-# # types (not type/*). Values too large for an index (strings over 1 kB) are
-# # still written and found, by scan. Built at start, concurrently; the start
+# # types (not type/*). Values too large for an index (strings over 512
+# # characters) are still written and found, by scan. Built at start, concurrently; the start
 # # waits for them. Ignored by engines without index support (SQLite, scan-only).
 # # storages:
 # #   contentIndexes:
