@@ -53,21 +53,29 @@ export function storageUsedIntervalMs (config: ConfigLike): number {
  * Recompute `storageUsed` for every account of this core. An account that
  * fails is logged and skipped: one bad account never stops the pass. An
  * account gone from the users index, or under erasure, since the listing is
- * left alone (`gone`): nothing is written for it.
+ * left alone (`gone`): nothing is written for it. So is an account whose
+ * account data is not written yet (a restore or a registration in progress:
+ * the users index entry comes first): a figure written then would be newer
+ * than the one the restore brings, and would stand until the next pass.
  */
 export async function computeStorageUsedForAllAccounts (logger: Logger = getLogger('storage-used')): Promise<{ accounts: number; updated: number; failed: number; gone: number }> {
   const repository = await getUsersRepository();
   const size = new Size();
   const accounts = await repository.getAllUsersIdAndName();
   logger.info(`storage-size pass started, ${accounts.length} account(s) listed`);
-  const erasing = new Set((await (await getErasuresLocal()).listAll()).map((r: { userId: string }) => r.userId));
+  let erasing = new Set<string>();
+  try {
+    erasing = new Set((await (await getErasuresLocal()).listAll()).map((r: { userId: string }) => r.userId));
+  } catch (err: unknown) {
+    // The users index check below still leaves the erased accounts alone.
+    logger.warn('storage-size pass: the erasures in progress could not be read, the pass goes on without them: ' + (err instanceof Error ? err.message : String(err)));
+  }
   let updated = 0;
   let failed = 0;
   let gone = 0;
   for (const { id, username } of accounts) {
     try {
-      // The users index only: the figures need the account's id, nothing of its data.
-      if (erasing.has(id) || await repository.getUsernameForUserId(id) == null) {
+      if (erasing.has(id) || await repository.getUsernameForUserId(id) == null || !await hasAccountData(repository, id)) {
         gone++;
         continue;
       }
@@ -79,6 +87,16 @@ export async function computeStorageUsedForAllAccounts (logger: Logger = getLogg
     }
   }
   return { accounts: accounts.length, updated, failed, gone };
+}
+
+/**
+ * Whether the account's data is written: one figure every account holds from
+ * its creation (default 0), and only when it lacks it, its whole account (as
+ * the pass read it before).
+ */
+async function hasAccountData (repository: Awaited<ReturnType<typeof getUsersRepository>>, id: string): Promise<boolean> {
+  if (await repository.getOnePropertyValue(id, 'dbDocuments') != null) return true;
+  return await repository.getUserById(id) != null;
 }
 
 /** The platform store's expiring entries, or null when it keeps none. */
@@ -157,8 +175,13 @@ export function startStorageUsedJob (config: ConfigLike, options: { firstPassDel
       // a background pass is not a request: no request time limit
       storages.runMaintenance(() => computeStorageUsedForAllAccounts(logger))
         .then(async (r) => {
-          logger.info(`storage-size pass: ${r.updated} of ${r.accounts} account(s) updated${r.failed > 0 ? `, ${r.failed} failed` : ''}${r.gone > 0 ? `, ${r.gone} gone or under erasure` : ''} in ${Date.now() - t0} ms`);
-          // Only a pass that ran to its end is recorded: one that threw runs again at the next start.
+          logger.info(`storage-size pass: ${r.updated} of ${r.accounts} account(s) updated${r.failed > 0 ? `, ${r.failed} failed` : ''}${r.gone > 0 ? `, ${r.gone} gone, under erasure or not written yet` : ''} in ${Date.now() - t0} ms`);
+          // Only a pass that ran to its end is recorded: one that threw runs
+          // again at the next start, and so does one where every account failed.
+          if (r.failed > 0 && r.updated === 0) {
+            logger.warn('storage-size pass: no account could be updated, the pass is not recorded: the next start of the core runs one again');
+            return;
+          }
           await recordPass(r.accounts);
         })
         .catch((err: unknown) => logger.error('storage-size pass failed: ' + (err instanceof Error ? err.message : String(err))))

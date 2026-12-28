@@ -210,4 +210,56 @@ describe('[STUJ] storage-size job', function () {
     assert.strictEqual(r.gone, r.accounts);
     assert.strictEqual((await storageUsed()).dbDocuments, 0, 'left alone');
   });
+
+  it('[STUJ8] an account in the users index whose account data is not written yet (a restore in progress) is not written to', async function () {
+    this.timeout(60000);
+    const repository = await getUsersRepository();
+    const id = cuid();
+    await repository.usersIndex.addUser('stuj8' + cuid().slice(-12), id);
+    try {
+      const logger = quietLogger();
+      const r = await computeStorageUsedForAllAccounts(logger);
+      assert.ok(r.gone >= 1, JSON.stringify(r));
+      assert.deepStrictEqual(logger.errors.filter((m) => m.includes(id)), []);
+      assert.strictEqual(await repository.getOnePropertyValue(id, 'dbDocuments'), null, 'no figure written before the account data');
+      assert.strictEqual(await repository.getOnePropertyValue(id, 'attachedFiles'), null);
+    } finally {
+      await repository.usersIndex.deleteById(id);
+    }
+  });
+
+  it('[STUJ9] the erasures in progress unreadable: the pass goes on, logged', async function () {
+    this.timeout(60000);
+    const { getErasuresLocal } = require('business/src/auth/erasures.ts');
+    const repository = await getUsersRepository();
+    const userId = await repository.getUserIdForUsername(username);
+    await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
+    const erasures = await getErasuresLocal();
+    const stub = sinon.stub(erasures, 'listAll').rejects(new Error('stuj9 erasures failure'));
+    const logger = capture();
+    try {
+      const r = await computeStorageUsedForAllAccounts(logger);
+      assert.ok(r.updated >= 1, JSON.stringify(r));
+    } finally {
+      stub.restore();
+    }
+    assert.ok(logger.lines.some((l) => l.includes('could not be read') && l.includes('stuj9 erasures failure')), JSON.stringify(logger.lines));
+    assert.ok((await storageUsed()).dbDocuments >= 4);
+  });
+
+  it('[STUJ10] a pass where every account failed is not recorded: the next start runs one', async function () {
+    this.timeout(60000);
+    const state = memoryState();
+    const logger = capture();
+    const stub = sinon.stub(Size.prototype, 'computeForUser').rejects(new Error('stuj10 read failure'));
+    const job = startStorageUsedJob(cfg, { firstPassDelayMs: 20, state, logger });
+    try {
+      await until(() => logger.lines.some((l) => l.includes('no account could be updated')));
+    } finally {
+      job.stop();
+      stub.restore();
+    }
+    assert.ok(logger.lines.some((l) => l.includes('no account could be updated')), JSON.stringify(logger.lines.slice(-5)));
+    assert.strictEqual(state.rows.size, 0, 'nothing recorded');
+  });
 });
