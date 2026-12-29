@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Dependency: node-forge 1.5.0
+
+`node-forge` 1.4.4 to 1.5.0 (direct dependency and through `acme-client`): GHSA-9qhm-wq3j-j774 (high, `forge.http`
+host name check ignores subjectAltName), GHSA-8vcw-c7rf-mfwq and GHSA-cr65-7wx4-q5vw (low, X.509 name constraints).
+None is reachable here: the core uses node-forge only to create the self-signed placeholder certificate
+(`forge.pki`), never `forge.http` nor name-constraint checks. Bumped so the image carries no known advisory.
+
 ### Background passes: no longer a walk over every account (issue 186)
 
 Measured on a core of 36,727 accounts: each auto-deletion sweep pass ran about 73,000 statements (two per account)
