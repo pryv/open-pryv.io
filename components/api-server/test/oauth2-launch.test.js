@@ -422,7 +422,13 @@ describe('[OLNC] OAuth launch context end to end', function () {
     const state = consentState(await authorize({ launch: l.value }));
     const [a, b] = await Promise.all([accept(state, who), accept(state, who)]);
     assert.deepEqual([a.status, b.status].sort(), [200, 400], JSON.stringify([a.body, b.body]));
-    assert.equal([a, b].find((r) => r.status === 400).body.reason, 'launch-used');
+    // The loser is refused either at the launch burn (`launch-used`) or, when
+    // the winner's grant was written before the loser composed its screen
+    // again, at the shown-digest check (`consent-out-of-date`): both write nothing.
+    const loser = [a, b].find((r) => r.status === 400);
+    assert.equal(loser.body.error, 'invalid_request', JSON.stringify(loser.body));
+    assert.ok(['launch-used', 'consent-out-of-date'].includes(loser.body.reason), JSON.stringify(loser.body));
+    assert.equal(await storage.isLaunchUsed(platformDB, l.burnId), true);
     assert.equal((await accesses(who)).filter((x) => x.name === 'oauth:' + connId).length, 1);
   });
 

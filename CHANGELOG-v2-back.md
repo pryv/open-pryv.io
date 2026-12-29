@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Test: two concurrent consents of one launch (`[OLNC9]`)
+
+The test accepted only `launch-used` as the losing consent's reason. When the winning consent's grant is written
+before the loser composes its screen again at `/oauth2/authorize/accept`, the loser is refused one check earlier with
+`consent-out-of-date` (its `shownDigest` is stale); both refusals write nothing. The test now accepts either reason
+and also checks the launch is burnt; the outcome asserted (one 200, one 400, one session) is unchanged. No server
+change.
+
 ### Node.js 24.24.0 (CI and image)
 
 - Every CI job (`actions/setup-node`) and the Docker base image (`node:24-trixie-slim`, digest of
