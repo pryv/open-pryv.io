@@ -17,9 +17,20 @@
   transaction. SQLite: one read per account file (none created for an account without one), the removal in one
   immediate transaction; the access / action terms table is not refilled (the user events store never reads it).
   The attached files of a record go before its rows. No schema change, no migration.
-- Platform config: `versioning.deletionRecords.retentionDays` (`DATA`, `INT(0, 36500)`, guarded), in the gitops
-  lockdown profile's read-only keys.
-- Tests: `[EDP1]`-`[EDP7]` (both engines), `[EDR1]`-`[EDR6]`, `[PCD1]`/`[PCD2]` updated.
+- Platform config: `versioning.deletionRecords.retentionDays` (`DATA`, `INT(0, 36500)`, guarded, `localCheck`
+  `eventDeletionRecordsRetentionCheck` + `lengthenOnlyLocal`), in the gitops lockdown profile's read-only keys.
+  `KeyDef.lengthenOnlyLocal` now also applies to a platform key: `systemPlatformConfig` set (and its dry run) refuses
+  a value the writing core's `localCheck` refuses (409 `platform-config-lengthen-only`, `data.local`), and
+  `bin/platform-config.js` reports it as a problem of `set` / `import` / `revert` (refused unless `--force`). The
+  access and event retention checks share `keptAtLeastLocally` in `schema.ts`.
+- The removal is locked on PostgreSQL (`SELECT ... FOR UPDATE` in the transaction, the files removed under the
+  lock); on SQLite each record is read again right before its files are removed, and a stored `attachments` that is
+  not JSON counts as attached. The pass's daily gate is cleared when the pass throws.
+- CMC `relationshipRecord.ts` `findRecord`: every id `0..MAX_SUFFIX` is read; the first holding a live record of the
+  counterparty wins, the first free id is returned only when none does (a deletion record removed at a lower id no
+  longer hides the record at a higher one). `[RLRCE]`.
+- Tests: `[EDP1]`-`[EDP10]` (both engines; `[EDP9]` SQLite only), `[EDR1]`-`[EDR6]`, `[PDX8B]`, `[RLRCE]`,
+  `[PCD1]`/`[PCD2]` updated.
 
 ### Background passes: no longer a walk over every account (issue 186)
 

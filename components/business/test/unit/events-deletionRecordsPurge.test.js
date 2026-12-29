@@ -91,7 +91,7 @@ describe('[EDRP] event deletion records purge', function () {
     const reader = (v) => ({ get: (k) => (k === RETENTION_KEY ? v : undefined) });
     for (const off of [0, null, undefined]) assert.equal(readEventDeletionRetentionDays(reader(off)), null);
     for (const on of [1, 30, 36500]) assert.equal(readEventDeletionRetentionDays(reader(on)), on);
-    for (const bad of [-1, 36501, '30', true, NaN]) {
+    for (const bad of [-1, 36501, '30', true, NaN, 0.5, 1e-9]) {
       assert.throws(() => readEventDeletionRetentionDays(reader(bad)), /versioning\.deletionRecords\.retentionDays/);
       assert.equal(eventDeletionRetentionProblems(reader(bad)).length, 1);
     }

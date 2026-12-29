@@ -398,11 +398,15 @@ async function getCommand (ctx, key) {
  */
 async function crossCheck ({ config, db, pc }, key, value, changes = new Map()) {
   if (!pc.isValidKeyName(key) || pc.keyDef(key) == null || pc.valueErrors(key, value) != null) return [];
-  if (pc.keyDef(key).crossCheck == null) return [];
+  const def = pc.keyDef(key);
+  // A key marked `lengthenOnlyLocal`: a value keeping less long than this core's own, as the API refuses it.
+  const shorter = def.lengthenOnlyLocal === true && def.localCheck != null ? def.localCheck(config, value) : null;
+  const local = shorter == null ? [] : [shorter + ' (it would not be loaded here)'];
+  if (def.crossCheck == null) return local;
   const others = new Map([...changes].filter(([k]) => k !== key));
   const reader = await pc.readerWith(config, db, others);
   // `getLocal`: the files, as at a write through the API (an object value merges with them, not with the row in force).
-  return await pc.crossCheckProblems({ get: (p) => reader.get(p), getLocal: (p) => config.getLocal(p) }, key, value);
+  return [...local, ...await pc.crossCheckProblems({ get: (p) => reader.get(p), getLocal: (p) => config.getLocal(p) }, key, value)];
 }
 
 /**

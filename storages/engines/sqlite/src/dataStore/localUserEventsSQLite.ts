@@ -74,6 +74,7 @@ type UserDbLike = {
   hasLapsedEvents: (type: string, now: number) => boolean;
   hasDeletionsBefore: (before: number) => boolean;
   getDeletionsBefore: (before: number, limit: number) => Array<{ id: string; hasAttachments: boolean }>;
+  isDeletionBefore: (id: string, before: number) => boolean;
   removeDeletions: (ids: string[], before: number) => Promise<{ records: number; versions: number }>;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
@@ -386,7 +387,9 @@ const USER_EVENTS_IMPL = {
     const due = db.getDeletionsBefore(before, limit);
     if (due.length === 0) return { records: 0, versions: 0 };
     for (const record of due) {
-      if (record.hasAttachments) await this.eventsFileStorage.removeAllForEvent(userId, record.id);
+      // Read again right before: a row that turned live meanwhile (a restore
+      // replacing the account's events) keeps its files.
+      if (record.hasAttachments && db.isDeletionBefore(record.id, before)) await this.eventsFileStorage.removeAllForEvent(userId, record.id);
     }
     return await db.removeDeletions(due.map((record) => record.id), before);
   },

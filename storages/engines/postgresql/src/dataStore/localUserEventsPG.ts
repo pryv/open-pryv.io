@@ -697,24 +697,26 @@ const USER_EVENTS_IMPL = {
   /**
    * Removes the account's oldest deletion records deleted before `before`
    * (pryv seconds), at most `limit`, with their version rows and the files a
-   * record still has attached (`keep-everything` keeps them). The files go
-   * first: a record whose files could not be removed is left (the call
-   * throws), never a file without its record's row gone. The rows go in one
-   * transaction, a record only while it is still deleted before `before`.
+   * record still has attached (`keep-everything` keeps them), in one
+   * transaction. The records are locked first (`FOR UPDATE`): a writer of the
+   * same rows (a restore replacing the account's events) waits, so no file of
+   * a row that turned live again is removed. The files go before the rows: a
+   * record whose files could not be removed is left (the call throws, the
+   * transaction rolls back), never a file without its record's row gone.
    * @returns the deletion records and version rows removed
    */
   async _removeDeletionsBefore (this: Store, userId: string, before: number, limit: number): Promise<{ records: number; versions: number }> {
-    const res = await this.db.query(
-      `SELECT id, attachments FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NOT NULL AND deleted < $2 ` +
-      'ORDER BY deleted ASC, id ASC LIMIT $3',
-      [userId, before, limit]);
-    if (res.rows.length === 0) return { records: 0, versions: 0 };
-    const ids: string[] = [];
-    for (const row of res.rows) {
-      if (Array.isArray(row.attachments) && row.attachments.length > 0) await this.eventsFileStorage.removeAllForEvent(userId, row.id as string);
-      ids.push(row.id as string);
-    }
     return await this.db.withTransaction(async (client) => {
+      const res = await client.query(
+        `SELECT id, attachments FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NOT NULL AND deleted < $2 ` +
+        'ORDER BY deleted ASC, id ASC LIMIT $3 FOR UPDATE',
+        [userId, before, limit]);
+      if (res.rows.length === 0) return { records: 0, versions: 0 };
+      const ids: string[] = [];
+      for (const row of res.rows) {
+        if (Array.isArray(row.attachments) && row.attachments.length > 0) await this.eventsFileStorage.removeAllForEvent(userId, row.id as string);
+        ids.push(row.id as string);
+      }
       const records = await client.query(
         `DELETE FROM ${this.t.events} WHERE user_id = $1 AND id = ANY($2::text[]) AND head_id IS NULL AND deleted IS NOT NULL AND deleted < $3 RETURNING id`,
         [userId, ids, before]);

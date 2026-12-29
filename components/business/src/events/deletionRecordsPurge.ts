@@ -94,27 +94,29 @@ export async function purgeEventDeletionRecords (deps: PurgeDeps): Promise<Purge
       due = slice;
     }
     for (const userId of due) {
+      // another account still holds records: the rest at the next pass
       if (result.records >= maxRecords) { result.capped = true; break; }
       let removedHere = 0;
       try {
         for (;;) {
           const asked = Math.min(RECORDS_PER_BATCH, maxRecords - result.records);
-          if (asked <= 0) break;
           const r = await deps.store.removeLocalDeletionsBefore(userId, before, asked);
           if (r == null) { result.unsupported = true; return result; }
           result.records += r.records;
           result.versions += r.versions;
           removedHere += r.records;
-          if (r.records < asked) break;
+          if (r.records < asked) break; // this account has no more
+          // a full batch at the limit: the account may hold more
+          if (result.records >= maxRecords) { result.capped = true; break; }
         }
       } catch (err) {
         result.failed++;
         deps.logger?.warn(`[event-deletions-purge] deletion records of an account not removed, left for the next pass: ${(err as Error).message}`);
       }
       if (removedHere > 0) result.users++;
+      if (result.capped) break;
     }
   }
-  if (result.records >= maxRecords) result.capped = true;
   return result;
 }
 
@@ -140,6 +142,7 @@ export function eventDeletionRetentionProblems (config: { get: (key: string) => 
 }
 
 function retentionValueProblem (raw: unknown): string | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= MAX_RETENTION_DAYS) return null;
-  return `${RETENTION_SETTING} must be a number of days from 0 (never purge) to ${MAX_RETENTION_DAYS}, got ${JSON.stringify(raw)}`;
+  // Whole days only, as the platform store takes them: a fraction would purge within hours.
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= MAX_RETENTION_DAYS) return null;
+  return `${RETENTION_SETTING} must be a whole number of days from 0 (never purge) to ${MAX_RETENTION_DAYS}, got ${JSON.stringify(raw)}`;
 }

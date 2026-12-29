@@ -941,6 +941,10 @@ versioning:
   # auto-deletion sweep pass, read at each pass). A client syncing with a
   # modifiedSince older than the retention then misses those deletions and
   # must read its data again in full. 0 = kept until the account is deleted.
+  # Whole days. Turning it on or shortening it is this line, on each core: a
+  # row of the platform store only keeps the records at least as long as this
+  # value (0, forever, the longest), so it may lengthen it or turn the purge
+  # off (0). Only the local store is purged, not the managed store.
   deletionRecords:
     retentionDays: 0
 

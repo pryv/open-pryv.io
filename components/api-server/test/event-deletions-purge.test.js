@@ -130,6 +130,34 @@ describe('[EDPG] event deletion records purge', function () {
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
     const othersOld = await createEvent(other);
     await deleteEvent(other, othersOld.id, 40);
+    // the same ids in the other account: one live with an earlier version, one a recent record
+    const sharedLive = cuid();
+    const sharedRecent = cuid();
+    const sharedOld = cuid();
+    for (const x of [a, other]) {
+      await createEvent(x, { id: sharedOld });
+      await deleteEvent(x, sharedOld, 40);
+    }
+    await createEvent(a, { id: sharedLive });
+    await deleteEvent(a, sharedLive, 40);
+    await createEvent(a, { id: sharedRecent });
+    await deleteEvent(a, sharedRecent, 40);
+    await createEvent(other, { id: sharedLive });
+    const otherUpd = await coreRequest.put(`/${other.username}/events/${sharedLive}`).set('Authorization', other.token).send({ content: 'edpg-other-2' });
+    assert.strictEqual(otherUpd.status, 200, JSON.stringify(otherUpd.body));
+    await createEvent(other, { id: sharedRecent });
+    await deleteEvent(other, sharedRecent, 1);
+    const otherHistory = (await localEvents().getHistory(other.id, sharedLive)).length;
+    assert.ok(otherHistory >= 1, 'premise: the other account\'s live event has a version');
+    // a live event of the account with an earlier version and an attached file
+    const liveFile = await coreRequest.post(`/${a.username}/events`).set('Authorization', a.token)
+      .field('event', JSON.stringify({ streamIds: ['edpg'], type: 'note/txt', content: 'edpg-live-file' }))
+      .attach('file', Buffer.from('edpg-live-bytes'), 'edpg-live.txt');
+    assert.strictEqual(liveFile.status, 201, JSON.stringify(liveFile.body));
+    const liveUpd = await coreRequest.put(`/${a.username}/events/${liveFile.body.event.id}`).set('Authorization', a.token).send({ content: 'edpg-live-file-2' });
+    assert.strictEqual(liveUpd.status, 200, JSON.stringify(liveUpd.body));
+    const liveHistory = (await localEvents().getHistory(a.id, liveFile.body.event.id)).length;
+    assert.ok(liveHistory >= 1, 'premise: the live event has a version');
 
     const versionsBefore = await localEvents().getHistory(a.id, withFile.id);
     assert.ok(versionsBefore.length >= 2, 'premise: the update and the deletion left versions: ' + versionsBefore.length);
@@ -137,19 +165,32 @@ describe('[EDPG] event deletion records purge', function () {
     assert.ok(filesBefore > 0, 'premise: the record keeps its file');
 
     const r = await pass(30, [a]);
-    assert.strictEqual(r.records, 2, JSON.stringify(r));
+    assert.strictEqual(r.records, 5, JSON.stringify(r));
     assert.ok(r.versions >= versionsBefore.length, JSON.stringify(r));
     assert.deepStrictEqual([r.users, r.accounts, r.failed, r.capped], [1, 1, 0, false], JSON.stringify(r));
 
     const deletions = await deletionIds(a);
-    assert.ok(!deletions.includes(withFile.id) && !deletions.includes(old.id), 'old records purged: ' + JSON.stringify(deletions));
+    for (const id of [withFile.id, old.id, sharedLive, sharedRecent, sharedOld]) assert.ok(!deletions.includes(id), 'old record purged: ' + id);
     assert.ok(deletions.includes(recent.id) && deletions.includes(now.id), 'recent records kept: ' + JSON.stringify(deletions));
     assert.deepStrictEqual(await localEvents().getHistory(a.id, withFile.id), [], 'versions gone');
-    assert.strictEqual((await mall.getUserStorageInfos(a.id)).local.files.sizeKb, 0, 'the attached file is gone');
+    const filesAfter = (await mall.getUserStorageInfos(a.id)).local.files.sizeKb;
+    assert.ok(filesAfter > 0 && filesAfter < filesBefore, 'the record\'s file is gone, the live event\'s kept: ' + filesBefore + ' then ' + filesAfter);
     const events = await eventIds(a);
     assert.ok(events.includes(live.id) && events.includes(trashed.id), 'live and trashed events kept');
     assert.strictEqual(await localEvents().getOne(a.id, withFile.id), null);
+    // a live event of the account keeps its versions and its file
+    assert.strictEqual((await localEvents().getHistory(a.id, liveFile.body.event.id)).length, liveHistory, 'the versions of a live event are kept');
+    const fileId = liveUpd.body.event.attachments[0].id;
+    const read = await coreRequest.get(`/${a.username}/events/${liveFile.body.event.id}/${fileId}`).set('Authorization', a.token).buffer(true)
+      .parse((res, cb) => { const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); });
+    assert.strictEqual(read.status, 200);
+    assert.strictEqual(read.body.toString(), 'edpg-live-bytes', 'the live event\'s file reads back');
+    // the other account, holding the same ids, is untouched
     assert.ok((await deletionIds(other)).includes(othersOld.id), 'an account not visited keeps its records');
+    assert.ok((await deletionIds(other)).includes(sharedRecent), 'the other account\'s record at the same id is kept');
+    assert.ok((await deletionIds(other)).includes(sharedOld), 'the other account\'s old record at the same id is kept (not visited)');
+    assert.ok((await eventIds(other)).includes(sharedLive), 'the other account\'s live event at the same id is kept');
+    assert.strictEqual((await localEvents().getHistory(other.id, sharedLive)).length, otherHistory, 'with its versions');
     // the id of a removed record can be used again; a kept record still holds its id
     const reused = await coreRequest.post(`/${a.username}/events`).set('Authorization', a.token)
       .send({ id: old.id, streamIds: ['edpg'], type: 'note/txt', content: 'edpg-reused' });
@@ -164,8 +205,9 @@ describe('[EDPG] event deletion records purge', function () {
     assert.ok((await deletionIds(a)).includes(recent.id));
 
     // the other account at its own pass
-    assert.strictEqual((await pass(30, [a, other])).records, 1);
-    assert.ok(!(await deletionIds(other)).includes(othersOld.id));
+    assert.strictEqual((await pass(30, [a, other])).records, 2);
+    assert.ok(!(await deletionIds(other)).includes(othersOld.id) && !(await deletionIds(other)).includes(sharedOld));
+    assert.ok((await deletionIds(other)).includes(sharedRecent));
   });
 
   it('[EDP3] the local store names the accounts holding a record deleted before the cutoff, and those only', async function () {
@@ -231,11 +273,84 @@ describe('[EDPG] event deletion records purge', function () {
     assert.strictEqual(await purgeEventDeletionRecordsPass(withRetention(30), daily), null, 'not again within a day');
     ms += 24 * 3600 * 1000;
     assert.ok(await purgeEventDeletionRecordsPass(withRetention(30), daily) != null, 'a day later');
+    // a pass that left an account, or that could not run, is followed by another
+    ms += 24 * 3600 * 1000;
+    const failingStore = {
+      usersWithLocalDeletionsBefore: async (ids) => ids,
+      removeLocalDeletionsBefore: async () => { throw new Error('edp5 removal'); }
+    };
+    const left = await purgeEventDeletionRecordsPass(withRetention(30), { ...daily, store: failingStore });
+    assert.strictEqual(left.failed, 1, JSON.stringify(left));
+    assert.ok(await purgeEventDeletionRecordsPass(withRetention(30), daily) != null, 'after a failed account');
+    ms += 24 * 3600 * 1000;
+    await assert.rejects(purgeEventDeletionRecordsPass(withRetention(30), { clock, listUserIds: async () => { throw new Error('edp5 listing'); } }), /edp5 listing/);
+    assert.ok(await purgeEventDeletionRecordsPass(withRetention(30), daily) != null, 'after a pass that could not run');
+  });
+
+  it('[EDP8] the cutoff on the engine: a record deleted exactly at it stays, one an instant before goes', async function () {
+    const a = await account();
+    const e = await createEvent(a);
+    const at = timestamp.now() - 40 * DAY;
+    const trashed = await coreRequest.del(`/${a.username}/events/${e.id}`).set('Authorization', a.token);
+    assert.strictEqual(trashed.status, 200);
+    const clock = sinon.stub(timestamp, 'now').returns(at);
+    try {
+      assert.strictEqual((await coreRequest.del(`/${a.username}/events/${e.id}`).set('Authorization', a.token)).status, 200);
+    } finally {
+      clock.restore();
+    }
+    assert.deepStrictEqual(await mall.usersWithLocalDeletionsBefore([a.id], at), []);
+    assert.deepStrictEqual(await mall.removeLocalDeletionsBefore(a.id, at, 10), { records: 0, versions: 0 }, 'deleted at the cutoff: kept');
+    assert.strictEqual((await mall.removeLocalDeletionsBefore(a.id, at + 0.001, 10)).records, 1, 'deleted before it: removed');
+  });
+
+  it('[EDP9] SQLite: the removal re-checks each id in its transaction (a live, trashed or recent id is never removed)', async function () {
+    const store = localEvents();
+    if (store.storage?.forUser == null) return this.skip();
+    const a = await account();
+    const live = await createEvent(a);
+    const trashed = await createEvent(a);
+    assert.strictEqual((await coreRequest.del(`/${a.username}/events/${trashed.id}`).set('Authorization', a.token)).status, 200);
+    const recent = await createEvent(a);
+    await deleteEvent(a, recent.id, 1);
+    const old = await createEvent(a);
+    await deleteEvent(a, old.id, 40);
+    const db = await store.storage.forUser(a.id);
+    const r = await db.removeDeletions([live.id, trashed.id, recent.id, old.id], timestamp.now() - 30 * DAY);
+    assert.strictEqual(r.records, 1, JSON.stringify(r));
+    const events = await eventIds(a);
+    assert.ok(events.includes(live.id) && events.includes(trashed.id));
+    const deletions = await deletionIds(a);
+    assert.ok(deletions.includes(recent.id) && !deletions.includes(old.id), JSON.stringify(deletions));
+  });
+
+  it('[EDP10] by default the accounts under erasure are left out', async function () {
+    const { getErasuresLocal } = require('business/src/auth/erasures.ts');
+    const { resetCmcLoopUserIds } = require('../src/methods/helpers/cmcMall.ts');
+    const erasing = await account();
+    const e = await createEvent(erasing);
+    await deleteEvent(erasing, e.id, 40);
+    const erasures = await getErasuresLocal();
+    const now = Date.now();
+    assert.ok(await erasures.insertIfAbsent({ userId: erasing.id, username: erasing.username, trigger: 'test', startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null }));
+    try {
+      resetCmcLoopUserIds();
+      const r = await purgeEventDeletionRecordsPass(withRetention(30), { daily: false });
+      assert.ok(r != null);
+      const kept = (await mall.events.getDeletions('local', erasing.id, { deletedSince: 0 })).map((d) => d.id);
+      assert.ok(kept.includes(e.id), 'the account under erasure keeps its record: ' + JSON.stringify(r));
+    } finally {
+      await erasures.delete(erasing.id);
+      resetCmcLoopUserIds();
+    }
+    const after = await purgeEventDeletionRecordsPass(withRetention(30), { daily: false });
+    assert.ok(after.records >= 1, JSON.stringify(after));
+    assert.ok(!(await deletionIds(erasing)).includes(e.id), 'removed once the erasure record is gone');
   });
 
   it('[EDP6] a malformed value: no pass (the boot refuses it)', async function () {
     const { checkEventDeletionRecordsRetention } = require('../../../config/plugins/config-validation.js');
-    for (const bad of [-1, 36501, '30', true, Infinity]) {
+    for (const bad of [-1, 36501, '30', true, Infinity, 0.5, 1e-9]) {
       assert.strictEqual(await pass(bad, [cuid()]), null, String(bad));
       const problems = [];
       checkEventDeletionRecordsRetention({ get: (key) => (key === RETENTION_KEY ? bad : undefined) }, problems);

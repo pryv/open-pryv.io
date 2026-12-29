@@ -61,16 +61,23 @@ export async function purgeEventDeletionRecordsPass (config: ConfigLike, options
   const clock = options.clock ?? Date.now;
   if (options.daily !== false && lastPassAt != null && clock() - lastPassAt < PASS_INTERVAL_MS) return null;
   lastPassAt = clock();
-  const store = options.store ?? (await getMall() as unknown as DeletionRecordsStore);
   const t0 = Date.now();
-  const r = await purgeEventDeletionRecords({
-    store,
-    listUserIds: options.listUserIds ?? (() => cmcLoopUserIds()),
-    retentionDays,
-    ...(options.now != null ? { now: options.now } : {}),
-    ...(options.maxRecords != null ? { maxRecords: options.maxRecords } : {}),
-    logger
-  });
+  let r: PurgeResult;
+  try {
+    const store = options.store ?? (await getMall() as unknown as DeletionRecordsStore);
+    r = await purgeEventDeletionRecords({
+      store,
+      listUserIds: options.listUserIds ?? (() => cmcLoopUserIds()),
+      retentionDays,
+      ...(options.now != null ? { now: options.now } : {}),
+      ...(options.maxRecords != null ? { maxRecords: options.maxRecords } : {}),
+      logger
+    });
+  } catch (err) {
+    // A pass that could not run (the accounts not listed): the next sweep pass tries again.
+    lastPassAt = null;
+    throw err;
+  }
   // A pass that stopped at its limit or left an account is followed by
   // another at the next sweep pass, not a day later.
   if (r.capped || r.failed > 0) lastPassAt = null;

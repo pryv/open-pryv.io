@@ -838,16 +838,29 @@ node bin/platform-config.js seed
   `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others apply at once (`versioning.*`
   to the next update or deletion, `versioning.deletionRecords.retentionDays` to the next pass of its purge,
   `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
-- `versioning.deletionRecords.retentionDays` (default 0, kept until the account is deleted; at most 36500): the event
-  deletion records (what `events.get` with `modifiedSince` and `includeDeletions` returns to syncing clients) deleted
-  more than that many days ago are removed, with the event's earlier versions and the files a record still has
-  attached (`keep-everything`), by a pass once a day in the worker that runs the account auto-deletion sweep (after a
-  sweep pass; the first one after a start runs it). It logs `[event-deletions-purge] removed N event deletion
-  record(s) ...` when it removed something. A client syncing with a `modifiedSince` older than the retention misses
-  those deletions and must read its data again in full. Only the local store is purged (not the managed store); a
-  backup restored later brings its records back, and the next pass removes them again. A value the boot cannot read
-  as a number of days refuses the boot.
   A webhooks service run on its own (`webhooks.inProcess: false`) reads its files only.
+- `versioning.deletionRecords.retentionDays` (default 0, kept until the account is deleted; a whole number of days,
+  at most 36500): the event deletion records (what `events.get` with `modifiedSince` and `includeDeletions` returns
+  to syncing clients) deleted more than that many days ago are removed, with the event's earlier versions and the
+  files a record still has attached (`keep-everything`), by a pass once a day in the worker that runs the account
+  auto-deletion sweep (after a sweep pass; the first one after a start runs it). It logs `[event-deletions-purge]
+  removed N event deletion record(s) ...` when it removed something. A value the boot cannot read as a whole number
+  of days refuses the boot.
+  - Turning it on or shortening it is a line of each core's files. A row of the platform store only keeps the records
+    at least as long as the core's own value (0, forever, the longest): it may lengthen the retention or turn the
+    purge off (0); a write that would shorten it on the core it goes through is refused (409
+    `platform-config-lengthen-only`, `bin/platform-config.js set` too unless `--force`), and another core whose files
+    keep them longer does not load it.
+  - A client syncing with a `modifiedSince` older than the retention misses those deletions and must read its data
+    again in full. The id of a removed record is free again: an offline client that retries an old `events.create`
+    with its own id re-creates the event (while the record is kept, the create is refused with 409).
+  - Only the local store is purged; the managed store keeps its deletion records (its own retention applies). A
+    backup restored later brings its records back, and the next pass removes them again.
+  - Series points: `events.delete` drops a series event's points through a message to the HF server; when that
+    drop was missed (the HF server down, logged there as `Could not drop the series of a deleted event`), the points
+    stay, and a series event created later at the same id shows them. The purge does not drop them (a deletion
+    record keeps its type only under `keep-everything`). Cached previews are checked against the attachment they
+    were made from, so a new event at the same id never shows an old one.
 - `accountErasure.ledger.retentionDays` in the store only lengthens the retention: a write that lowers the row in
   force, or deletes it, is refused (409 `platform-config-lengthen-only`, the API and the portal alike;
   `bin/platform-config.js` too, `--force` or not). 0 is forever, so from 0 to a number of days is a lowering. To
