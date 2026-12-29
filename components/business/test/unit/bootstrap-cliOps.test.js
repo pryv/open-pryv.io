@@ -444,6 +444,8 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const fchown = (fd, uid, gid) => { const st = fs.fstatSync(fd); chowned.push(st.ino); owners.set(st.ino, { uid, gid }); };
       const deps = { lstat, chown, fstat, fchown };
       const ino = (p) => real(p).ino;
+      // A file created after an unlink may get the freed inode number (Linux does): it starts as root's.
+      const created = (p) => { owners.delete(ino(p)); return p; };
       assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 1001, ...deps }), null, 'not root: nothing');
       assert.deepEqual(chowned, []);
       assert.equal(cliOps.handCaToServerUser({ caDir, tokensPath }, { uid: 0, ...deps }), 1000);
@@ -457,6 +459,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const caCrtText = fs.readFileSync(caCrt);
       const elsewhere = path.join(tmp, 'elsewhere.txt');
       fs.writeFileSync(elsewhere, 'a file of root\'s elsewhere');
+      created(elsewhere);
       fs.rmSync(caCrt);
       fs.linkSync(elsewhere, caCrt);
       chowned.length = 0;
@@ -466,8 +469,10 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const swapped = caCrt;
       fs.rmSync(caCrt);
       fs.writeFileSync(swapped, caCrtText);
+      created(swapped);
       const victim = path.join(tmp, 'victim.txt');
       fs.writeFileSync(victim, 'a file of root\'s elsewhere');
+      created(victim);
       const swapIno = ino(swapped);
       let swappedOnce = false;
       const swapping = (fd) => {
