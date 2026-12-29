@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security: Node.js 24.24.0
+
+- The Docker image moves from Node 24.22.3 to 24.24.0, which carries the Node.js security release of
+  2026-12-07 (four high-severity fixes: an HTTP/2 file handle released during an in-flight read, the TLS
+  `authorized` state kept across a renegotiation, bracketed IPv6 server identities, and a prompt when parsing a
+  public PEM key; six of medium severity, most of them TLS). `engines.node` is now `>=24.24.0 <25.0.0`; the
+  server warns at boot and `bin/check-config.js` warns on an older Node. Native installs: upgrade Node to
+  24.24.0 or later and run `npm rebuild`; a host can take the Node upgrade before this release.
+
 ### Let's Encrypt: rotating the at-rest key
 
 - New: `letsEncrypt.atRestKeyPrevious` (optional, empty by default; a secret like `letsEncrypt.atRestKey`: base64 of

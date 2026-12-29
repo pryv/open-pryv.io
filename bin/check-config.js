@@ -250,9 +250,9 @@ const warnings = [];
 
 // Node runtime floor (engines.node is advisory only): a warning, as at boot
 // (master.js). The Node checked is the one running this script.
-const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split('.').map(Number);
-if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 && nodePatch < 3)))) {
-  warnings.push(`Node.js ${process.version} (the one running this check) is below 24.22.3 (security fixes of 2026-11-10): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"; the core warns at every boot on such a Node`);
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+if (nodeMajor < 24 || (nodeMajor === 24 && nodeMinor < 24)) {
+  warnings.push(`Node.js ${process.version} (the one running this check) is below 24.24.0 (security fixes of 2026-12-07): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"; the core warns at every boot on such a Node`);
 }
 
 // A required value the platform store may hold (business/src/platformConfig/deferred.ts):
