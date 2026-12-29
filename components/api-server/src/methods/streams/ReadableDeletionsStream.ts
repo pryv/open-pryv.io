@@ -9,6 +9,7 @@ import { Transform } from 'node:stream';
 import type { CanReadEventAccess } from 'business/src/accesses/canReadEvent.ts';
 const require = createRequire(import.meta.url);
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts');
 
 /**
  * Keeps the event deletion records the access can read: the ones whose kept
@@ -16,27 +17,34 @@ const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
  * withheld from it by a `none` / `create-only` grant, forced streams honoured).
  * A record without streams (every deletion mode but keep-everything) is dropped,
  * unless `keepRecordsWithoutStreams` is set (an access reading the whole store,
- * which gets those records in the other modes too).
+ * which gets those records in the other modes too); one at an id a caller can
+ * compute (business/src/accesses/computableEventIds.ts) only when
+ * `keepComputableIdsWithoutStreams` is set too (the personal access).
  */
 class ReadableDeletionsStream extends Transform {
   access: CanReadEventAccess;
   keepRecordsWithoutStreams: boolean;
+  keepComputableIdsWithoutStreams: boolean;
 
-  constructor (access: CanReadEventAccess, options: { keepRecordsWithoutStreams?: boolean } = {}) {
+  constructor (access: CanReadEventAccess, options: { keepRecordsWithoutStreams?: boolean; keepComputableIdsWithoutStreams?: boolean } = {}) {
     super({ objectMode: true });
     this.access = access;
     this.keepRecordsWithoutStreams = options.keepRecordsWithoutStreams === true;
+    this.keepComputableIdsWithoutStreams = options.keepComputableIdsWithoutStreams === true;
   }
 
-  _transform (event: { streamIds?: string[] }, encoding: BufferEncoding, callback: (error?: Error | null) => void) {
+  _transform (event: { id?: string; streamIds?: string[] }, encoding: BufferEncoding, callback: (error?: Error | null) => void) {
     this.isReadable(event).then((readable) => {
       if (readable) this.push(event);
       callback();
     }, callback);
   }
 
-  async isReadable (event: { streamIds?: string[] }): Promise<boolean> {
-    if (this.keepRecordsWithoutStreams && (!Array.isArray(event.streamIds) || event.streamIds.length === 0)) return true;
+  async isReadable (event: { id?: string; streamIds?: string[] }): Promise<boolean> {
+    if (!Array.isArray(event.streamIds) || event.streamIds.length === 0) {
+      if (!this.keepRecordsWithoutStreams) return false;
+      return this.keepComputableIdsWithoutStreams || !isComputableEventId(event.id);
+    }
     return await canReadEvent(this.access, event);
   }
 }

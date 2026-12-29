@@ -83,7 +83,7 @@ type RecordOutcome =
   | { ok: true; eventId?: string; skipped: string }
   | { ok: false; reason: string };
 
-const ID_PREFIX = 'cmcrl_';
+const ID_PREFIX = C.RELATIONSHIP_RECORD_ID_PREFIX;
 // A record the owner deleted keeps its id: the next ids tried.
 const MAX_SUFFIX = 3;
 

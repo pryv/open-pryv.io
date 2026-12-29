@@ -19,6 +19,7 @@ const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
 const { isHiddenStreamId, isShownInListing, pruneStreamsNotShown } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
+const { isComputableStreamId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
@@ -569,6 +570,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Judged on the requested (canonical) id: a store answers its in-store id,
     // which for another store than the local one would name a local stream.
     if (!(await context.access.canUpdateStream(params.id!))) {
+      // A stream id a caller can compute (a CMC channel, named after a
+      // counterparty) that this access cannot list is answered as an absent
+      // one: a refusal would tell that it exists.
+      if (isComputableStreamId(params.id) && !(await context.access.canListStream(params.id!))) {
+        return next(errors.unknownResource('stream', params.id));
+      }
       return process.nextTick(next.bind(null, errors.forbidden()));
     }
     if (params.update!.clientData !== undefined) {

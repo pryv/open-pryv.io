@@ -35,7 +35,7 @@ type Identity = { username: string; host: string };
 type ReachKeyMall = { events: MallEventsLike; streams?: MallStreamsLike };
 
 // Not a shape events.create accepts from a client (cuid-shaped ids only).
-const REACH_KEY_EVENT_ID = 'cmcrk_v1';
+const REACH_KEY_EVENT_ID = C.REACH_KEY_ID_PREFIX + 'v1';
 const KEY_BYTES = 32;
 const DERIVATION_LABEL = 'cmc-reach-id-v1';
 const ID_BODY_LENGTH = 26;

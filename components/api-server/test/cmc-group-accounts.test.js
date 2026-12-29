@@ -1271,10 +1271,12 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       const one = await coreRequest.get(group.eventsPath + '/' + recordId).set('Authorization', m.membershipToken);
       assert.strictEqual(one.status, 200, JSON.stringify(one.body));
       assert.strictEqual(one.body.event.id, recordId);
-      // A membership of another team reads nothing of it.
+      // A membership of another team reads nothing of it, not even that it
+      // exists: its id is computable, so it answers as a missing one.
       const other = await joinGroup('team-roster-other');
       const otherOne = await coreRequest.get(group.eventsPath + '/' + recordId).set('Authorization', other.membershipToken);
-      assert.strictEqual(otherOne.status, 403, JSON.stringify(otherOne.body));
+      assert.strictEqual(otherOne.status, 404, JSON.stringify(otherOne.body));
+      assert.strictEqual(otherOne.body.error?.id, 'unknown-resource', JSON.stringify(otherOne.body));
       const otherList = await coreRequest.get(group.eventsPath).set('Authorization', other.membershipToken)
         .query({ streams: [m.teamStream], types: ['consent/relationship-cmc'] });
       assert.notStrictEqual(otherList.status, 200, JSON.stringify(otherList.body));
@@ -1450,14 +1452,16 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       const del = await coreRequest.delete(group.eventsPath + '/' + reply.body.event.id).set('Authorization', m.membershipToken);
       assert.strictEqual(del.status, 403, JSON.stringify(del.body));
       assert.strictEqual(del.body.error?.data?.id, 'cmc-protected-event-write');
-      // A member of another team: refused by the stream permission (plain forbidden).
+      // A member of another team, which can neither read the chat stream nor
+      // write to it: the stream's id is computable (scope and counterparty),
+      // so it is answered as an absent stream, never as a refusal.
       const other = await joinGroup('team-chat-other');
       const refused = await coreRequest.post(group.eventsPath).set('Authorization', other.membershipToken).send({
         streamIds: [groupChat], type: 'message/chat-cmc', content: { content: 'not mine' },
       });
-      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
-      assert.strictEqual(refused.body.error?.id, 'forbidden');
-      assert.strictEqual(refused.body.error?.data?.id, undefined);
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error?.id, 'unknown-referenced-resource');
+      assert.deepStrictEqual(refused.body.error?.data, { streamIds: [groupChat] });
     });
   });
 

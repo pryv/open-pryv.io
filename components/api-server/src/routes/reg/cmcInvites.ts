@@ -23,8 +23,12 @@
  * An invite may carry `accessName`, the name the app wants on the data grant
  * the user mints by accepting it. The core stores it as sent and echoes it
  * with the invite; it never uses it. The auth page passes it to the accept,
- * which names the grant with it (and handles a name collision there).
+ * which names the grant with it (and handles a name collision there). A name
+ * of the form the CMC plugin derives for a relationship's accesses is refused
+ * here already (`reservedAccessNameRefusal`), as the accept would refuse it.
  */
+import { isDerivedAccessName } from 'cmc/src/constants.ts';
+import { CmcErrorIds } from 'cmc/src/errorIds.ts';
 
 /** At most this many invites in one request. */
 const MAX_INVITES = 8;
@@ -131,5 +135,20 @@ function parseCmcInviteOutcomes (value: unknown, requested: unknown): CmcInviteO
   return clean;
 }
 
-export { parseCmcInvites, parseCmcInviteOutcomes, MAX_INVITES };
+/**
+ * The answer to invites naming a data grant with a reserved access name (the
+ * names the CMC plugin derives for a relationship's accesses: computable, so
+ * never given by a client), or null. The same refusal as `accesses.create`
+ * and the accept trigger give, on the shape only.
+ */
+function reservedAccessNameRefusal (invites: CmcInvite[]): { id: string; message: string; data: { id: string } } | null {
+  if (!invites.some((invite) => isDerivedAccessName(invite.accessName))) return null;
+  return {
+    id: 'invalid-operation',
+    message: 'This name has the form the CMC plugin gives to relationship accesses: choose another one',
+    data: { id: CmcErrorIds.RESERVED_ACCESS_NAME },
+  };
+}
+
+export { parseCmcInvites, parseCmcInviteOutcomes, reservedAccessNameRefusal, MAX_INVITES };
 export type { CmcInvite, CmcInviteOutcome };

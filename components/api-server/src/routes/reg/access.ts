@@ -32,7 +32,7 @@ const { resolveConsentSidecar } = require('business/src/accesses/consentSidecar.
 const { findUnknownFeature, unknownFeatureMessage } = require('business/src/accesses/permissionSet.ts');
 const { checkAcceptedGrant } = require('./consentCheck.ts');
 const { checkForcedAcceptance } = require('./externalIdCheck.ts');
-const { parseCmcInvites, parseCmcInviteOutcomes } = require('./cmcInvites.ts');
+const { parseCmcInvites, parseCmcInviteOutcomes, reservedAccessNameRefusal } = require('./cmcInvites.ts');
 const { getLogger } = require('@pryv/boiler');
 const { clientIp } = require('middleware/src/clientIp.ts');
 const { APIError } = require('errors');
@@ -442,6 +442,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         if (typeof cmcInvites === 'string') {
           return res.status(400).json({ error: { id: 'invalid-parameters', message: cmcInvites } });
         }
+        const reservedName = reservedAccessNameRefusal(cmcInvites);
+        if (reservedName != null) return res.status(400).json({ error: reservedName });
       }
 
       // External id the app wants linked to the account that signs in. Same

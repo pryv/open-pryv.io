@@ -48,7 +48,7 @@ const DISCLOSURE_PSEUDONYM = 'pseudonym';
 const DISCLOSURE_NONE = 'none';
 
 // Not a shape events.create accepts from a client (cuid-shaped ids only).
-const PSEUDONYM_KEY_EVENT_ID = 'cmcpk_v1';
+const PSEUDONYM_KEY_EVENT_ID = C.PSEUDONYM_KEY_ID_PREFIX + 'v1';
 const ET_PSEUDONYM_KEY = 'cmc-internal/pseudonym-key-cmc';
 const KEY_BYTES = 32;
 const PSEUDONYM_PREFIX = 'mp_';

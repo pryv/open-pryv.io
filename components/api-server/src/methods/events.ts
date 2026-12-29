@@ -31,6 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
+const { isComputableEventId, isComputableStreamId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenStreamId, hiddenRegionOf, mayWriteHidden } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
@@ -350,7 +351,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // A record with streams is filtered like a live event read, for every
     // access: reading the whole store does not reach hidden account fields,
     // the emails container (for a non-personal access) nor the hidden regions
-    // (for any access, the personal one included).
+    // (for any access, the personal one included). A record without streams at
+    // an id a caller can compute goes to the personal access only (see
+    // events.getOne).
     const personal = context.access.isPersonal();
     const wholeStore = await context.access.canReadWholeStore('local');
     if (!wholeStore && config.get('versioning:deletionMode') !== 'keep-everything') {
@@ -360,7 +363,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     const deletedEvents = await mall.events.getDeletionsStreamed('local', context.user.id, { deletedSince: params.modifiedSince },
       { limit: params.limit, skip: params.skip, sortAscending: params.sortAscending });
     const readable = utils.pipeThrough(deletedEvents,
-      new ReadableDeletionsStream(context.access, { keepRecordsWithoutStreams: personal || wholeStore }));
+      new ReadableDeletionsStream(context.access, { keepRecordsWithoutStreams: personal || wholeStore, keepComputableIdsWithoutStreams: personal }));
     // remove properties of events that shouldn't be exposed
     result.addStream('eventDeletions', utils.pipeThrough(readable, new CleanDeletedEventsStream()));
     next();
@@ -392,7 +395,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (event.streamIds == null) { // event might be deleted - limit result to deleted property
       // The deletions listing's rule: a record without streams is shown to an
       // access that reads the whole store only; to any other it is unknown.
-      if (!context.access.isPersonal() && !(await context.access.canReadWholeStore('local'))) {
+      // At an id a caller can compute, it is unknown to every access but the
+      // personal one: an access reading the whole store may still be kept out
+      // of where the live event was (a named-only or hidden region), and the
+      // record would tell that it existed.
+      if (!context.access.isPersonal() &&
+          (isComputableEventId(params.id) || !(await context.access.canReadWholeStore('local')))) {
         return next(errors.unknownResource('event', params.id));
       }
       context.auditRecordCount = 1; // disclosed one record's existence (breach-scope)
@@ -405,7 +413,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
     // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403).
     // Kept on purpose (not 404): event ids are random, and the answer is long-standing.
-    if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }
+    // An id a caller can compute (business/src/accesses/computableEventIds.ts)
+    // answers as a missing event instead: a 403 would tell that it exists.
+    if (!(await canReadEvent(context.access, event))) {
+      return next(isComputableEventId(params.id) ? errors.unknownResource('event', params.id) : errors.forbidden());
+    }
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);
     context.auditRecordCount = 1; // returned one record (breach-scope)
@@ -1464,6 +1476,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  /** Whether an access may be told that a stream exists: it lists it or creates events in it. */
+  async function mayNameComputableStream (access: MethodContext['access'], streamId: string): Promise<boolean> {
+    if (access == null) return false;
+    return (await access.canListStream(streamId)) || (await access.canCreateEventsOnStream(streamId));
+  }
   async function normalizeStreamIdAndStreamIds (context: MethodContext, params: EventsCreateOrUpdateParams, result: EventsCreateOrUpdateResult, next: MethodNext) {
     // Invariant: on events.update the schema requires params.update.
     const event = isEventsUpdateMethod() ? params.update! : params;
@@ -1517,6 +1534,13 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
           stream = await context.streamForStreamId(streamId, storeId);
         }
         if (!stream) {
+          streamIdsNotFoundList.push(streamId);
+        } else if (storeId === storeDataUtils.LocalStoreId && isComputableStreamId(fullStreamId) &&
+                   !(await mayNameComputableStream(context.access, fullStreamId))) {
+          // A stream id a caller can compute (a CMC channel, named after a
+          // counterparty) that this access can neither read nor write to is
+          // answered as an absent one: a later refusal would tell that it
+          // exists.
           streamIdsNotFoundList.push(streamId);
         } else if (stream.trashed) {
           streamIdsTrashed.push(streamId);
@@ -1737,10 +1761,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
    * hidden from the access (a stream withholds reading, or it is outside the
    * access's forced streams) is refused as events.getOne refuses it, whatever
    * its other streams grant. Null when the write goes on to its own checks.
+   * An id a caller can compute (a CMC relationship record) that the access
+   * cannot read is unknown, as events.getOne answers it: no refusal after this
+   * one (permissions, the plugins' write guards) tells such an access that the
+   * event exists.
    */
   async function refusalForWriteById (context: MethodContext, event: { streamIds?: string[] | null }, id: string) {
     if (!Array.isArray(event.streamIds)) return errors.unknownResource('event', id);
     if (event.streamIds.some(isHiddenStreamId)) return errors.unknownResource('event', id);
+    if (isComputableEventId(id) && !(await canReadEvent(context.access, event))) return errors.unknownResource('event', id);
     if (await isEventHiddenByGrants(context.access, event.streamIds)) return errors.forbidden();
     return null;
   }
