@@ -1,6 +1,38 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.114 - 2026-12-29
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Node.js 24.24.0** (the Node.js security release of 2026-12-07): the image runs it and `engines.node` is
+  `>=24.24.0`; the server warns at boot on an older Node. Native installs: upgrade Node to 24.24.0 or later and run
+  `npm rebuild` (the Node upgrade may come before this release).
+- **Multi-core platforms: the cluster join by certificate request.** **BREAKING:** `bin/bootstrap.js new-core` writes
+  bundles of version 8 only, which a core of an earlier release refuses: a new core runs this release or a later one.
+  **Operator actions:** upgrade the CA holder first, then the other cores one at a time (until the CA holder runs this
+  release, their renewal requests get a 404 and are retried); on the CA holder, hand the CA directory to the server's
+  user (`docker exec <container> chown -R node:node /etc/pryv/ca`; native: `chown -R` to the server's user and group),
+  or it signs nothing; keep the `openssl` command on every core; back up `node-certs.json` and the join-token store
+  with the CA directory. Node certificates now live 30 days (`cluster.ca.nodeCertDays`, was 365) and each core renews
+  its own, with a new key at its first start on this release. Before rolling back to an earlier release for longer
+  than the certificates have left, give the cores one-year certificates first (`SINGLE-TO-MULTIPLE.md`).
+- **Bundled rqlite 10.11.1** (was 10.7.5): no data-directory step in either direction. On a multi-core platform,
+  upgrade one core at a time, the non-voters first and the leader last, and check each one (INSTALL.md "From 10.7.5
+  to 10.11.1"); native installs replace `bin-ext/rqlited` (or `storages.engines.rqlite.binPath`) while the core is
+  stopped (`scripts/setup` never replaces an existing binary).
+- **`letsEncrypt.atRestKeyPrevious`** (new, optional): rotating `letsEncrypt.atRestKey` is now supported (the former
+  key opens the stored rows, the renewer core rewrites them); `bin/certificates.js status` and `drop`.
+- **Background passes:** each auto-deletion sweep pass logs a start line and an end line (with its duration and
+  counts), an idle pass too; the storage-size pass no longer runs again at a restart within its interval.
+- **New method `cmc.reachId`**, and `cmc.reachRoster` now accepts the access token in the query string (`?auth=`).
+- **Event types 1.6.3:** an event of a `concentration/*` type with a negative `content` is refused.
+- **Platform portal 0.17.1** is the default of the `hostedSites` row a setup writes.
+- **Boot cache (as at every upgrade since 2.0.0-rc.113):** a core starts on its boot cache while the platform store
+  does not answer only after one start of this release with the store up.
+- No schema migration; one package change (`node-forge` 1.5.0). Pull the new image, or check out the tag and run
+  `npm install`.
 
 ### Security: Node.js 24.24.0
 

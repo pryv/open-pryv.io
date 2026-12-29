@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.114 - 2026-12-29
 
 ### Node.js 24.24.0 (CI and image)
 
