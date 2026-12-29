@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `events.get`: a lone surrogate in a `content` / `clientData` condition answers 400
+
+- A string value of a `content` or `clientData` condition (`eq`, `neq`, `in`, `prefix`) that holds a lone UTF-16
+  surrogate (a `\ud800` to `\udfff` escape not part of a valid pair, for example `"\ud800"`) is refused with
+  `400 invalid-parameters-format`. On PostgreSQL an `in` with such a value answered `500`, and on both engines
+  the other operators compared a replacement character instead (`neq` matched every event). Notification
+  scopes carrying such a condition are refused the same way. Values with valid surrogate pairs (emoji) are
+  unchanged.
+
 ### Security: Node.js 24.24.0
 
 - The Docker image moves from Node 24.22.3 to 24.24.0, which carries the Node.js security release of

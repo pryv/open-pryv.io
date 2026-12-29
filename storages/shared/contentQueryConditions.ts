@@ -127,6 +127,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
     case 'eq':
     case 'neq':
       if (!isScalarValue(rawValue)) return fail(`'${op}' value must be a string, number or boolean (null is not allowed).`);
+      if (hasLoneSurrogate(rawValue)) return fail(`'${op}' value must not hold a lone UTF-16 surrogate.`);
       value = rawValue;
       break;
     case 'in': {
@@ -134,6 +135,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
       if (rawValue.length > MAX_VALUES_PER_IN) return fail(`'in' accepts at most ${MAX_VALUES_PER_IN} values (got ${rawValue.length}).`);
       for (const v of rawValue) {
         if (!isScalarValue(v)) return fail("'in' values must be strings, numbers or booleans (null is not allowed).");
+        if (hasLoneSurrogate(v)) return fail("'in' values must not hold a lone UTF-16 surrogate.");
       }
       value = rawValue as ScalarValue[];
       break;
@@ -151,6 +153,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
       break;
     case 'prefix':
       if (typeof rawValue !== 'string' || rawValue.length === 0) return fail("'prefix' value must be a non-empty string.");
+      if (hasLoneSurrogate(rawValue)) return fail("'prefix' value must not hold a lone UTF-16 surrogate.");
       value = rawValue;
       break;
     default:
@@ -163,4 +166,14 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
 function isScalarValue (v: unknown): v is ScalarValue {
   if (typeof v === 'number') return Number.isFinite(v);
   return typeof v === 'string' || typeof v === 'boolean';
+}
+
+// A high surrogate not followed by a low one, or a low surrogate not preceded
+// by a high one. Such a string is not valid Unicode text: PostgreSQL's jsonb
+// refuses its `\uXXXX` escape and text columns replace it with U+FFFD, so a
+// condition carrying one could neither be served nor match reliably.
+const LONE_SURROGATE_REGEXP = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function hasLoneSurrogate (v: ScalarValue): boolean {
+  return typeof v === 'string' && LONE_SURROGATE_REGEXP.test(v);
 }
