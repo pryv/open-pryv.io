@@ -30,12 +30,7 @@ export type AutoDeletionConfig = {
   reminders: { leadDays: number[]; minNoticeDays: number };
   sweepIntervalMs: number;
   maxDeletionsPerPass: number;
-  /**
-   * `identitySecretsKeyPrevious`: the former identity key while
-   * `bin/keys.js rekey-envelopes` moves the stored identities to
-   * `identitySecretsKey` (read only, never written under).
-   */
-  transfer: { claimWindowDays: number; identitySecretsKey: string | null; identitySecretsKeyPrevious: string | null };
+  transfer: { claimWindowDays: number; identitySecretsKey: string | null };
   /**
    * Days an account stays suspended (locked, its holder can reactivate it)
    * between its deadline and its erasure. 0: erased at the deadline.
@@ -56,7 +51,7 @@ export const AUTO_DELETION_DEFAULTS: AutoDeletionConfig = Object.freeze({
   reminders: { leadDays: [60, 30, 7, 1], minNoticeDays: 7 },
   sweepIntervalMs: 6 * 60 * 60 * 1000,
   maxDeletionsPerPass: 20,
-  transfer: { claimWindowDays: 90, identitySecretsKey: null, identitySecretsKeyPrevious: null },
+  transfer: { claimWindowDays: 90, identitySecretsKey: null },
   suspension: { graceDays: 0 }
 }) as AutoDeletionConfig;
 
@@ -110,8 +105,7 @@ export function normalizeAutoDeletionConfig (rawBlock: unknown): AutoDeletionCon
     maxDeletionsPerPass: pick(raw.maxDeletionsPerPass, isNonNegInt, d.maxDeletionsPerPass),
     transfer: {
       claimWindowDays: pick(transfer.claimWindowDays, isPosInt, d.transfer.claimWindowDays),
-      identitySecretsKey: pick(transfer.identitySecretsKey, isIdentityKey, d.transfer.identitySecretsKey),
-      identitySecretsKeyPrevious: pick(transfer.identitySecretsKeyPrevious, isIdentityKey, d.transfer.identitySecretsKeyPrevious)
+      identitySecretsKey: pick(transfer.identitySecretsKey, isIdentityKey, d.transfer.identitySecretsKey)
     },
     suspension: { graceDays: pick(suspension.graceDays, isGraceDays, d.suspension.graceDays) }
   };
@@ -177,10 +171,6 @@ export function describeAutoDeletionConfig (rawBlock: unknown, env: AutoDeletion
   if (has(transfer, 'claimWindowDays') && !isPosInt(transfer.claimWindowDays)) bad(['transfer', 'claimWindowDays'], 'must be a positive number of days.');
   if (has(transfer, 'identitySecretsKey') && !isIdentityKey(transfer.identitySecretsKey)) {
     bad(['transfer', 'identitySecretsKey'], `must be null or ${IDENTITY_KEY_BYTES} bytes in base64.`);
-  }
-  // Empty reads as not set (normalized to null), as its TOTP sibling's.
-  if (has(transfer, 'identitySecretsKeyPrevious') && transfer.identitySecretsKeyPrevious !== '' && !isIdentityKey(transfer.identitySecretsKeyPrevious)) {
-    bad(['transfer', 'identitySecretsKeyPrevious'], `must be null, empty or ${IDENTITY_KEY_BYTES} bytes in base64.`);
   }
   if (raw.suspension != null && (typeof raw.suspension !== 'object' || Array.isArray(raw.suspension))) {
     bad(['suspension'], 'must be a map of settings.');

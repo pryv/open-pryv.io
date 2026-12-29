@@ -87,14 +87,14 @@ describe('[MTRU] what the configuration says about mail templates', () => {
   it('[MTRD] every template key of the default configuration is known, under its default name', () => {
     const yaml = fs.readFileSync(path.resolve(import.meta.dirname, '../../../../config/default-config.yml'), 'utf8');
     const keys = [...yaml.matchAll(/^ {4}([A-Za-z]+Template): ([a-z0-9-]+)$/gm)].map((m) => [m[1], m[2]]);
-    assert.ok(keys.length >= 16, String(keys.length));
+    assert.ok(keys.length >= 10, String(keys.length));
     const { shippedTypes } = mailTemplateRules(configOf(Object.fromEntries(keys.map(([key]) => ['services:email:' + key, 'x-' + key.toLowerCase()]))));
     for (const [key, name] of keys) assert.strictEqual(shippedTypes['x-' + key.toLowerCase()], name, key);
   });
 
   it('[MTRI] the mails switched on, each under the template name it is sent with, and the registration code while the gate is on', () => {
     const all = enabledMailTemplates(configOf({}));
-    assert.strictEqual(all.length, 16, JSON.stringify(all));
+    assert.strictEqual(all.length, 10, JSON.stringify(all));
     assert.ok(all.some((m) => m.label === 'auto-deletion reminder mail' && m.type === 'account-deletion-reminder'));
     assert.ok(!all.some((m) => m.type === 'email-challenge'), 'the registration gate is off');
     const some = enabledMailTemplates(configOf({

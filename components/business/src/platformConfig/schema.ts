@@ -756,7 +756,6 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'account.autoDeletion.reminders.minNoticeDays': AUTO_DELETION(INT(1, MAX_DAYS)),
   'account.autoDeletion.sweepIntervalMs': AUTO_DELETION(INT(60000, 7 * DAY_MS), { appliesAt: 'restart' }),
   'account.autoDeletion.maxDeletionsPerPass': AUTO_DELETION(INT(0, 100000)),
-  'account.autoDeletion.transfer.claimWindowDays': AUTO_DELETION(INT(1, MAX_DAYS)),
   // Days a due account stays suspended (locked) before its erasure; 0: erased
   // at the deadline. Read by the sweep at each pass and by the lock at each
   // access expansion.
@@ -786,16 +785,12 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
  */
 export const MAIL_SWITCH_KINDS: readonly string[] = Object.freeze([
   'welcome', 'resetPassword', 'verifyEmail', 'mfaChange', 'externalIdReleased', 'accountDeletionScheduled',
-  'accountDeletionReminder', 'accountDeletionBlocked', 'accountSuspended', 'accountTransferNamed', 'accountTransferClaim',
-  'accountTransferStarted', 'accountTransferCancelled', 'accountTransferLapsed', 'accountTransferCompleted',
-  'oauthReviewDecision'
+  'accountDeletionReminder', 'accountDeletionBlocked', 'accountSuspended', 'oauthReviewDecision'
 ]);
 export const MAIL_TEMPLATE_KEYS: readonly string[] = Object.freeze([
   'welcomeTemplate', 'resetPasswordTemplate', 'verifyEmailTemplate', 'emailChallengeTemplate', 'mfaChangeTemplate',
   'externalIdReleasedTemplate', 'accountDeletionScheduledTemplate', 'accountDeletionReminderTemplate',
-  'accountDeletionBlockedTemplate', 'accountSuspendedTemplate', 'accountTransferNamedTemplate', 'accountTransferClaimTemplate',
-  'accountTransferStartedTemplate', 'accountTransferCancelledTemplate', 'accountTransferLapsedTemplate',
-  'accountTransferCompletedTemplate', 'oauthReviewDecisionTemplate'
+  'accountDeletionBlockedTemplate', 'accountSuspendedTemplate', 'oauthReviewDecisionTemplate'
 ]);
 
 /**
@@ -1994,8 +1989,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
     'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'services.mfa.methods.totp.secretsKeyPrevious',
-    'account.autoDeletion.transfer.identitySecretsKey', 'account.autoDeletion.transfer.identitySecretsKeyPrevious',
-    'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
+    'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'letsEncrypt.atRestKeyPrevious', 'custom.dataStores.*.settings'
   ]],
   [SECRET, ['cluster.peerKey']],
@@ -2094,7 +2088,6 @@ export const NEVER_IN_STORE: Readonly<Record<string, string>> = Object.freeze({
   'services.mfa.methods.totp.secretsKey': 'an at-rest key',
   'services.mfa.methods.totp.secretsKeyPrevious': 'an at-rest key (the previous one)',
   'account.autoDeletion.transfer.identitySecretsKey': 'an at-rest key',
-  'account.autoDeletion.transfer.identitySecretsKeyPrevious': 'an at-rest key (the previous one)',
   'accountErasure.ledger.hmacKey': 'a ledger key',
   'cluster.peerKey': 'a core-to-core key',
   'auth.filesReadTokenSecret': 'a file token key',

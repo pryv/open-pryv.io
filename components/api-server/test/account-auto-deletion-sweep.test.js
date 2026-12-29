@@ -992,6 +992,16 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(await exists(users[1]), false);
   });
 
+  it('[ADSW15] a transfer is never erased by the sweep, reported once', async function () {
+    const u = await freshUser();
+    await state.setSetting(u.id, onDate(T0 + 20 * DAY, { action: 'transfer', transfer: { email: 'b@acsw.example.com', notifyBeneficiary: 'atTrigger', fallback: 'delete' } }), 'test');
+    const s = await sweepFor([u]);
+    for (const d of [0, 19, 30, 31]) await s.run(T0 + d * DAY);
+    assert.ok(await exists(u));
+    assert.deepEqual(s.sent.reminder, []);
+    assert.equal(s.lines.filter((l) => l.msg.includes('transferred')).length, 1);
+  });
+
   it('[ADSW16] a use of the account between the evaluation and the erasure wins', async function () {
     const u = await freshUser();
     await state.setSetting(u.id, inactivity(100), 'test');
@@ -1219,7 +1229,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     }
   });
 
-  it('[ADSW36] a skipped account is looked at again after a change of its setting or of its transfer record, of the settings or of access tracking, and by a new sweep', async function () {
+  it('[ADSW36] a skipped account is looked at again after a change of its setting, of the settings or of access tracking, and by a new sweep', async function () {
     const a = await freshUser();
     const b = await freshUser();
     const c = await freshUser();
@@ -1236,17 +1246,16 @@ describe('[ADSW] account auto-deletion sweep', function () {
       await s.run(T0 + DAY);
       assert.deepEqual(looked(), [false, false, false], 'nothing due before T0 + 40 days');
       await state.setSetting(a.id, inactivity(200), 'test');
-      await state.saveTransfer(b.id, { email: 'adsw36@acsw.example.com', status: 'cancelled', createdAt: T0, closedAt: T0 });
       await s.run(T0 + 2 * DAY);
-      assert.deepEqual(looked(), [true, true, false], 'the changed setting and the transfer record');
+      assert.deepEqual(looked(), [true, false, false], 'the changed setting');
       assert.equal((await state.getBookkeeping(a.id)).appliedPolicy.inactivityDays, 200, 'judged on the new setting');
       await s.run(T0 + 3 * DAY);
-      assert.deepEqual(looked(), [false, true, false], 'a transfer record is looked at at every pass');
+      assert.deepEqual(looked(), [false, false, false], 'judged on its new setting, skipped again');
       await withInjectedConfig({ account: { autoDeletion: { reminders: { minNoticeDays: 8 } } } }, async () => {
         await s.run(T0 + 4 * DAY);
         assert.deepEqual(looked(), [true, true, true], 'the settings changed: a full pass');
         await s.run(T0 + 5 * DAY);
-        assert.deepEqual(looked(), [false, true, false]);
+        assert.deepEqual(looked(), [false, false, false]);
       });
       await s.run(T0 + 6 * DAY);
       assert.deepEqual(looked(), [true, true, true], 'back to the previous settings: a full pass');
@@ -1709,7 +1718,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
           assert.deepEqual(varsOf(copy), varsOf(captured[0]), 'the same reminder');
         }
         assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent.map((x) => x.leadDays), [60]);
-        // A transfer's beneficiary (any case) is never copied (the held check comes at the send).
+        // An excluded address (any case) is never copied (the held check comes at the send).
         const { reminderCopyAddresses } = require('api-server/src/methods/helpers/autoDeletion.ts');
         const listed = await reminderCopyAddresses(u.id, primary, [proved.toUpperCase(), null]);
         assert.deepEqual(listed.sort(), [byOperator, other.username + '@acsw.example.com'].sort());

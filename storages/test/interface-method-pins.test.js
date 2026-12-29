@@ -34,7 +34,7 @@ import { validateManagedStorage } from '../interfaces/managedStorage/ManagedStor
 
 const PINS = {
   baseStorage: {
-    version: 5,
+    version: 4,
     exports: ['getTokensAtRest', 'getUserAccountStorage', 'getUsersLocalIndex', 'initStorageLayer'],
     interfaces: {
       AccessesStorage: [
@@ -117,7 +117,6 @@ const PINS = {
         'getPasswordHash',
         'init',
         'passwordExistsInHistory',
-        'rewriteAccountFieldValue',
         'setAccountField'
       ],
       UserStorage: [

@@ -106,7 +106,6 @@ const KEYS = {
   'account.autoDeletion.reminders.minNoticeDays': [L, OWNER],
   'account.autoDeletion.sweepIntervalMs': [R, OWNER],
   'account.autoDeletion.maxDeletionsPerPass': [L, OWNER],
-  'account.autoDeletion.transfer.claimWindowDays': [L, OWNER],
   'account.autoDeletion.suspension.graceDays': [L, OWNER],
   // Read before the store answers: through the boot cache ([PCB]).
   'integrity.isActive.events': [R, OWNER],

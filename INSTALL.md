@@ -305,11 +305,10 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
 ### The key root
 
 `auth.keyRoot` is the root of the keys this platform derives (HKDF, one label per purpose): those of stored access
-tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail,
-account-transfer identities and links, the hashed budget and challenge keys, the SMS destination counters, the
-telemetry credentials and the `mac` of the platform configuration's boot cache. A purpose with its own key set (`auth.accessTokensKey`,
-`services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`,
-`account.autoDeletion.transfer.identitySecretsKey`) uses that key instead.
+tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail, the
+hashed budget and challenge keys, the SMS destination counters, the telemetry credentials and the `mac` of the
+platform configuration's boot cache. A purpose with its own key set (`auth.accessTokensKey`,
+`services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`) uses that key instead.
 
 - The value is a string used as is (its UTF-8 bytes), never decoded; the same on every core; YAML only. It must
   differ from `auth.filesReadTokenSecret`, `cluster.peerKey` and the rqlite password.
@@ -320,8 +319,8 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   to show the state. Before upgrading a platform that has no `auth.keyRoot` yet, set it as below on the release it
   runs, restart, then upgrade.
 - New installs: the wizard generates it; a core that joins later receives it from the CA holder when it joins (the
-  answer to its join request, see `SINGLE-TO-MULTIPLE.md`), with the pinned TOTP and transfer-identity keys and
-  `auth.keyRootPrevious` when the CA holder has them. The bundle itself (version 8) carries none of them.
+  answer to its join request, see `SINGLE-TO-MULTIPLE.md`), with the pinned TOTP key and `auth.keyRootPrevious` when
+  the CA holder has them. The bundle itself (version 8) carries none of them.
 - Existing platforms: set `auth.keyRoot` to **the current value of `auth.adminAccessKey`** on every core and restart
   them. Every derived key stays exactly the same: nothing is migrated, no token, TOTP enrolment or ledger row changes,
   and backups restore as before. Then rotate `auth.adminAccessKey` (see "Rotating the admin key" in
@@ -349,35 +348,28 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
     setting, from `auth.keyRoot` or from `auth.adminAccessKey` (while `auth.keyRoot` is not set); for a dedicated key,
     whether it is `pinned` (equal to the key the root in effect derives) or "independent of the root in effect" (set by
     hand, or pinned from another root: expected after a change of root, otherwise a pin from another platform or root,
-    which makes TOTP codes fail, transfer identities read as absent and ledger rows unmatched); the key ids stored with
+    which makes TOTP codes fail and ledger rows unmatched); the key ids stored with
     the token and ledger rows; the check value of the root in effect and the state of the `key-root/check` row. With
     `--pin-file`, whether that file was made from the root this platform recorded and which of its settings are in
     effect. Exit code 2 when the root, or the pin file's root, is not the platform's.
-  - `node bin/keys.js pin --out <file> [--purposes totp,transfer-identity,erasure-ledger]`: writes to a new file
-    (mode 0600, never overwritten, never printed) the dedicated settings `services.mfa.methods.totp.secretsKey`,
-    `account.autoDeletion.transfer.identitySecretsKey` and `accountErasure.ledger.hmacKey`, set to the keys the root
-    derives today (all three by default; `--include-identity` is still accepted: with `--purposes` it adds the
-    identity key, alone it changes nothing). The file names
+  - `node bin/keys.js pin --out <file> [--purposes totp,erasure-ledger]`: writes to a new file
+    (mode 0600, never overwritten, never printed) the dedicated settings `services.mfa.methods.totp.secretsKey` and
+    `accountErasure.ledger.hmacKey`, set to the keys the root derives today. The file names
     the check value of the root it was made from.
     Copy the settings into the configuration file of every core (the same on every core; YAML only, like the other
     secrets; a core joined later receives them in its bootstrap bundle), restart,
     check that `status` shows them as `pinned` (`status --pin-file <file>` before applying them on another core), back
     them up with the other platform secrets (once the root has changed they are the only copy of these keys), then
-    delete the file. Nothing stored changes: the same ledger key id, the same TOTP and identity envelopes; a later
+    delete the file. Nothing stored changes: the same ledger key id, the same TOTP envelopes; a later
     change of the root no longer moves these keys, whose rows cannot be re-keyed (the ledger names erased accounts that
     are gone). A purpose that already has its dedicated key is left out. `pin` is refused unless the platform row
     records the root in effect; with `--unverified-root` it also runs when no core of this release has started yet (no
-    row: the keys are checked against nothing). New transfer claim and decline links are then made under a key derived
-    from the pinned identity key; the links mailed before the pin keep verifying once every core runs this release
-    (apply an identity pin only then: a core of an earlier release refuses them). They are checked against the key the
-    root derives only while the identity key equals the key the root derives (a pin): a new identity key of its own
-    (see the last point) takes the links mailed before off the root. Stored tokens cannot be pinned (a
+    row: the keys are checked against nothing). Stored tokens cannot be pinned (a
     dedicated `auth.accessTokensKey` derives other keys: set it and run `bin/access-tokens.js rekey`). A pin keeps the
     keys of the root it was made from: it prepares a change of root, it does not protect data from someone who knows
     that root (see the next point).
-  - `node bin/keys.js rekey-envelopes prepare | status | run | forget`: moves the stored TOTP secrets and
-    account-transfer identities to new keys of their own, without losing an enrolment or an identity (see "Moving the
-    TOTP secrets and transfer identities to keys of their own" below).
+  - `node bin/keys.js rekey-envelopes prepare | status | run | forget`: moves the stored TOTP secrets to a new key of
+    their own, without losing an enrolment (see "Moving the TOTP secrets to a key of their own" below).
 - Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It is
   changed only through a declared change (see "Changing the key root" below): a core started with another root
   refuses to start. Never edit the `key-root/check` row by hand (a row holding two roots without a valid declared
@@ -385,34 +377,30 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   store). `auth.keyRootPrevious` (SECRET, YAML only, empty by default) is the root the platform ran under before
   `auth.keyRoot`, a string used as is: set during a change of
   root, it lets a core under the new root read what is still under the previous one (platform secret rows, telemetry
-  headers, its boot cache, transfer links mailed before the pins). Once the platform row no longer records it (after
-  `finish`), only the transfer links are still read under it. It is refused without `auth.keyRoot`, equal to it,
+  headers, its boot cache). Once the platform row no longer records it (after `finish`), nothing is read under
+  it. It is refused without `auth.keyRoot`, equal to it,
   or a placeholder (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a
   warning (rotate it). A core whose `auth.keyRoot` is not a root the platform records refuses to start; when
   `auth.keyRootPrevious` holds the recorded root the message says to run `node bin/keys.js change-root begin` (or to
   put that value back in `auth.keyRoot`). One the platform does not record is warned about at start, by the tools,
-  by `bin/keys.js status` and by the `key-root` setup check (remove it once `bin/keys.js change-root status` shows no
-  account transfer waiting for its links mailed again). A core start on a platform that has not recorded its key root
+  by `bin/keys.js status` and by the `key-root` setup check (remove it). A core start on a platform that has not recorded its key root
   yet (no `key-root/check` row) is refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot`
   set to the root the data is under.
 - Each core start also writes a progress row, `key-root/core/<core id>` (`single` on a single core): the check value
   of the root it runs under, that of its `auth.keyRootPrevious` when the platform row records it (else none), its
   release and the time. Tools never write it. `bin/keys.js change-root` reads these rows to follow a change of root
-  core by core. During a change (and after it while the core holds `auth.keyRootPrevious`) its auto-deletion sweep
-  also writes `key-root/links/<core id>`: the account transfers still waiting for their links mailed again (once the
-  change is finished and the core no longer holds `auth.keyRootPrevious`, it marks that row as released). It also
-  writes `key-root/envelopes/<core id>`: the check values of the TOTP key and of the transfer-identity key in effect
-  at its start and the state of a re-key of each on that core (written by the start and by `bin/keys.js
-  rekey-envelopes` only). A start refuses a TOTP or transfer-identity key that changed without its former value in
-  `services.mfa.methods.totp.secretsKeyPrevious` or `account.autoDeletion.transfer.identitySecretsKeyPrevious`
-  (before, such a core started and every enrolled user's codes failed silently, every stored identity read as none),
-  and the removal of that setting before the re-key of that core is recorded done; the message gives the two ways out.
-  The other tools only warn about it.
+  core by core. Each core also has a row
+  `key-root/envelopes/<core id>`: the check value of the TOTP key in effect at its start and the state of a
+  re-key of the TOTP secrets on that core (written by the start and by `bin/keys.js rekey-envelopes` only). A start
+  refuses a TOTP key that changed without its former value in `services.mfa.methods.totp.secretsKeyPrevious` (before
+  this release such a core started and every enrolled user's codes failed silently), and the removal of that setting
+  before the re-key of that core is recorded done; the message gives the two ways out. The other tools only warn about
+  it.
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
-  (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey` and
-  `account.autoDeletion.transfer.identitySecretsKey` with `bin/keys.js rekey-envelopes` (no enrolment, identity nor
-  transfer link lost), `accountErasure.ledger.hmacKey`, and the telemetry credential rotated and stored again): the
-  procedure and its effects are in "Taking the stored data off an exposed root" in
+  (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey` with `bin/keys.js
+  rekey-envelopes` (no enrolment lost),
+  `accountErasure.ledger.hmacKey`, and the telemetry credential rotated and stored again): the procedure and its
+  effects are in "Taking the stored data off an exposed root" in
   [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#taking-the-stored-data-off-an-exposed-root). Or change the root
   itself, below.
 
@@ -421,11 +409,11 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
 A declared change moves the platform from the root in effect (R1) to a new one (R2), core by core, without stopping
 the platform. Three kinds of data, three ways:
 
-- **Frozen by the pins, before the change:** the erasure ledger and the account names of the administration trail
-  keep the keys R1 derives (their rows cannot be re-keyed); TOTP secrets and transfer identities too, unless they were
-  moved to keys of their own first ("Moving the TOTP secrets and transfer identities to keys of their own", below:
-  then they need no pin and leave R1 for good). The pins are required: `begin`, and every core under R2, refuse to run
-  without them (a purpose holding a key of its own passes as a pin does).
+- **Frozen by the pins, before the change:** the erasure ledger and the account names of the
+  administration trail keep the keys R1 derives (their rows cannot be re-keyed); TOTP secrets too, unless they were
+  moved to a key of their own first ("Moving the TOTP secrets to a key of their own", below: then they need no pin and
+  leave R1 for good). The pins are required: `begin`, and every core under R2, refuse to run without them (a purpose
+  holding a key of its own passes as a pin does).
 - **Per core, core stopped, at its switch:** stored tokens, session ids, access integrity values and the sealed
   credentials (`bin/access-tokens.js rekey --from-key-root-previous`), unless the core has its own
   `auth.accessTokensKey` (then its switch is a restart).
@@ -443,10 +431,9 @@ the platform. Three kinds of data, three ways:
   and those under R2 count apart, and a challenge or a code in flight across a core's switch is asked again.
 
 What it does not do: **the pinned keys stay those R1 derives**. After the change, tokens, platform secrets,
-telemetry credentials and the ephemeral keys are off R1; pinned TOTP secrets, transfer identities and ledger hashes
-are not. Whoever holds R1 and a copy of the data can still read those. TOTP secrets and transfer identities moved to
-keys of their own (before the change, recommended, or after it, from the pin) are off R1 too, and so are the transfer
-links (derived from the identity key). If R1 may have leaked together with the
+telemetry credentials and the ephemeral keys are off R1; pinned TOTP secrets and ledger hashes
+are not. Whoever holds R1 and a copy of the data can still read those. TOTP secrets moved to a key of their own
+(before the change, recommended, or after it, from the pin) are off R1 too. If R1 may have leaked together with the
 stores, also rotate the credentials themselves (mail, SMS, telemetry, sign-in providers) and consider revoking
 tokens: a change of root does not undo what was read.
 
@@ -455,9 +442,8 @@ Preparation, any time before:
 - P1. Every core on this release; `node bin/keys.js status` shows `match` on each (each start wrote its progress row).
 - P2. The pins: on one core `node bin/keys.js pin --out <file>`; copy the settings into every core's configuration,
   rolling restart; `status` shows the three purposes `pinned`. Back them up with the other secrets. Recommended
-  first: move the TOTP secrets and transfer identities to keys of their own ("Moving the TOTP secrets and transfer
-  identities to keys of their own", below); `pin` then leaves them out (already set), and the beneficiaries of open
-  transfers get their mail sent once more by that move only, not again at the change.
+  first: move the TOTP secrets to a key of their own ("Moving the TOTP secrets to a key of their own", below); `pin`
+  then leaves TOTP out (already set).
 - P3 (recommended, per core): give the core its own `auth.accessTokensKey` and run `bin/access-tokens.js rekey
   --previous-key-file <file>` once, core stopped. Its switch then needs no token step.
 
@@ -490,37 +476,11 @@ The change (a single core is the same with one core):
    while a platform secret row or the telemetry headers are still under R1.
 5. From `finish` on, the cores no longer read platform secret rows, telemetry headers nor their boot cache under
    R1 (from their next load of the platform configuration, at the latest their next start): a row someone seals
-   under R1 afterwards is not applied. `auth.keyRootPrevious` then only verifies the account-transfer links made
-   under R1. From `begin` on, each core's auto-deletion sweep mails once more, under the link key in effect (the one
-   the pinned identity key derives), the beneficiary mail of every open transfer whose links were made under another
-   key: the claim mail of an open or claimed transfer, the notice at setup of one not open yet (a record written by an
-   earlier release counts as made under R1). Once per transfer: the re-sends of day 30 and 60 and the claim window
-   are unchanged. It goes on after `finish` while the core still holds `auth.keyRootPrevious`, and `change-root
-   status` (and the output of `finish`) shows, per core, the transfers still waiting for it. Each count is that of
-   the core's last sweep pass: the first pass comes about 10 minutes after the core starts, then one every
-   `account.autoDeletion.sweepIntervalMs` (6 hours by default); a count made before the core's last start (under
-   its former configuration, or during an earlier change) is not counted: status shows "no sweep pass since its
-   last start". Wait for a pass made after each core's last restart. A count is also judged against the times
-   `begin` and `finish` recorded, taken from the clock of the host where they ran, so keep the clocks of the cores
-   and of that host in sync (NTP): a core whose clock is behind shows no counted pass for that long. On every core:
-   remove `auth.keyRootPrevious`
-   once `change-root status` shows every core with 0 waiting and says "the case now", then restart when convenient
-   (`finish` does not wait for it). Status names what keeps that from being true: a core with no pass since its
-   last start (a warning), a core without the pinned identity key (it cannot mail links again: its link key comes
-   from the root, so every live link there depends on R1), a core in a dry run (`account.autoDeletion.dryRun`:
-   it counts, mails nothing), accounts a pass did not get through (an error, or a change meanwhile: retried at the
-   next pass), and transfers whose mail kind is switched off (`services.email.sendAccountTransferClaim`,
-   `sendAccountTransferNamed`: switch it on for the renewal). A core with the auto-deletion off counts as done (no
-   transfer runs and a claim is refused while it is off); a transfer still open there when the feature is switched
-   on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A core where
-   `auth.keyRootPrevious` is removed while its last count still had transfers waiting keeps them in status ("were still
-   waiting when it was removed", never done) and logs a warning: they are not mailed again, and a link made under the
-   removed root no longer verifies (after an aborted change, one made under the root in effect still does). After a
-   later change, the release a core wrote for an earlier one is not counted. A recipient the mail server
-   refuses is tried again a day later; a mail that did not go out (transport down, no template, kind off) at the
-   next pass. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
-   under it: a restore of the platform store from before the change needs it (then configuration with
-   `auth.keyRootPrevious`, `begin`, `secrets rekey`, `finish` again).
+   under R1 afterwards is not applied, and no core uses `auth.keyRootPrevious` any more. On every core: remove
+   `auth.keyRootPrevious`, then restart when convenient (`finish` does not wait for it). Rotate
+   `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made under it: a restore of the platform
+   store from before the change needs it (then configuration with `auth.keyRootPrevious`, `begin`, `secrets rekey`,
+   `finish` again).
 
 `node bin/keys.js change-root abort`, run with `auth.keyRoot: R1` and `auth.keyRootPrevious: R2`, abandons a change:
 the same conditions mirrored (every core back under R1: a switched core is stopped, given that configuration, its
@@ -552,86 +512,57 @@ Rollback: a core is rolled back to an earlier release only under R1 (switch it b
 pins (an earlier release does not refuse a start without them: keep them in its configuration); a release before
 that cannot run on the platform any more.
 
-### Moving the TOTP secrets and transfer identities to keys of their own
+### Moving the TOTP secrets to a key of their own
 
-Two purposes keep values the core must open again, stored sealed (AES-256-GCM): the TOTP secrets of enrolled users
-(purpose `totp`, under `services.mfa.methods.totp.secretsKey`, else the key the root derives) and the name and date
-of birth of account-transfer beneficiaries (purpose `transfer-identity`, under
-`account.autoDeletion.transfer.identitySecretsKey`, else the key the root derives; each identity is bound to its
-account id). `bin/keys.js rekey-envelopes` moves either, or both, to a new random key of their own, core running,
-without losing an enrolment or an identity: each value is opened under the former key and sealed under the new one
-inside the tool's process, on the core's host; the clear value is never written nor printed. Use it as a preparation
-of a change of the key root (these purposes then need no pin and leave the former root for good), on a platform that
-already changed its root (to take them off the pins of the former root), or to take them off a root or a key believed
-exposed without changing the root. It does not touch the erasure ledger: its rows are keyed hashes of erased
-accounts and cannot be moved (its pin stays for good).
+The TOTP secrets of enrolled users are stored sealed (AES-256-GCM) under the TOTP key: the dedicated
+`services.mfa.methods.totp.secretsKey`, else the key the root derives. `bin/keys.js rekey-envelopes` moves them to a
+new random key of their own, core running, without losing an enrolment: each secret is opened under the former key
+and sealed under the new one inside the tool's process, on the core's host; the clear secret is never written nor
+printed. Use it as a preparation of a change of the key root (TOTP then
+needs no pin and leaves the former root for good), on a platform that already changed its root (to take TOTP off the
+pin of the former root), or to take TOTP off a root or a key believed exposed without changing the root. It does not
+touch the erasure ledger: its rows are keyed hashes of erased accounts and cannot be moved (its pin stays for good).
 
-`services.mfa.methods.totp.secretsKeyPrevious` and `account.autoDeletion.transfer.identitySecretsKeyPrevious`
-(SECRET, YAML only, platform-wide, empty by default; base64 of 32 bytes) hold the former key of their purpose while
-its values move: a core reads each value under the key in effect, then under the previous one, and always writes
-under the key in effect. Each is refused without its sibling (`secretsKey`, `identitySecretsKey`: the target must be
-a key of its own), equal to it, or of another length. The claim and decline links of account transfers are derived
-from the identity key, so a new identity key is also a new link key: while `identitySecretsKeyPrevious` is set, a
-link made under the former link key still verifies, and each core's auto-deletion sweep sends the beneficiary of
-every open transfer its mail once more with links under the new link key (the claim mail of an open or claimed
-transfer, the notice at setup of one not open yet; once per transfer, the re-sends of day 30 and 60 and the claim
-window unchanged; as after a change of the key root, see "Changing the key root", step 5). This also takes the links
-off the root: with an identity key pinned from a root, whoever holds that root and a copy of a transfer record could
-make a valid claim link. The procedure (`--purposes totp` or `--purposes transfer-identity` to move one only):
+`services.mfa.methods.totp.secretsKeyPrevious` (SECRET, YAML only, platform-wide, empty by default; base64 of 32
+bytes) holds the former key while the secrets move: a core reads each secret under the key in effect, then under the
+previous one, and always writes under the key in effect. It is refused without `secretsKey` (the target must be a key
+of its own), equal to it, or of another length. The procedure:
 
 1. Every core on this release. On one core: `node bin/keys.js rekey-envelopes prepare --out <file>`. It writes to a
-   new file (mode 0600, never printed), per purpose, its setting with a new random key and its `...Previous` setting
-   with the key in effect today (its dedicated value, or the key the root derives), and names their check values (not
-   keys). It is refused while the `...Previous` setting of a purpose asked for is set (one re-key at a time per
-   purpose) and unless the platform row records the root in effect. Do not change the TOTP or identity key (nor the
-   root they are derived from) in the restart that brings this release: its first start records the keys it finds as
-   the ones the values are under, and is not refused then.
-2. Copy the settings into every core's configuration, the same on every core, and restart the cores in any order.
-   From its restart a core reads under both keys and writes new values under the new key; its start records the
+   new file (mode 0600, never printed) `secretsKey` with a new random key and `secretsKeyPrevious` with the key in
+   effect today (its dedicated value, or the key the root derives), and names their check values (not keys). It is
+   refused while `secretsKeyPrevious` is set (one re-key at a time) and unless the platform row records the root in
+   effect. Do not change the TOTP key (nor the root it is derived from) in the restart that brings this release: its
+   first start records the key it finds as the one the secrets are under, and is not refused then.
+2. Copy both settings into every core's configuration, the same on every core, and restart the cores in any order.
+   From its restart a core reads under both keys and writes new enrolments under the new key; its start records the
    re-key as open in `key-root/envelopes/<core id>` (`bin/keys.js status` and the `key-root` setup check show it).
-   No core reads another core's TOTP secrets or identities, so the cores need no order. A core added to the platform
-   while a re-key is open gets both settings by hand too, before its first start (its bootstrap bundle carries the key
-   in effect only; set later, its start warns that no re-key is recorded under the previous key there, which can be
-   ignored until step 5): without the `...Previous` identity setting its sweep never reports, and step 4 never reads
-   the identities as done.
 3. On every core: `node bin/keys.js rekey-envelopes run --dry-run`, then `run` (any time, core running; run it again
-   at will, the rows already moved are skipped; without `--purposes` it moves the purposes whose `...Previous`
-   setting is set). Each value found under the previous key is sealed under the new one, opened again before it is
-   written, and written only if the stored value is still the one read (a re-enrolment, an identity given again
-   meanwhile is kept); only that value changes (the replay guard and the recovery codes do not; an identity keeps its
-   time and author, no version is added). Then it counts what is left and records the re-key done on that core when
-   nothing is left. A sign-in in progress when its TOTP row moves (password given, code not yet) is started again
-   ("enrolment changed", sign in again), for as long as a pending sign-in lives (`services.mfa.sessions.ttlSeconds`);
-   a code checked at that instant is refused once. Every run but a dry run is recorded in the trail, also one that
-   moved nothing.
-4. `node bin/keys.js rekey-envelopes status` on any core: per purpose, this core's values under each key, those
-   opening under neither (listed by account id, exit code 2), each core's state, and whether the `...Previous` setting
-   "can be removed from every core: the case now". Rows opening under neither key, once accepted with `run
-   --accept-unopened`, are still listed (exit code 2) but do not hold the removal: the previous key does not open them
-   either. For the identities it also waits for the links: every core must report, from a sweep pass made after its
-   last start, no open transfer still waiting for its mail sent once more (the first pass comes about 10 minutes after
-   a start, then one every `account.autoDeletion.sweepIntervalMs`; a core with the auto-deletion off counts as done).
-5. Remove the `...Previous` settings from every core, restart when convenient: from then on a link made under the
-   former link key no longer verifies, and nothing mails a transfer still waiting for its links again (a claim mail's
-   re-sends of day 30 and 60 carry links under the key in effect): the `status` sentence of step 4 is the only check
-   before this step. A core whose last sweep count still found transfers waiting says so in its log at its first pass
-   after the removal. Back the new keys up with the other secrets; archive the former keys offline with the backups
-   made under them, then delete the prepare file. Remove the previous key before the next re-key of the same purpose
-   (`prepare` refuses while it is set): a hand edit that chains a third key drops the links made under the first one.
+   at will, the rows already moved are skipped). Each secret found under the previous key is sealed under the new one,
+   opened again before it is written, and written only if the stored value is still the one read (a re-enrolment
+   meanwhile is kept); only that value changes (the replay guard and the recovery codes do not). Then it counts what
+   is left and records the re-key done on that core when nothing is left. A sign-in in progress when its row moves
+   (password given, code not yet) is started again ("enrolment changed", sign in again), for as long as a pending
+   sign-in lives (`services.mfa.sessions.ttlSeconds`); a code checked at that instant is refused once. Every run but a
+   dry run is recorded in the trail, also one that moved nothing.
+4. `node bin/keys.js rekey-envelopes status` on any core: this core's secrets under each key, those opening under
+   neither (listed by account id, exit code 2), each core's state, and whether `secretsKeyPrevious` "can be removed
+   from every core: the case now". Rows opening under neither key, once accepted with `run --accept-unopened`, are
+   still listed (exit code 2) but do not hold the removal: the previous key does not open them either.
+5. Remove `secretsKeyPrevious` from every core, restart when convenient. Back the new key up with the other secrets;
+   archive the former key offline with the backups made under it, then delete the prepare file.
 
-A core start refuses a `...Previous` setting removed before its re-key is recorded done ("put the former key back
-... and run `rekey-envelopes run`"), a TOTP or identity key changed without its former value in its `...Previous`
-setting (the values stored on that core would not open), and, while a re-key is open, any key replacement but the way
-back to the key it started from (another key would leave the rows still under that one unreadable). A row that opens
-under neither key (damaged, or sealed under a key nobody holds) is left as it is and listed; `run --accept-unopened`
-records the re-key done with them (counted). For a key that was replaced and whose former value is lost, `node
-bin/keys.js rekey-envelopes forget --purpose totp` (or `--purpose transfer-identity`) counts the values of that core
-that do not open under the key in effect and, with `--yes`, records that key as the key of the purpose on the core:
-those TOTP users sign in with a recovery code and enrol again; those identities read as none (the mails name the
-beneficiary by address only until the holder gives the name again), and the links mailed under the former link key
-no longer verify. With the `...Previous` setting in the configuration (a re-key in progress), the values it opens
-are named apart, since `run` moves them without loss, and `forget` refuses to record them as lost unless
-`--lose-previous` is added. Accounts that cannot be read (a damaged account file, a
+A core start refuses `secretsKeyPrevious` removed before its re-key is recorded done ("put the former key back ...
+and run `rekey-envelopes run`"), a TOTP key changed without its former value in `secretsKeyPrevious` (the secrets
+stored on that core would not open), and, while a re-key is open, any key replacement but the way back to the key it
+started from (another key would leave the rows still under that one unreadable). A row that opens under neither
+key (damaged, or sealed under a key nobody holds) is left as it is and listed; `run --accept-unopened` records the
+re-key done with them (counted). For a key that was
+replaced and whose former value is lost, `node bin/keys.js rekey-envelopes forget --purpose totp` counts the secrets
+of that core that do not open under the key in effect and, with `--yes`, records that key as the TOTP key of the
+core: those users sign in with a recovery code and enrol again. With `secretsKeyPrevious` in the configuration (a
+re-key in progress), the secrets it opens are named apart, since `run` moves them without loss, and `forget` refuses
+to record them as lost unless `--lose-previous` is added. Accounts that cannot be read (a damaged account file, a
 storage error) are listed and recorded as not read, so `forget` always lets the core start. The core refused at its
 start has stopped its rqlited as it exited: on a core that spawns its own (`storages.engines.rqlite.external` not
 set), `bin/keys.js rekey-envelopes` starts it for the command when nothing answers at `storages.engines.rqlite.url`
@@ -645,25 +576,21 @@ core cannot open). It also refuses on a core that never completed a start (no Ra
 left pending): start the core first. On a multi-core node, the rqlited it starts takes part in the platform's cluster
 for the command. The other `bin/keys.js` commands never start it: they fail when the store does not answer. `run`
 and `forget` are recorded in the platform trail (`admin.cli.keys.envelopesRekeyed`: the check values of the two keys
-and counts, never a key, a secret, an identity nor an account id); exit code 2 when refused or not done, 3 when done
-but its record could not be written.
+and counts, never a key, a secret nor an account id); exit code 2 when refused or not done, 3 when done but its record
+could not be written.
 
-A backup made before the re-key holds the values under the former key. `bin/backup.js --restore` run with the
-`...Previous` setting set seals them under the key in effect as it imports them (an identity restored under another
-account id is also bound to that id); without it, a value that opens under neither key is restored as it is and
-named in the log (that TOTP user signs in with a recovery code and enrols again; that identity reads as none): set
-the key the backup was made under in the `...Previous` setting and restore again. Keep each former key as long as a
+A backup made before the re-key holds the secrets under the former key. `bin/backup.js --restore` run with
+`secretsKeyPrevious` set seals them under the key in effect as it imports them; without it, a secret that opens under
+neither key is restored as it is and named in the log (that user signs in with a recovery code and enrols again):
+set the key the backup was made under in `secretsKeyPrevious` and restore again. Keep each former key as long as a
 backup made under it is kept.
 
-Before or after a change of the key root, not during one: the pins rule accepts a TOTP or identity key of its own as
-it accepts a pin, and `pin` leaves it out ("already set"). Done before the change, the beneficiaries of open
-transfers get one mail (from this move), not a second one at the change. A re-key does not undo what someone holding
-the former key and a copy of the data already read: only a new enrolment of each user cures that for TOTP. Rollback:
-an earlier release reads each purpose under the key in its `secretsKey` / `identitySecretsKey` and ignores the
-`...Previous` settings: roll back before step 2 or once every core's `run` is done (with the new keys in place), or
-go back the other way first (swap the two values on every core, restart, `run`). An earlier release also does not
-verify a link made under the former link key, nor mail it again: roll back once `rekey-envelopes status` shows no
-transfer waiting for its links, or accept that those links stop working until the re-sends of day 30 and 60.
+Before or after a change of the key root, not during one: the pins rule accepts a TOTP key of its own as it accepts a
+pin, and `pin` leaves it out ("already set"). A re-key does not undo what someone holding the former key and a copy
+of the data already read: only a new enrolment of each user cures that. Rollback: an earlier release reads the
+secrets under the key in its `secretsKey` and ignores `secretsKeyPrevious`: roll back before step 2 or once every
+core's `run` is done (with the new key in place), or go back the other way first (swap the two values on every core,
+restart, `run`).
 
 ### The erasure ledger key
 
@@ -1092,7 +1019,7 @@ warning; set it to `true` explicitly and the page URL becomes required at boot.
 
 Each mail has its own switch, `services.email.send<Mail>` (`sendWelcome`,
 `sendResetPassword`, `sendVerifyEmail`, `sendMfaChange`, `sendExternalIdReleased`,
-`sendOauthReviewDecision`, the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
+`sendOauthReviewDecision` and the `sendAccountDeletion...` ones), all `true` by
 default; `services.email.enabled: false` turns every mail off whatever they say.
 The list with each mail's meaning is in `config/default-config.yml`. Earlier
 releases kept the switches as sub-keys of `services.email.enabled`: a
@@ -1139,7 +1066,7 @@ template in the default language (neither stored nor shipped) fails at every
 send; the core says so at start.
 
 **Templates that carry a one-time secret.** The password reset, address
-verification, welcome, registration code and account transfer (named, claim) mails
+verification, welcome and registration code mails
 hand a secret to the account holder. Through the admin API, their templates (under
 the configured and the default names) and any template that prints a secret
 variable are written or removed only by an administrator holding `config:security`
@@ -1168,9 +1095,7 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   a slip, not a full list of the domains where others get names. List `*.domain` only
   for a domain whose every name is yours: it allows every host one label under it,
   literal links included, and the label `USERNAME` gives is chosen by the account
-  holder. The account-transfer mails go to a beneficiary with the holder's name in
-  such a host: under `dns.domain` the platform answers that host, under another
-  domain it is safe only if no user can get `<their username>.<domain>` there. An
+  holder. An
   administrator holding `dns:write` (`operator`) can create a host under
   `dns.domain`: review what an `owner` links to there;
 - a templated address is an `href` of an `a` or a `src` of an `img` written as a
@@ -1189,8 +1114,8 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   forms above;
 - a variable the mail is not given prints `undefined` in a templated address.
   `USERNAME` is given to every mail of an account (welcome, email verification,
-  password reset, MFA change, external id release, auto-deletion and transfer
-  mails, OAuth review decision) and not to the email-challenge one (no account
+  password reset, MFA change, external id release, auto-deletion mails, OAuth
+  review decision) and not to the email-challenge one (no account
   exists yet when it is sent). A test mail (`send-test`) gives `USERNAME` the fixed
   name `sample`, which no account can take, and `EMAIL` the recipient's address.
 
