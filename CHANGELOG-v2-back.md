@@ -6,8 +6,16 @@
 
 - Every CI job (`actions/setup-node`) and the Docker base image (`node:24-trixie-slim`, digest of
   `node:24.24.0-trixie-slim`) move from Node 24.22.3 to 24.24.0 together; the boot warning (`bin/master.js`)
-  and the `bin/check-config.js` warning now fire below 24.24.0. The image scan no longer reports the four
-  High Node findings of 24.22.3 (CVE-2026-143941, CVE-2026-143942, CVE-2026-143943, CVE-2026-143948).
+  and the `bin/check-config.js` warning now fire below 24.24.0. The image scan no longer reports any of the 16
+  Node findings of 24.22.3, among them the four High ones (CVE-2026-143941, CVE-2026-143942, CVE-2026-143943,
+  CVE-2026-143948).
+
+### Dependency: node-forge 1.5.0
+
+`node-forge` 1.4.4 to 1.5.0 (direct dependency and through `acme-client`): GHSA-9qhm-wq3j-j774 (high, `forge.http`
+host name check ignores subjectAltName), GHSA-8vcw-c7rf-mfwq and GHSA-cr65-7wx4-q5vw (low, X.509 name constraints).
+None is reachable here: the core uses node-forge only to create the self-signed placeholder certificate
+(`forge.pki`), never `forge.http` nor name-constraint checks. Bumped so the image carries no known advisory.
 
 ### Background passes: no longer a walk over every account (issue 186)
 

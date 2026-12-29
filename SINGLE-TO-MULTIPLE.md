@@ -284,8 +284,8 @@ Each core's Raft identity is a node certificate from the cluster CA for a key ge
    Then check it: `bin/check-config.js` on that core (as root or as the server's user) reports `cluster.ca.path: ... cannot read the cluster CA` as a problem while the server's user cannot read it, and the CA holder logs the same line as an error at each start. Otherwise the CA holder signs nothing: the other cores' renewals get `503 ca-unavailable` or find no CA holder (`[node-cert] renewal failed` in their logs), a joining core gets `503 ca-unavailable`, and no core replaces its one-year certificate. (`new-core`, `reissue-cert` and `init-ca-holder`, run as root, hand the directory over the same way, to the owner of the directory of `cluster.tokens.path`.)
 3. The `openssl` command must be on every core: each one creates its own keys and certificate requests with it (the Docker image ships it).
 4. Each core joined by an earlier release replaces its key and certificate at its first start on this release; the new certificate lives `cluster.ca.nodeCertDays`. Check `GET /system/admin/cores`: every `nodeCertNotAfter` within that lifetime.
-4. The one-year certificates issued before stay valid until their end. To close that window sooner, rotate the cluster CA once every core has renewed (step 7 of [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)).
-5. Back up `node-certs.json` and the token store (the directory of `cluster.tokens.path`) with the CA directory from now on.
+5. The one-year certificates issued before stay valid until their end. To close that window sooner, rotate the cluster CA once every core has renewed (step 7 of [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)).
+6. Back up `node-certs.json` and the token store (the directory of `cluster.tokens.path`) with the CA directory from now on.
 
 New cores join with a bundle of version 8 only (`new-core` writes no other), so they run this release or a later one.
 
