@@ -98,6 +98,14 @@ const dataStore = ds.createDataStore({
 
   async listUsersWithLapsedEvents (userIds: string[], type: string, now: number): Promise<string[]> {
     return await userEvents._usersWithLapsed(userIds, type, now);
+  },
+
+  async listUsersWithDeletionsBefore (userIds: string[], before: number): Promise<string[]> {
+    return await userEvents._usersWithDeletionsBefore(userIds, before);
+  },
+
+  async removeDeletionsBefore (userId: string, before: number, limit: number): Promise<{ records: number; versions: number }> {
+    return await userEvents._removeDeletionsBefore(userId, before, limit);
   }
 });
 

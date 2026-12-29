@@ -56,6 +56,36 @@
   an accept's `accessName`) made that relationship's accept fail on the requester's side. An update that keeps an
   access's stored name passes; accesses already stored under such names are untouched.
 
+### Event deletion records: an opt-in retention
+
+- New: `versioning.deletionRecords.retentionDays` (default 0: kept until the account is deleted, as before; a whole
+  number of days from 0 to 36500). Above 0, the event deletion records (what `events.get` with `modifiedSince` and
+  `includeDeletions` returns in `eventDeletions`) deleted more than that many days ago are removed, with the event's
+  earlier versions and the files a record still has attached (`versioning.deletionMode: keep-everything` keeps them).
+  A pass runs once a day on each core, in the worker that runs the account auto-deletion sweep, after a sweep pass
+  (the first sweep pass after a start runs one; one that stopped at its limit of 100,000 records or left an account
+  is followed by another at the next sweep pass), and logs `[event-deletions-purge] removed N event deletion
+  record(s) older than D day(s) ...` when it removed something. Accounts under erasure are left to it; only the local
+  store is purged (the managed store keeps its own).
+- Sync clients: a client syncing with a `modifiedSince` older than the retention no longer learns of the deletions
+  past it, and must read its data again in full. The id of a removed record is free again: an offline client that
+  retries an old `events.create` with its own id re-creates the event (while the record is kept: 409). With the
+  default 0 nothing changes.
+- Turning it on or shortening it is a line of each core's files. A row of the platform store (a data policy key next
+  to `versioning.deletionMode`, written by the owner with a recent second factor, `config:security`, read at each
+  pass) only keeps the records at least as long as a core's own value, 0 being forever: it may lengthen the
+  retention or turn the purge off. A write that would shorten it on the core it goes through is refused (409
+  `platform-config-lengthen-only`, `bin/platform-config.js set` too unless `--force`); a core whose files keep them
+  longer does not load such a row. In the files, a value that is not a whole number of days from 0 to 36500 refuses
+  the boot.
+- Interactions: the audit trail of the deletions is untouched (it records the `events.delete` call, not the record);
+  a backup restored after a pass brings the records it holds back, and the next pass removes them again. Series
+  points whose drop at `events.delete` was missed (the HF server down) are not dropped by the purge: a series event
+  created later at the same id shows them. Cached previews are checked against their attachment and never shown for
+  a new event at the same id. The relationship records of the CMC plugin are found at any of their ids, also when a
+  deletion record at a lower id was removed.
+- Docs: INSTALL.md (data policy keys), `config/default-config.yml`, the install wizard's appendix.
+
 ### Let's Encrypt: rotating the at-rest key
 
 - New: `letsEncrypt.atRestKeyPrevious` (optional, empty by default; a secret like `letsEncrypt.atRestKey`: base64 of

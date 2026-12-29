@@ -292,8 +292,19 @@ describe('[PLCS] platform configuration schema', function () {
       // The keys read before the store answers, where a boot cache is ([PCK22]); the account quotas where the data store counts them ([PCK20]).
       SCHEMA[key].early === true || /^limits\.(account|fields|accesses|events)\./.test(key) ||
       // The adapter routes, where this core's files give one of the row's routes an upstream ([PSR6]).
-      key === 'adapterRoutes';
+      key === 'adapterRoutes' ||
+      // The event deletion records' retention: kept at least as long as this core's files ([PDX8B]).
+      key === 'versioning.deletionRecords.retentionDays';
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
+    // A row of the event deletion records' retention: 0 always; more than 0 only at least as long as the files (0 forever).
+    const retention = SCHEMA['versioning.deletionRecords.retentionDays'];
+    const files = (local) => ({ get: () => { throw new Error('reads the local value only'); }, getLocal: (p) => p === 'versioning:deletionRecords:retentionDays' ? local : undefined });
+    assert.equal(retention.lengthenOnlyLocal, true);
+    assert.equal(retention.localCheck(files(0), 0), null);
+    assert.match(retention.localCheck(files(0), 30), /forever/);
+    assert.match(retention.localCheck(files(undefined), 30), /forever/);
+    assert.match(retention.localCheck(files(30), 10), /at least as long/);
+    for (const ok of [30, 60, 0]) assert.equal(retention.localCheck(files(30), ok), null, String(ok));
     // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
     for (const [key, d] of Object.entries(SCHEMA)) {
       if (key.endsWith('.scopeTemplate')) assert.equal(d.localCheck(reader(''), 'any:token'), null, key);
