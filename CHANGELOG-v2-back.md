@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Event deletion records retention (`versioning.deletionRecords.retentionDays`)
+
+- `business/src/events/deletionRecordsPurge.ts` (new): `purgeEventDeletionRecords` (accounts asked about 1,000 at a
+  time, records removed 500 per call, at most 100,000 per pass), `readEventDeletionRetentionDays`,
+  `eventDeletionRetentionProblems` (boot check `checkEventDeletionRecordsRetention` in `config-validation.js`).
+- `api-server/src/methods/helpers/eventDeletionsPurge.ts` (new): `purgeEventDeletionRecordsPass`, last in the chain of
+  passes after each sweep pass (`autoDeletionSweep.ts`, under `runMaintenance`), at most once a day per process (in
+  memory), the accounts from `cmcLoopUserIds` (erasures left out).
+- Local data store, optional (feature-detected): `listUsersWithDeletionsBefore(userIds, before)` and
+  `removeDeletionsBefore(userId, before, limit)`, through `Mall.usersWithLocalDeletionsBefore` and
+  `Mall.removeLocalDeletionsBefore` (null when the store lacks them). PostgreSQL: one `EXISTS` per account on the
+  partial index `idx_event_deleted`, then the records `DELETE ... RETURNING` and their version rows in one
+  transaction. SQLite: one read per account file (none created for an account without one), the removal in one
+  immediate transaction; the access / action terms table is not refilled (the user events store never reads it).
+  The attached files of a record go before its rows. No schema change, no migration.
+- Platform config: `versioning.deletionRecords.retentionDays` (`DATA`, `INT(0, 36500)`, guarded), in the gitops
+  lockdown profile's read-only keys.
+- Tests: `[EDP1]`-`[EDP7]` (both engines), `[EDR1]`-`[EDR6]`, `[PCD1]`/`[PCD2]` updated.
+
 ### Background passes: no longer a walk over every account (issue 186)
 
 Measured on a core of 36,727 accounts: each auto-deletion sweep pass ran about 73,000 statements (two per account)

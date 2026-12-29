@@ -836,7 +836,17 @@ node bin/platform-config.js seed
 - Data policy keys read when the workers start (`appliesAt: restart`): `uploads.*`, `accessTracking.isActive` (fully
   after the restart; the sign-in recording and the auto-deletion triggers follow the row at once),
   `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others apply at once (`versioning.*`
-  to the next update or deletion, `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
+  to the next update or deletion, `versioning.deletionRecords.retentionDays` to the next pass of its purge,
+  `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
+- `versioning.deletionRecords.retentionDays` (default 0, kept until the account is deleted; at most 36500): the event
+  deletion records (what `events.get` with `modifiedSince` and `includeDeletions` returns to syncing clients) deleted
+  more than that many days ago are removed, with the event's earlier versions and the files a record still has
+  attached (`keep-everything`), by a pass once a day in the worker that runs the account auto-deletion sweep (after a
+  sweep pass; the first one after a start runs it). It logs `[event-deletions-purge] removed N event deletion
+  record(s) ...` when it removed something. A client syncing with a `modifiedSince` older than the retention misses
+  those deletions and must read its data again in full. Only the local store is purged (not the managed store); a
+  backup restored later brings its records back, and the next pass removes them again. A value the boot cannot read
+  as a number of days refuses the boot.
   A webhooks service run on its own (`webhooks.inProcess: false`) reads its files only.
 - `accountErasure.ledger.retentionDays` in the store only lengthens the retention: a write that lowers the row in
   force, or deletes it, is refused (409 `platform-config-lengthen-only`, the API and the portal alike;

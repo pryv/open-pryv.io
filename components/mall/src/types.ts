@@ -40,6 +40,10 @@ export type DataStore = {
   getLocalSizes?: (userId: string, caps: EventSizeCaps) => Promise<EventSizes>;
   /** The same (see `Mall.usersWithLapsedLocalEvents`). */
   listUsersWithLapsedEvents?: (userIds: string[], type: string, now: number) => Promise<string[]>;
+  /** The same (see `Mall.usersWithLocalDeletionsBefore`). */
+  listUsersWithDeletionsBefore?: (userIds: string[], before: number) => Promise<string[]>;
+  /** The same (see `Mall.removeLocalDeletionsBefore`). */
+  removeDeletionsBefore?: (userId: string, before: number, limit: number) => Promise<{ records: number; versions: number }>;
   /** Capability announcement (content-query support, …): see
    *  pryv-datastore's DataStore.supports. */
   supports?: () => StoreSupports;
@@ -147,5 +151,7 @@ export interface Mall {
   countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number>;
   localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes>;
   usersWithLapsedLocalEvents (userIds: string[], type: string, now: number): Promise<string[] | null>;
+  usersWithLocalDeletionsBefore (userIds: string[], before: number): Promise<string[] | null>;
+  removeLocalDeletionsBefore (userId: string, before: number, limit: number): Promise<{ records: number; versions: number } | null>;
   newTransaction (): Promise<MallTransactionLike>;
 }

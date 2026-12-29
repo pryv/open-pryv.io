@@ -849,6 +849,40 @@ UserDatabase.prototype.hasLapsedEvents = function (this: UserDatabaseInstance, t
   return row != null;
 };
 
+/** Whether a deletion record was deleted before `before` (pryv seconds), on the index of `deleted`. */
+UserDatabase.prototype.hasDeletionsBefore = function (this: UserDatabaseInstance, before: number): boolean {
+  const row = this.db.prepare('SELECT 1 AS one FROM events WHERE headId IS NULL AND deleted IS NOT NULL AND deleted < ? LIMIT 1').get(before);
+  return row != null;
+};
+
+/** The oldest deletion records deleted before `before`, at most `limit`: their id, and whether files are still attached. */
+UserDatabase.prototype.getDeletionsBefore = function (this: UserDatabaseInstance, before: number, limit: number): Array<{ id: string, hasAttachments: boolean }> {
+  const rows = this.db.prepare('SELECT eventid, CASE WHEN attachments IS NULL THEN 0 ELSE json_array_length(attachments) END AS files FROM events ' +
+    'WHERE headId IS NULL AND deleted IS NOT NULL AND deleted < ? ORDER BY deleted ASC, rowid ASC LIMIT ?').all(before, limit) as Array<{ eventid: string, files: number }>;
+  return rows.map((row) => ({ id: row.eventid, hasAttachments: row.files > 0 }));
+};
+
+/**
+ * Removes the deletion records of `ids` still deleted before `before`, and
+ * the version rows of those, in one write transaction. The access / action
+ * terms table is left as it is: the user events store never reads it.
+ */
+UserDatabase.prototype.removeDeletions = async function (this: UserDatabaseInstance, ids: string[], before: number): Promise<{ records: number, versions: number }> {
+  let removed = { records: 0, versions: 0 };
+  const run = this.db.transaction(() => {
+    const inIds = `(${ids.map(() => '?').join(', ')})`;
+    const gone = (this.db.prepare(`SELECT eventid FROM events WHERE eventid IN ${inIds} AND headId IS NULL AND deleted IS NOT NULL AND deleted < ?`)
+      .all(...ids, before) as Array<{ eventid: string }>).map((row) => row.eventid);
+    if (gone.length === 0) return { records: 0, versions: 0 };
+    const inGone = `(${gone.map(() => '?').join(', ')})`;
+    const records = this.db.prepare(`DELETE FROM events WHERE headId IS NULL AND eventid IN ${inGone}`).run(...gone).changes;
+    const versions = this.db.prepare(`DELETE FROM events WHERE headId IN ${inGone}`).run(...gone).changes;
+    return { records, versions };
+  });
+  await concurrentSafeWrite.execute(() => { removed = run.immediate(); });
+  return removed;
+};
+
 /** Field sizes of the live events, against `caps` (bytes of the stored text; attachments counted). */
 UserDatabase.prototype.eventSizes = function (this: UserDatabaseInstance, caps: EventSizeCaps): EventSizes {
   const measures = {

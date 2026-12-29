@@ -325,6 +325,18 @@ function checkAccountTrailsRetention (config, problems) {
 }
 
 /**
+ * `versioning.deletionRecords.retentionDays`: a number of days from 0 (never
+ * purge) to 36500. Refused at boot rather than skipped by the purge: a
+ * retention the operator set must not be silently dropped.
+ */
+function checkEventDeletionRecordsRetention (config, problems) {
+  const { eventDeletionRetentionProblems } = require('../../components/business/src/events/deletionRecordsPurge.ts');
+  for (const p of eventDeletionRetentionProblems(config)) {
+    problems.push({ message: p.message, path: p.path, payload: { value: config.get(p.path.join(':')) } });
+  }
+}
+
+/**
  * `audit.chain.active`: true or false (absent reads as false). A value of
  * another type is refused rather than read as a truthy or falsy setting: the
  * operator must know whether the trail is chained.
@@ -976,6 +988,7 @@ async function validate (config, opts = {}) {
   checkPlatformTrailFilter(config, problems);
   checkPlatformTrailRetention(config, problems);
   checkAccountTrailsRetention(config, problems);
+  checkEventDeletionRecordsRetention(config, problems);
   checkDnsTopologyConsistency(config, problems);
   checkDnsLessExplicit(config, problems);
   checkPlatformEngineTopology(config, problems);
@@ -1472,6 +1485,7 @@ module.exports = {
   checkPlatformTrailFilter,
   checkPlatformTrailRetention,
   checkAccountTrailsRetention,
+  checkEventDeletionRecordsRetention,
   checkDnsTopologyConsistency,
   checkDnsLessExplicit,
   checkPlatformEngineTopology,

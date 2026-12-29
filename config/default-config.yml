@@ -933,6 +933,16 @@ webhooks:
 versioning:
   forceKeepHistory: false
   deletionMode: 'keep-nothing'
+  # A deleted event stays as a deletion record (events.get with modifiedSince
+  # and includeDeletions tells syncing clients of the deletion). With
+  # retentionDays above 0 (at most 36500), the records deleted more than that
+  # many days ago are removed, with the event's earlier versions and the files
+  # a record still has attached, by a pass once a day (after an account
+  # auto-deletion sweep pass, read at each pass). A client syncing with a
+  # modifiedSince older than the retention then misses those deletions and
+  # must read its data again in full. 0 = kept until the account is deleted.
+  deletionRecords:
+    retentionDays: 0
 
 # === PLATFORM-WIDE policy ===
 # A value written to the platform store (owner only) replaces this one on every

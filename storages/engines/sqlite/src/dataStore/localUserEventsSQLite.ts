@@ -72,6 +72,9 @@ type UserDbLike = {
   eventSizes: (caps: EventSizeCaps) => EventSizes;
   countLiveEvents: (query: EventCountQuery, max: number) => number;
   hasLapsedEvents: (type: string, now: number) => boolean;
+  hasDeletionsBefore: (before: number) => boolean;
+  getDeletionsBefore: (before: number, limit: number) => Array<{ id: string; hasAttachments: boolean }>;
+  removeDeletions: (ids: string[], before: number) => Promise<{ records: number; versions: number }>;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
 type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike>; existingPathForUser: (userId: string) => string };
@@ -356,6 +359,36 @@ const USER_EVENTS_IMPL = {
       if (db.hasLapsedEvents(type, now)) out.push(userId);
     }
     return out;
+  },
+
+  /**
+   * See the PostgreSQL engine's `_usersWithDeletionsBefore`: one read per
+   * account, none for an account without an events file.
+   */
+  async _usersWithDeletionsBefore (this: Store, userIds: string[], before: number): Promise<string[]> {
+    const out: string[] = [];
+    for (const userId of userIds) {
+      if (!fs.existsSync(this.storage.existingPathForUser(userId))) continue;
+      const db = await this.storage.forUser(userId);
+      if (db.hasDeletionsBefore(before)) out.push(userId);
+    }
+    return out;
+  },
+
+  /**
+   * See the PostgreSQL engine's `_removeDeletionsBefore`: the same removal.
+   * An account without an events file holds nothing (none is created for it:
+   * an account erased since it was listed stays without one).
+   */
+  async _removeDeletionsBefore (this: Store, userId: string, before: number, limit: number): Promise<{ records: number; versions: number }> {
+    if (!fs.existsSync(this.storage.existingPathForUser(userId))) return { records: 0, versions: 0 };
+    const db = await this.storage.forUser(userId);
+    const due = db.getDeletionsBefore(before, limit);
+    if (due.length === 0) return { records: 0, versions: 0 };
+    for (const record of due) {
+      if (record.hasAttachments) await this.eventsFileStorage.removeAllForEvent(userId, record.id);
+    }
+    return await db.removeDeletions(due.map((record) => record.id), before);
   },
 
   /** See the PostgreSQL engine's `_getSizes`: the same figures, on the stored JSON text. */

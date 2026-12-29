@@ -702,6 +702,8 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   // events.get for the deletion records: the next change applies it.
   'versioning.forceKeepHistory': DATA(BOOL, GUARDED),
   'versioning.deletionMode': DATA({ enum: ['keep-nothing', 'keep-authors', 'keep-everything'] }, GUARDED),
+  // Read at each pass of the purge (business/src/events/deletionRecordsPurge.ts); 0 keeps them.
+  'versioning.deletionRecords.retentionDays': DATA(INT(0, MAX_DAYS), GUARDED),
   // The JSON body parser and the attachment parser are built once per worker.
   'uploads.maxSizeMb': DATA(INT(1, 1024), { appliesAt: 'restart' }),
   'uploads.maxFiles': DATA(INT(1, 100), { appliesAt: 'restart' }),
