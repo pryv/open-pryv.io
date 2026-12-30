@@ -270,6 +270,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
       // the retention of the accounts' trails: the record of a cut in the account's trail, the report of a pass
       'account.auditPruned', 'admin.accountTrails.pruned',
+      // the report of a pass of the event deletion records' retention
+      'admin.eventDeletionRecords.pruned',
       // the consent relationships checked by the shell tool, an access revoked by it
       'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
       // the delegation relationships checked by the shell tool

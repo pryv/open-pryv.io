@@ -56,8 +56,8 @@ class SqliteStorage {
   options: SqliteStorageOptions;
   id: string;
   logger: Logger;
-  /** Opens in progress, shared by concurrent callers for the same user. */
-  pendingOpens: Map<string, Promise<UserDbLike>> = new Map();
+  /** Opens in progress, shared by concurrent callers for the same user (null: an open of an existing file only, the file was not there). */
+  pendingOpens: Map<string, Promise<UserDbLike | null>> = new Map();
   /** Audit storage only: whether records are chained, shared with every open database. */
   chain: { on: boolean } = { on: false };
 
@@ -110,34 +110,62 @@ class SqliteStorage {
   async forUser (userId: string): Promise<UserDbLike> {
     this.logger.debug('forUser: ' + userId);
     this.checkInitialized();
-    const cached = this.userDBsCache.get(userId);
-    if (cached != null) {
-      const sameFile = cached.fileId != null && await fileIdentity(this.existingPathForUser(userId)) === cached.fileId;
-      const stillCached = this.userDBsCache.get(userId) === cached;
-      if (sameFile && stillCached) return cached;
-      // Another caller may have reopened it while we were checking.
-      if (stillCached) {
-        this.logger.debug(`forUser: ${this.id} database of ${userId} was removed or replaced, reopening`);
-        this.userDBsCache.delete(userId); // dispose closes the stale handle
-      }
-    }
+    const cached = await this.validCached(userId);
+    if (cached != null) return cached;
     return await this.openShared(userId);
+  }
+
+  /**
+   * The user's database when its file is there, else null: never creates the
+   * file nor the user's directory (an account erased meanwhile stays without
+   * one). The file is opened only if it exists at the open itself, not after a
+   * separate check, so an erasure between a check and the open cannot have
+   * the file created again.
+   */
+  async forUserIfPresent (userId: string): Promise<UserDbLike | null> {
+    this.checkInitialized();
+    const cached = await this.validCached(userId);
+    if (cached != null) return cached;
+    const current = this.userDBsCache.get(userId);
+    if (current != null) return current;
+    let pending = this.pendingOpens.get(userId);
+    if (pending == null) {
+      pending = openExisting(this, userId, this.logger).finally(() => { this.pendingOpens.delete(userId); });
+      this.pendingOpens.set(userId, pending);
+    }
+    return await pending;
+  }
+
+  /** The cached handle while it still points at the user's file, else null (a stale handle is closed). */
+  async validCached (userId: string): Promise<UserDbLike | null> {
+    const cached = this.userDBsCache.get(userId);
+    if (cached == null) return null;
+    const sameFile = cached.fileId != null && await fileIdentity(this.existingPathForUser(userId)) === cached.fileId;
+    const stillCached = this.userDBsCache.get(userId) === cached;
+    if (sameFile && stillCached) return cached;
+    // Another caller may have reopened it while we were checking.
+    if (stillCached) {
+      this.logger.debug(`forUser: ${this.id} database of ${userId} was removed or replaced, reopening`);
+      this.userDBsCache.delete(userId); // dispose closes the stale handle
+    }
+    return null;
   }
 
   /**
    * Open the user's database once for all concurrent callers: two handles
    * opened in parallel would have the second `set` dispose (close) the
-   * first while its caller still uses it.
+   * first while its caller still uses it. An open of an existing file only
+   * (`forUserIfPresent`) that found none is followed by an ordinary open.
    */
-  openShared (userId: string): Promise<UserDbLike> {
+  async openShared (userId: string): Promise<UserDbLike> {
     const current = this.userDBsCache.get(userId);
-    if (current != null) return Promise.resolve(current);
+    if (current != null) return current;
     let pending = this.pendingOpens.get(userId);
     if (pending == null) {
       pending = open(this, userId, this.logger).finally(() => { this.pendingOpens.delete(userId); });
       this.pendingOpens.set(userId, pending);
     }
-    return pending;
+    return (await pending) ?? await this.openShared(userId);
   }
 
   /**
@@ -279,6 +307,39 @@ async function open (storage: SqliteStorage, userId: string, logger: Logger): Pr
   db.fileId = await fileIdentity(dbPath);
   storage.userDBsCache.set(userId, db);
   return db;
+}
+
+/**
+ * Open the user's database only if its file is there (null otherwise): the
+ * path is not created (no `dbgetPathForUser`), and the open itself refuses a
+ * missing file.
+ */
+async function openExisting (storage: SqliteStorage, userId: string, logger: Logger): Promise<UserDbLike | null> {
+  const dbPath = storage.existingPathForUser(userId);
+  const Database = storage.options.userEvents === true ? UserDatabase : AuditUserDatabase;
+  let db: UserDbLike;
+  try {
+    db = new Database(logger, { dbPath, userId, chain: storage.chain, mustExist: true });
+  } catch (err) {
+    // Not there (the file, or the user's directory): nothing to open. A file
+    // there that cannot be opened is the caller's.
+    if (!await fileExists(dbPath)) return null;
+    throw err;
+  }
+  await db.init();
+  db.fileId = await fileIdentity(dbPath);
+  storage.userDBsCache.set(userId, db);
+  return db;
+}
+
+async function fileExists (file: string): Promise<boolean> {
+  try {
+    await fs.stat(file);
+    return true;
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'ENOENT') return false;
+    throw err;
+  }
 }
 
 /** The file name of a storage's database in a user's directory. */

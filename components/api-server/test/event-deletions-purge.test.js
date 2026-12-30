@@ -365,8 +365,116 @@ describe('[EDPG] event deletion records purge', function () {
     assert.strictEqual(config.get(RETENTION_KEY), 0, 'shipped default: kept');
   });
 
-  it('[EDP7] the pass runs in the chain that follows each sweep pass', function () {
+  it('[EDP7] a sweep pass runs the purge: the chain that follows it removes a due record, last after the shared-secrets scrub', async function () {
+    const { runSweepPassChain } = require('../src/methods/helpers/autoDeletionSweep.ts');
+    const { resetCmcLoopUserIds } = require('../src/methods/helpers/cmcMall.ts');
+    const a = await account();
+    const due = await createEvent(a);
+    await deleteEvent(a, due.id, 40);
+    const recent = await createEvent(a);
+    await deleteEvent(a, recent.id, 1);
+    resetEventDeletionsPurgeState();
+    resetCmcLoopUserIds();
+    let swept = 0;
+    await runSweepPassChain(withRetention(30), { runPass: async () => { swept++; } });
+    assert.strictEqual(swept, 1, 'the sweep pass ran');
+    const deletions = await deletionIds(a);
+    assert.ok(!deletions.includes(due.id), 'the record past the retention is removed by the chain');
+    assert.ok(deletions.includes(recent.id), 'a recent record stays');
+    // The order: last, after the shared-secrets scrub.
     const source = require('node:fs').readFileSync(require.resolve('../src/methods/helpers/autoDeletionSweep.ts'), 'utf8');
     assert.match(source, /scrubExpiredSharedSecrets\(\)\)\)[\s\S]{0,300}runMaintenance\(\(\) => purgeEventDeletionRecordsPass\(config\)\)/);
+    resetEventDeletionsPurgeState();
+  });
+
+  it('[EDP11] SQLite: an account erased while the pass looks at it gets no events file again', async function () {
+    const store = localEvents();
+    if (store.storage?.forUserIfPresent == null) return this.skip();
+    const fs = require('node:fs');
+    const a = await account();
+    const e = await createEvent(a);
+    await deleteEvent(a, e.id, 40);
+    const file = store.storage.existingPathForUser(a.id);
+    assert.ok(fs.existsSync(file), 'premise: the account has an events file');
+    // The erasure's removal of the account's events file.
+    await store.storage.deleteUser(a.id);
+    assert.ok(!fs.existsSync(file), 'premise: the erasure removed it');
+    // The file is there when a check would look, gone when the store opens it.
+    const existsSync = fs.existsSync;
+    const race = sinon.stub(fs, 'existsSync').callsFake((p) => (p === file ? true : existsSync(p)));
+    try {
+      assert.deepStrictEqual(await mall.usersWithLocalDeletionsBefore([a.id], timestamp.now()), []);
+      assert.deepStrictEqual(await mall.removeLocalDeletionsBefore(a.id, timestamp.now(), 10), { records: 0, versions: 0 });
+      assert.deepStrictEqual(await mall.usersWithLapsedLocalEvents([a.id], 'note/txt', timestamp.now()), []);
+    } finally {
+      race.restore();
+    }
+    assert.ok(!fs.existsSync(file), 'no events file created for the erased account');
+    assert.strictEqual(await store.storage.forUserIfPresent(a.id), null);
+    // An account with its file is opened as before.
+    const b = await account();
+    await createEvent(b);
+    assert.ok(await store.storage.forUserIfPresent(b.id) != null);
+  });
+
+  it('[EDP12] a pass that removed something is recorded in the platform trail, counts only; one that removed nothing is not', async function () {
+    const { EVENT_DELETION_RECORDS_PRUNED_ACT } = require('../src/methods/helpers/eventDeletionsPurge.ts');
+    const a = await account();
+    const b = await account();
+    for (const x of [a, a, b]) {
+      const e = await createEvent(x);
+      await deleteEvent(x, e.id, 40);
+    }
+    const recorded = [];
+    const recordPass = async (r) => { recorded.push(r); return true; };
+    const r = await pass(30, [a, b], { recordPass });
+    assert.strictEqual(r.records, 3);
+    assert.deepStrictEqual(recorded, [{ diff: { retentionDays: 30 }, result: { trigger: 'pass', records: 3, versions: r.versions, accounts: 2, failed: 0, capped: false } }]);
+    assert.ok(!JSON.stringify(recorded).includes(a.id) && !JSON.stringify(recorded).includes(a.username), 'no account named');
+    await pass(30, [a, b], { recordPass });
+    assert.strictEqual(recorded.length, 1, 'nothing removed: no record');
+
+    // Through the audit, in the platform trail.
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const c = await account();
+    const e = await createEvent(c);
+    await deleteEvent(c, e.id, 40);
+    const since = timestamp.now();
+    const written = await pass(30, [c]);
+    assert.strictEqual(written.records, 1);
+    const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+    let records = [];
+    for (let i = 0; i < 50 && records.length === 0; i++) {
+      records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + EVENT_DELETION_RECORDS_PRUNED_ACT] }]] }] }))
+        .filter((x) => x.time >= since);
+      if (records.length === 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.strictEqual(records.length, 1, JSON.stringify(records));
+    const text = JSON.stringify(records[0]);
+    assert.ok(!text.includes(c.id) && !text.includes(c.username) && !text.includes(e.id), 'no account nor event named: ' + text);
+    const record = records[0].content.record;
+    assert.deepStrictEqual(record.diff, { retentionDays: 30 }, text);
+    assert.deepStrictEqual([record.result.records, record.result.accounts, record.result.capped], [1, 1, false], text);
+    assert.strictEqual(record.subject?.via, 'system', text);
+  });
+
+  it('[EDP13] exactly the pass limit removed and none left: not capped, no pass after it', async function () {
+    const a = await account();
+    for (let i = 0; i < 2; i++) {
+      const e = await createEvent(a);
+      await deleteEvent(a, e.id, 40);
+    }
+    const exact = await pass(30, [a], { maxRecords: 2 });
+    assert.deepStrictEqual([exact.records, exact.capped], [2, false], JSON.stringify(exact));
+    const e = await createEvent(a);
+    await deleteEvent(a, e.id, 40);
+    for (let i = 0; i < 2; i++) {
+      const x = await createEvent(a);
+      await deleteEvent(a, x.id, 40);
+    }
+    const more = await pass(30, [a], { maxRecords: 2 });
+    assert.deepStrictEqual([more.records, more.capped], [2, true], JSON.stringify(more));
   });
 });

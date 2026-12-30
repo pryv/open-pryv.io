@@ -472,6 +472,40 @@ export async function adoptOrphanManagedData (config: ConfigLike, options: { now
 }
 
 /**
+ * One sweep pass and the chain of passes that follows it (see
+ * `startAccountAutoDeletionSweep`), each under `storages.runMaintenance` and
+ * each failure logged, never stopping the chain. Resolves once the last pass
+ * is done.
+ */
+export async function runSweepPassChain (config: ConfigLike, sweep: Pick<AutoDeletionSweep, 'runPass'>): Promise<void> {
+  const logger = getLogger('account-auto-deletion');
+  const fail = (what: string) => (err: unknown) => logger.error(what + ' failed: ' + (err instanceof Error ? err.message : String(err)));
+  // a background pass is not a request: no request time limit
+  await storages.runMaintenance(() => sweep.runPass())
+    .catch(fail('account auto-deletion sweep'))
+    .then(() => purgeErasureLedger(config))
+    .catch(fail('erasure ledger retention pass'))
+    // Managed data of no account, retention record nor erasure: adopted into retention.
+    .then(() => storages.runMaintenance(() => adoptOrphanManagedData(config)))
+    .catch(fail('managed storage orphan pass'))
+    // Retained managed data past managedStorage.retentionDays.
+    .then(() => storages.runMaintenance(() => purgeExpiredManagedData(config)))
+    .catch(fail('managed storage retention pass'))
+    // This core's platform trail past audit.platformTrail.retentionDays (once a day).
+    .then(() => storages.runMaintenance(() => prunePlatformTrailPass(config)))
+    .catch(fail('platform trail retention pass'))
+    // The accounts' audit trails past audit.accountTrails.retentionDays (once a day, within a budget).
+    .then(() => storages.runMaintenance(() => pruneAccountTrailsPass(config)))
+    .catch(fail('account trails retention pass'))
+    // Expired shared secrets nobody retrieved: their payload is dropped.
+    .then(() => storages.runMaintenance(() => scrubExpiredSharedSecrets()))
+    .catch(fail('expired shared secrets pass'))
+    // Event deletion records past versioning.deletionRecords.retentionDays (once a day).
+    .then(() => storages.runMaintenance(() => purgeEventDeletionRecordsPass(config)))
+    .catch(fail('event deletion records retention pass'));
+}
+
+/**
  * Start the sweep: first pass after a boot delay, then one pass every
  * `sweepIntervalMs` after the previous one ended (passes never overlap).
  * With the feature off (`account.autoDeletion.enabled: false`) a pass only
@@ -494,30 +528,7 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
   const schedule = (delayMs: number): void => {
     if (stopped) return;
     timer = setTimeout(() => {
-      // a background pass is not a request: no request time limit
-      storages.runMaintenance(() => sweep.runPass())
-        .catch((err: unknown) => logger.error('account auto-deletion sweep failed: ' + (err instanceof Error ? err.message : String(err))))
-        .then(() => purgeErasureLedger(config))
-        .catch((err: unknown) => logger.error('erasure ledger retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // Managed data of no account, retention record nor erasure: adopted into retention.
-        .then(() => storages.runMaintenance(() => adoptOrphanManagedData(config)))
-        .catch((err: unknown) => logger.error('managed storage orphan pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // Retained managed data past managedStorage.retentionDays.
-        .then(() => storages.runMaintenance(() => purgeExpiredManagedData(config)))
-        .catch((err: unknown) => logger.error('managed storage retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // This core's platform trail past audit.platformTrail.retentionDays (once a day).
-        .then(() => storages.runMaintenance(() => prunePlatformTrailPass(config)))
-        .catch((err: unknown) => logger.error('platform trail retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // The accounts' audit trails past audit.accountTrails.retentionDays (once a day, within a budget).
-        .then(() => storages.runMaintenance(() => pruneAccountTrailsPass(config)))
-        .catch((err: unknown) => logger.error('account trails retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // Expired shared secrets nobody retrieved: their payload is dropped.
-        .then(() => storages.runMaintenance(() => scrubExpiredSharedSecrets()))
-        .catch((err: unknown) => logger.error('expired shared secrets pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        // Event deletion records past versioning.deletionRecords.retentionDays (once a day).
-        .then(() => storages.runMaintenance(() => purgeEventDeletionRecordsPass(config)))
-        .catch((err: unknown) => logger.error('event deletion records retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
-        .finally(() => schedule(adConfig.sweepIntervalMs));
+      runSweepPassChain(config, sweep).finally(() => schedule(adConfig.sweepIntervalMs));
     }, delayMs);
     timer.unref();
   };

@@ -84,6 +84,8 @@ interface UserDatabaseInstance {
 const DB_OPTIONS = {};
 /** A read-only opening (the offline verifier): never creates the file, never writes it. */
 const READ_ONLY_DB_OPTIONS = { readonly: true, fileMustExist: true };
+/** An opening that never creates the file (it throws when the file is not there). */
+const EXISTING_DB_OPTIONS = { fileMustExist: true };
 
 const tableSchemas: Record<string, TableSchema> = {
   events: eventsSchema.dbSchema
@@ -91,11 +93,12 @@ const tableSchemas: Record<string, TableSchema> = {
 
 /**
  * Per-user SQLite database wrapper. With `readOnly`, the file is opened
- * read-only and must exist; `init` must then not be called (it writes).
+ * read-only and must exist; `init` must then not be called (it writes). With
+ * `mustExist`, the file is opened for writing and must exist.
  */
-function UserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, readOnly?: boolean }): void {
+function UserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, readOnly?: boolean, mustExist?: boolean }): void {
   this.logger = logger.getLogger('user-database');
-  this.db = new SQLite3(params.dbPath, params.readOnly === true ? READ_ONLY_DB_OPTIONS : DB_OPTIONS);
+  this.db = new SQLite3(params.dbPath, params.readOnly === true ? READ_ONLY_DB_OPTIONS : params.mustExist === true ? EXISTING_DB_OPTIONS : DB_OPTIONS);
 }
 
 UserDatabase.prototype.init = async function (this: UserDatabaseInstance): Promise<void> {
@@ -566,7 +569,7 @@ function readableEventsStreamForIterator (iterateSource: Iterator<EventRow>): No
  * actions and accesses its records name. The user's own events use
  * `UserDatabase`, without them.
  */
-function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, userId?: string, chain?: AuditChainSwitch, readOnly?: boolean }): void {
+function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, userId?: string, chain?: AuditChainSwitch, readOnly?: boolean, mustExist?: boolean }): void {
   UserDatabase.call(this, logger, params);
   this.userId = params.userId;
   this.chain = params.chain ?? { on: false };

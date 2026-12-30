@@ -334,6 +334,48 @@ describe('[PDX] data policy in the platform store', function () {
     });
   });
 
+  it('[PDX8C] bin/platform-config.js set of the event deletion records\' retention: shorter than the core\'s files refused, written with --force', async function () {
+    this.timeout(120000);
+    const path = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = path.resolve(require.resolve('api-server/package.json'), '../../../');
+    const cli = (env, ...args) => {
+      const res = spawnSync('node', [path.join(root, 'bin/platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv(), ...env }, encoding: 'utf8', timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const key = 'versioning.deletionRecords.retentionDays';
+    const value = async () => (await platformConfig.getEntry(db, key))?.value;
+    // The files keep them forever (the shipped 0): turning the purge on is refused.
+    const on = cli({}, 'set', key, '30');
+    assert.equal(on.status, 1, on.stdout + on.stderr);
+    assert.match(on.stderr, /forever/);
+    assert.match(on.stderr, /--force writes it anyway/);
+    assert.equal(await value(), undefined, 'nothing written');
+    const forced = cli({}, 'set', key, '30', '--force');
+    assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+    assert.match(forced.stdout, /--force/);
+    assert.equal(await value(), 30, 'written with --force');
+    await reset();
+    // The files of the core running it keep them 30 days: a shorter row refused, a longer one written.
+    const files = { versioning__deletionRecords__retentionDays: '30' };
+    const shorter = cli(files, 'set', key, '10');
+    assert.equal(shorter.status, 1, shorter.stdout + shorter.stderr);
+    assert.match(shorter.stderr, /30 days/);
+    assert.equal(await value(), undefined, 'nothing written');
+    const longer = cli(files, 'set', key, '60');
+    assert.equal(longer.status, 0, longer.stdout + longer.stderr);
+    assert.equal(await value(), 60);
+    const off = cli(files, 'set', key, '0');
+    assert.equal(off.status, 0, off.stdout + off.stderr);
+    assert.equal(await value(), 0, 'a row of 0 turns the purge off');
+    const forcedShorter = cli(files, 'set', key, '10', '--force');
+    assert.equal(forcedShorter.status, 0, forcedShorter.stdout + forcedShorter.stderr);
+    assert.equal(await value(), 10);
+  });
+
   it('[PDX9] what records the administrators\' own acts or proves erasures, and the private hosts webhook calls may reach, cannot be written', async () => {
     const VALUES = { 'webhooks.allowedPrivateHosts': ['10.0.0.0/8'] };
     for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.accountTrails.retentionDays', 'audit.active', 'audit.onUserDelete',

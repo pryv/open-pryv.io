@@ -32,6 +32,12 @@ export const all: readonly string[] = Object.freeze([
   // the record of its own cut, `account.auditPruned`). A report written
   // after the removals, never a gate.
   'admin.accountTrails.pruned',
+  // A pass of the retention of the event deletion records of this core
+  // (`versioning.deletionRecords.retentionDays`) that removed records,
+  // written by the server (`subject: { via: 'system' }`) after the removals:
+  // counts only (records, version rows, accounts, the retention), no account
+  // nor event id.
+  'admin.eventDeletionRecords.pruned',
   // An export of the trail by `bin/admin.js audit export`, written by the tool
   // (`subject: { via: 'cli', osUser }`): the range, the count and the SHA-256
   // of the file, never its path.
@@ -92,6 +98,7 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.audit.read',
   'admin.platformTrail.pruned',
   'admin.accountTrails.pruned',
+  'admin.eventDeletionRecords.pruned',
   'admin.cli.trail.exported',
   'system.certs.renew',
   'system.mailTemplates.set',
