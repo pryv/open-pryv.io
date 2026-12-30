@@ -8,13 +8,25 @@
   part of a valid pair, for example `"\ud800"`) in any string or object key, at any depth, is refused with
   `400 invalid-parameters-format` before the method runs, whatever the transport: HTTP JSON bodies and query
   strings, multipart event fields, batch calls (the whole batch is refused) and socket.io, `subscribe` included.
-  The message names where the surrogate is, for example `clientData.a`. HF series bodies, the registration and
-  access-request routes (`/reg/*`, for example `POST /reg/access`) and the `/system` routes (once the caller is
-  authenticated) are refused the same way. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749
-  error, `400 { "error": "invalid_request", "error_description": ... }`.
+  The message names where the surrogate is, for example `clientData.a` (at most the last 8 keys and 200
+  characters, any character outside printable ASCII shown as `?`). HF series bodies, the access-request routes
+  (`POST /reg/access`, `POST /reg/access/:key`, the invitation token check), `POST` / `DELETE /reg/records` (after
+  their admin-key check, so a caller without it still gets `404`) and the `/system` routes (after the `/system`
+  gate, which lets some routes through on their own credential: setup session, administrator session creation,
+  core join and acknowledgement) are refused the same way, and so is input nested more than 64 levels deep on
+  these routes. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749 error, `400 { "error":
+  "invalid_request", "error_description": "A parameter holds a lone UTF-16 surrogate, which is not valid Unicode
+  text." }`.
+- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused as
+  already used. Such a `jti` was recorded in a way the replay check did not find again, so the same proof or
+  assertion was accepted more than once.
 - Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
   access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
   was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.
+- On SQLite these calls were accepted (`2xx`) and the value stored as sent; they are now refused. A value
+  already stored that way is still returned by reads, and a client that sends it back (a read, modify, write of
+  the whole `clientData`; a restore or an import through the API) now gets `400`: replace the lone surrogate,
+  for example with U+FFFD, before writing it again.
 - `events.get`: a `content` or `clientData` condition sent as a JSON string (a query string, or a stringified
   value in a batch call) whose `eq`, `neq`, `in` or `prefix` value holds one is refused the same way. On
   PostgreSQL an `in` with such a value answered `500`, and on both engines the other operators compared a

@@ -10,20 +10,25 @@ import { loneSurrogates } from 'utils';
 
 /**
  * For routes that do not go through the API call dispatcher (which checks
- * every method call's parameters itself): refuses a JSON body or a query
- * holding a lone UTF-16 surrogate, in a value or a key at any depth, with
- * 400 invalid-parameters-format. See `utils/src/loneSurrogates.ts`.
+ * every method call's parameters itself): refuses a parsed body (JSON, or
+ * urlencoded) or a query holding a lone UTF-16 surrogate, in a value or a key,
+ * or nested more than 64 levels deep, with 400 invalid-parameters-format. See
+ * `utils/src/loneSurrogates.ts`.
  */
 function refuseLoneSurrogates (req: Request, _res: Response, next: NextFunction): void {
-  const path = loneSurrogatePathOf(req);
-  if (path != null) return next(errors.invalidParametersFormat(loneSurrogates.loneSurrogateMessage(path)));
+  const refusal = loneSurrogateRefusal(req);
+  if (refusal != null) return next(refusal);
   next();
 }
 
-/** Where the request's body or query holds a lone surrogate, or null. */
-function loneSurrogatePathOf (req: Request): string | null {
-  return loneSurrogates.loneSurrogatePath(req.body) ?? loneSurrogates.loneSurrogatePath(req.query);
+/**
+ * The 400 a request's body or query is refused with, or null: for a handler
+ * that answers its own authentication or existence checks first.
+ */
+function loneSurrogateRefusal (req: Request): Error | null {
+  const message = loneSurrogates.inputRefusalMessage(req.body) ?? loneSurrogates.inputRefusalMessage(req.query);
+  return message == null ? null : errors.invalidParametersFormat(message);
 }
 
 export default refuseLoneSurrogates;
-export { refuseLoneSurrogates, loneSurrogatePathOf };
+export { refuseLoneSurrogates, loneSurrogateRefusal };

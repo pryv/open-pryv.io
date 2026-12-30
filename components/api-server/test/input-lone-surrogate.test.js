@@ -154,6 +154,13 @@ describe('[ISUR] lone UTF-16 surrogates in method parameters', function () {
       assert.strictEqual(subscribed.err?.error?.id, 'invalid-parameters-format', JSON.stringify(subscribed));
       assert.match(subscribed.err.error.message, /lone UTF-16 surrogate/);
     }
+    // a batch over the socket: the outer call is checked (it is not itself inside a batch)
+    const batch = await emit('callBatch', [
+      { method: 'events.create', params: { streamIds: [streamId], type: 'note/txt', content: 'fine' } },
+      { method: 'events.create', params: { streamIds: [streamId], type: 'note/txt', content: LOW } }
+    ]);
+    assert.strictEqual(batch.err?.error?.id ?? batch.err?.id, 'invalid-parameters-format', JSON.stringify(batch));
+    assert.match(batch.err?.error?.message ?? batch.err?.message, /^Invalid parameters: \[1\]\.params\.content holds a lone UTF-16 surrogate/);
     const listed = await emit('getSubscriptions', {});
     assert.deepStrictEqual(Object.keys(listed.result?.scopes ?? {}), [], JSON.stringify(listed));
     const fine = await emit('events.create', { streamIds: [streamId], type: 'note/txt', content: EMOJI });

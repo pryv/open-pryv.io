@@ -113,7 +113,7 @@ describe('[SDHF] Storing data in a HF series', function () {
       assert.strictEqual(res.status, 400, JSON.stringify(res.body));
       assert.strictEqual(res.body.error?.id, 'invalid-request-structure', JSON.stringify(res.body));
     });
-    it('[MJ41] a body or query holding a lone UTF-16 surrogate is answered 400 invalid-parameters-format', async () => {
+    it('[MJ41] a body holding a lone UTF-16 surrogate is answered 400 invalid-parameters-format', async () => {
       const bodies = [
         { format: 'flatJSON', fields: ['deltaTime', 'value\ud800'], points: [[1, 2]] },
         { format: 'flatJSON', fields: ['deltaTime', 'value'], points: [[1, '\udc00']] }

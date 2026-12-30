@@ -12,7 +12,9 @@ const ROUTE_METHODS = new Set(['get', 'post', 'put', 'delete', 'patch', 'all']);
  * `expressApp` as seen by a route module whose routes answer without the API
  * call dispatcher: every route it registers runs `guard` first. Anything else
  * (settings, `use`) reaches the app unchanged; `get(name)` with no handler
- * stays the settings read.
+ * stays the settings read. A route the module registers another way
+ * (`route()`, `use()`, an `express.Router`) does NOT get `guard`: such a
+ * module must add it itself.
  */
 function withRouteGuard (expressApp: ExpressApp, guard: RequestHandler): ExpressApp {
   return new Proxy(expressApp, {

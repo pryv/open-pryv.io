@@ -16,7 +16,7 @@ const errors = require('errors').factory;
 const { APIError } = require('errors');
 const commonMeta = require('../methods/helpers/setCommonMeta.ts');
 const { fromCallback } = require('utils');
-const { loneSurrogatePath, loneSurrogateMessage } = require('utils').loneSurrogates;
+const { inputRefusalMessage } = require('utils').loneSurrogates;
 const { USERNAME_REGEXP_STR } = require('../schema/helpers.ts');
 const { pubsub } = require('messages');
 const { parseAccessRef } = require('business/src/accesses/refs.ts');
@@ -648,8 +648,8 @@ class Connection {
       }
       // `subscribe` does not go through the API's call dispatcher, so the
       // input check every method call gets is applied here.
-      const surrogatePath = loneSurrogatePath(payload);
-      if (surrogatePath != null) throw errors.invalidParametersFormat(loneSurrogateMessage(surrogatePath));
+      const inputRefusal = inputRefusalMessage(payload);
+      if (inputRefusal != null) throw errors.invalidParametersFormat(inputRefusal);
       await this.addScopes(payload); // op === 'subscribe'
       return callback(null, { ok: true, keys: [...this.scopes.keys()] });
     } catch (err) {

@@ -16,15 +16,30 @@
  * was computed on. Input holding one is refused before any method runs.
  */
 
-// The precise test, run only on strings that hold a surrogate at all.
+// `String.prototype.isWellFormed` (ES2024, native since Node 20) is false
+// exactly when a string holds a lone surrogate. The TypeScript lib this
+// project builds with predates it, hence the lookup; the regular expression
+// gives the same answers where it is missing.
+const nativeIsWellFormed: unknown = Reflect.get(String.prototype, 'isWellFormed');
 const LONE_SURROGATE_REGEXP = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const ANY_SURROGATE_REGEXP = /[\uD800-\uDFFF]/;
 const PLAIN_KEY_REGEXP = /^[A-Za-z_$][\w$-]*$/;
 
 /** True when `s` holds a lone UTF-16 surrogate. */
-function hasLoneSurrogate (s: string): boolean {
-  return ANY_SURROGATE_REGEXP.test(s) && LONE_SURROGATE_REGEXP.test(s);
-}
+const hasLoneSurrogate: (s: string) => boolean = typeof nativeIsWellFormed === 'function'
+  ? (s) => !(nativeIsWellFormed as (this: string) => boolean).call(s)
+  : (s) => LONE_SURROGATE_REGEXP.test(s);
+
+/**
+ * The nesting bound of the checks made outside the API call dispatcher (the
+ * dispatcher's own is `limits.json.maxDepth`, whose default this is).
+ */
+const DEFAULT_MAX_DEPTH = 64;
+/** At most this many code units of one key are shown in a refusal message. */
+const MAX_KEY_SHOWN = 64;
+/** At most this many trailing keys of a path are shown. */
+const MAX_SEGMENTS_SHOWN = 8;
+/** At most this many characters of a path are shown. */
+const MAX_PATH_SHOWN = 200;
 
 type InputChecks = {
   /** Most nesting levels of objects and arrays (the root is level 1); 0 = no limit. */
@@ -102,9 +117,21 @@ function inputProblem (value: unknown, checks: InputChecks): InputProblem | null
   return null;
 }
 
-/** Where `value` holds a lone surrogate (string or key, any depth), as a path like `clientData.tags[1]`, or null. */
-function loneSurrogatePath (value: unknown): string | null {
-  const problem = inputProblem(value, { loneSurrogates: true });
+/**
+ * The check of the routes and transports outside the API call dispatcher: a
+ * lone surrogate anywhere, or nesting deeper than `maxDepth` levels.
+ */
+function boundedInputProblem (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): InputProblem | null {
+  return inputProblem(value, { loneSurrogates: true, maxDepth });
+}
+
+/**
+ * Where `value` holds a lone surrogate (string or key, at most `maxDepth`
+ * levels deep), as a path like `clientData.tags[1]`, or null; deeper input
+ * gives null here: use `inputRefusalMessage` to refuse both.
+ */
+function loneSurrogatePath (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): string | null {
+  const problem = boundedInputProblem(value, maxDepth);
   return problem?.kind === 'loneSurrogate' ? problem.path : null;
 }
 
@@ -113,19 +140,47 @@ function loneSurrogateMessage (path: string): string {
   return `Invalid parameters: ${path} holds a lone UTF-16 surrogate (an unpaired \\uD800-\\uDFFF escape), which is not valid Unicode text.`;
 }
 
-/** `a.b[2].c` for the item `lastKey` of `frame`; a key that is not a plain name is quoted, its surrogates masked. */
-function pathOf (frame: Frame, lastKey: string | number): string {
-  const keys: Array<string | number> = [lastKey];
-  for (let f: Frame | null = frame; f != null && f.key != null; f = f.parent) keys.push(f.key);
-  let out = '';
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const key = keys[i];
-    if (typeof key === 'number') out += `[${key}]`;
-    else if (PLAIN_KEY_REGEXP.test(key)) out += (out === '' ? '' : '.') + key;
-    else out += '[' + JSON.stringify(key.replace(/[\uD800-\uDFFF]/g, '?')) + ']';
-  }
-  return out;
+/** The refusal message for parameters nested deeper than `maxDepth` levels. */
+function depthMessage (maxDepth: number): string {
+  return `Invalid parameters: the parameters are nested more than ${maxDepth} levels deep.`;
 }
 
-export { hasLoneSurrogate, inputProblem, loneSurrogatePath, loneSurrogateMessage };
+/**
+ * What a request's input outside the dispatcher is refused for (a lone
+ * surrogate, or more than `maxDepth` levels of nesting), as the message of
+ * the 400 answer, or null.
+ */
+function inputRefusalMessage (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): string | null {
+  const problem = boundedInputProblem(value, maxDepth);
+  if (problem == null) return null;
+  return problem.kind === 'loneSurrogate' ? loneSurrogateMessage(problem.path) : depthMessage(maxDepth);
+}
+
+/**
+ * `a.b[2].c` for the item `lastKey` of `frame`, bounded and printable ASCII
+ * only, as it goes into answers, logs and audit records: the last
+ * MAX_SEGMENTS_SHOWN keys (`...` before them when there are more), each at
+ * most MAX_KEY_SHOWN code units, at most MAX_PATH_SHOWN characters in all. A
+ * key that is not a plain name is quoted, every character of it outside
+ * printable ASCII shown as `?`.
+ */
+function pathOf (frame: Frame, lastKey: string | number): string {
+  const keys: Array<string | number> = [lastKey];
+  let more = false;
+  for (let f: Frame | null = frame; f != null && f.key != null; f = f.parent) {
+    if (keys.length === MAX_SEGMENTS_SHOWN) { more = true; break; }
+    keys.push(f.key);
+  }
+  let out = more ? '...' : '';
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const key = keys[i];
+    if (typeof key === 'number') { out += `[${key}]`; continue; }
+    const shown = key.length > MAX_KEY_SHOWN ? key.slice(0, MAX_KEY_SHOWN) + '...' : key;
+    if (PLAIN_KEY_REGEXP.test(key)) out += (out === '' || out === '...' ? '' : '.') + shown;
+    else out += '[' + JSON.stringify(shown.replace(/[^\x20-\x7e]/g, '?')) + ']';
+  }
+  return out.length > MAX_PATH_SHOWN ? '...' + out.slice(out.length - (MAX_PATH_SHOWN - 3)) : out;
+}
+
+export { hasLoneSurrogate, inputProblem, boundedInputProblem, loneSurrogatePath, loneSurrogateMessage, depthMessage, inputRefusalMessage, DEFAULT_MAX_DEPTH };
 export type { InputChecks, InputProblem };

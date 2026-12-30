@@ -62,9 +62,17 @@ const { handleToken } = require('./routes/token.ts');
 const { corsMiddleware, OAUTH_CORS_PATHS } = require('./cors.ts');
 const { issuerFromConfig } = require('./issuer.ts');
 const { logServerError } = require('./serverLog.ts');
-const { loneSurrogatePath, loneSurrogateMessage } = require('utils').loneSurrogates;
+const { boundedInputProblem } = require('utils').loneSurrogates;
 
 type RouteHandler = (req: Request, res: Response, next: NextFunction) => Promise<void> | void;
+
+/** An RFC 6749 error answer written by `guardRoute`: JSON, never cached. */
+function sendJsonError (res: Response, status: number, body: { error: string; error_description: string }): void {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(body));
+}
 
 /**
  * Wrap an async route handler so a rejection answers an error response.
@@ -82,13 +90,16 @@ export function guardRoute (handler: RouteHandler): (req: Request, res: Response
   return async function guardedRoute (req: Request, res: Response, next: NextFunction): Promise<void> {
     // These routes do not go through the API call dispatcher, which refuses a
     // lone UTF-16 surrogate in any method call: the same check, answered as
-    // the RFC 6749 malformed-request error the routes give for bad input.
-    const surrogatePath = loneSurrogatePath(req.body) ?? loneSurrogatePath(req.query);
-    if (surrogatePath != null) {
-      res.statusCode = 400;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.end(JSON.stringify({ error: 'invalid_request', error_description: loneSurrogateMessage(surrogatePath) }));
+    // the RFC 6749 malformed-request error the routes give for bad input, with
+    // a fixed description in the RFC's character set (no path, no value).
+    const inputProblem = boundedInputProblem(req.body) ?? boundedInputProblem(req.query);
+    if (inputProblem != null) {
+      sendJsonError(res, 400, {
+        error: 'invalid_request',
+        error_description: inputProblem.kind === 'loneSurrogate'
+          ? 'A parameter holds a lone UTF-16 surrogate, which is not valid Unicode text.'
+          : 'The parameters are nested too deep.'
+      });
       return;
     }
     try {
@@ -101,14 +112,11 @@ export function guardRoute (handler: RouteHandler): (req: Request, res: Response
         // is "retry later", never invalid_client nor invalid_grant.
         if (!busy) logServerError('OAuth2 route: the platform database did not answer: ' + (req?.method ?? '') + ' ' + (req?.path ?? ''), err);
         try {
-          res.statusCode = 503;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
           res.setHeader('Retry-After', String(busy ? err.retryAfterSeconds : PLATFORM_NO_ANSWER_RETRY_AFTER_SECONDS));
-          res.end(JSON.stringify({
+          sendJsonError(res, 503, {
             error: 'temporarily_unavailable',
             error_description: busy ? 'the server is busy; retry later' : 'the platform database did not answer; retry later'
-          }));
+          });
         } catch (sendErr: unknown) {
           logServerError('OAuth2 route: could not send the error response', sendErr);
         }
@@ -117,10 +125,7 @@ export function guardRoute (handler: RouteHandler): (req: Request, res: Response
       logServerError('OAuth2 route failed: ' + (req?.method ?? '') + ' ' + (req?.path ?? ''), err);
       try {
         if (!res.headersSent) {
-          res.statusCode = 500;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.end(JSON.stringify({ error: 'server_error', error_description: 'internal error' }));
+          sendJsonError(res, 500, { error: 'server_error', error_description: 'internal error' });
         } else if (!res.writableEnded) {
           res.end();
         }

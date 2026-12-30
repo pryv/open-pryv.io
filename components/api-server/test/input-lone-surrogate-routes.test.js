@@ -95,9 +95,58 @@ describe('[ISRT] lone UTF-16 surrogates on routes outside the method dispatcher'
       const res = await req;
       assert.strictEqual(res.status, 400, label + ': ' + res.status + ' ' + res.text);
       assert.strictEqual(res.body.error, 'invalid_request', label + ': ' + res.text);
-      assert.match(res.body.error_description, /lone UTF-16 surrogate/, label);
+      assert.strictEqual(res.body.error_description, 'A parameter holds a lone UTF-16 surrogate, which is not valid Unicode text.', label);
+      // RFC 6749 section 5.2: error_description is %x20-21 / %x23-5B / %x5D-7E
+      assert.match(res.body.error_description, /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/, label);
       assert.strictEqual(res.headers['cache-control'], 'no-store', label);
     }
+  });
+
+  it('[ISRT5] POST /reg/records keeps its 404 for a caller without the admin key, then refuses one', async function () {
+    const body = { subdomain: 'isrt-' + cuid().slice(-6), records: { txt: ['v' + HIGH] } };
+    const anonymous = await coreRequest.post('/reg/records').send(body);
+    assert.strictEqual(anonymous.status, 404, anonymous.text);
+    assertRefused(await coreRequest.post('/reg/records').set('authorization', adminKey).send(body), 'records', 'records.txt[0]');
+    const deleted = await coreRequest.delete('/reg/records/isrt-none').send({ x: LOW });
+    assert.strictEqual(deleted.status, 404, deleted.text);
+  });
+
+  it('[ISRT6] the urlencoded `_json` tunnel is checked, on a method route and on /reg/access', async function () {
+    const json = (o) => JSON.stringify(o); // keeps the lone surrogate as a \u escape: the form value is ASCII
+    const viaMethod = await coreRequest.post('/' + username + '/events').set('Authorization', token).type('form')
+      .send({ _json: json({ streamIds: ['isrt'], type: 'note/txt', content: HIGH }) });
+    assertRefused(viaMethod, 'events.create', 'content');
+    const viaReg = await coreRequest.post('/reg/access').type('form')
+      .send({ _json: json({ requestingAppId: 'isrt-app', requestedPermissions: [{ streamId: 's', level: 'read', defaultName: LOW }] }) });
+    assertRefused(viaReg, '/reg/access', 'requestedPermissions[0].defaultName');
+  });
+
+  it('[ISRT8] a JWT jti holding a lone surrogate is answered as already used (the replay store would not find it again)', async function () {
+    const { markDPoPJtiUsed, markClientAssertionJtiUsed } = require('oauth2/src/storage.ts');
+    const exp = Date.now() + 300_000;
+    const jkt = 'isrt-jkt-' + cuid().slice(-8);
+    for (const jti of ['a' + HIGH, 'b' + LOW]) {
+      assert.strictEqual(await markDPoPJtiUsed(platformDB, jkt, jti, exp), false, 'dpop ' + JSON.stringify(jti));
+      assert.strictEqual(await markClientAssertionJtiUsed(platformDB, 'isrt-client', jti, exp), false, 'assertion ' + JSON.stringify(jti));
+    }
+    const plain = 'isrt-' + cuid();
+    assert.strictEqual(await markDPoPJtiUsed(platformDB, jkt, plain, exp), true, 'a first use is recorded');
+    assert.strictEqual(await markDPoPJtiUsed(platformDB, jkt, plain, exp), false, 'and its replay refused');
+    const emoji = 'isrt-' + EMOJI + cuid();
+    assert.strictEqual(await markClientAssertionJtiUsed(platformDB, 'isrt-client', emoji, exp), true);
+    assert.strictEqual(await markClientAssertionJtiUsed(platformDB, 'isrt-client', emoji, exp), false);
+  });
+
+  it('[ISRT7] a JSON body declared utf-16le with a raw lone code unit is checked after decoding', async function () {
+    const text = '{"streamIds":["isrt"],"type":"note/txt","content":"a' + '\ud800' + 'b"}';
+    // the raw bytes, not a JSON serialization of the Buffer
+    const sendUtf16 = (s) => coreRequest.post('/' + username + '/events').set('Authorization', token)
+      .set('Content-Type', 'application/json; charset=utf-16le').serialize((b) => b).send(Buffer.from(s, 'utf16le'));
+    const res = await sendUtf16(text);
+    assertRefused(res, 'utf-16le', 'content');
+    const fine = await sendUtf16(text.replace('\ud800', '😀'));
+    assert.strictEqual(fine.status, 201, fine.text);
+    assert.strictEqual(fine.body.event.content, 'a😀b');
   });
 
   it('[ISRT4] a refused multipart events.create leaves no upload temp file', async function () {

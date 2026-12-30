@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
-const { hasLoneSurrogate, inputProblem, loneSurrogatePath } = require('../src/loneSurrogates.ts');
+const { hasLoneSurrogate, inputProblem, boundedInputProblem, loneSurrogatePath, loneSurrogateMessage, inputRefusalMessage } = require('../src/loneSurrogates.ts');
 
 describe('[LSUR] lone UTF-16 surrogates in input', function () {
   it('[LSUR1] finds a lone high or low surrogate, never a well-formed pair', function () {
@@ -27,6 +27,46 @@ describe('[LSUR] lone UTF-16 surrogates in input', function () {
     assert.equal(loneSurrogatePath([{ params: { content: '\udc00' } }]), '[0].params.content');
     assert.equal(loneSurrogatePath('\ud800'), '(root)');
     assert.equal(loneSurrogatePath({ a: [[['😀']]], n: 1, t: true, z: null, b: Buffer.from('\ud800') }), null);
+
+    // The path goes into answers, logs and audit records: bounded, printable ASCII only.
+    const printable = /^[\x20-\x7e]*$/;
+    // a long key, plain or quoted, is cut after 64 code units
+    assert.equal(loneSurrogatePath({ ['a'.repeat(1000)]: '\ud800' }), 'a'.repeat(64) + '...');
+    const longQuoted = loneSurrogatePath({ ['k'.repeat(100000) + '\ud800']: 1 });
+    assert.equal(longQuoted, '[' + JSON.stringify('k'.repeat(64) + '...') + ']');
+    // a deep path keeps its last 8 keys, behind `...`
+    let deep = '\udc00';
+    for (let i = 0; i < 20; i++) deep = { k: deep };
+    assert.equal(loneSurrogatePath(deep), '...k.k.k.k.k.k.k.k');
+    let deepArrays = '\udc00';
+    for (let i = 0; i < 50; i++) deepArrays = [deepArrays];
+    assert.equal(loneSurrogatePath(deepArrays), '...' + '[0]'.repeat(8));
+    // control, C1 (8-bit CSI), bidi override, line separator: masked
+    const trickyKey = 'a\n"b' + String.fromCharCode(0x9b) + '[31m' + String.fromCharCode(0x202e, 0x2028, 0x0000, 0xd800);
+    const tricky = loneSurrogatePath({ [trickyKey]: 1 });
+    assert.equal(tricky, '["a?\\"b?[31m????"]');
+    assert.match(tricky, printable);
+    // many long quoted keys: at most 200 characters in all
+    let wide = '\ud800';
+    for (let i = 0; i < 8; i++) wide = { ['q-' + 'x'.repeat(80) + 'é']: wide };
+    const widePath = loneSurrogatePath(wide);
+    assert.equal(widePath.length, 200);
+    assert.ok(widePath.startsWith('...'), widePath);
+    assert.match(widePath, printable);
+    assert.ok(loneSurrogateMessage(widePath).length < 400);
+  });
+
+  it('[LSUR5] outside the dispatcher, nesting deeper than 64 levels is refused too, and the walk is bounded', function () {
+    let at64 = '\ud800';
+    for (let i = 0; i < 63; i++) at64 = [at64];
+    assert.equal(loneSurrogatePath(at64), '...' + '[0]'.repeat(8));
+    let deep = '\ud800';
+    for (let i = 0; i < 200000; i++) deep = [deep];
+    assert.equal(loneSurrogatePath(deep), null, 'not walked past the bound');
+    assert.equal(inputRefusalMessage(deep), 'Invalid parameters: the parameters are nested more than 64 levels deep.');
+    assert.match(inputRefusalMessage({ a: '\udc00' }), /^Invalid parameters: a holds a lone UTF-16 surrogate/);
+    assert.equal(inputRefusalMessage({ a: '😀' }), null);
+    assert.deepEqual(boundedInputProblem(deep), { kind: 'depth' });
   });
 
   it('[LSUR3] keeps the shape limits of the same walk', function () {

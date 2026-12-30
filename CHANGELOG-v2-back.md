@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Input check for lone UTF-16 surrogates: where it sits
+
+- `utils.loneSurrogates` (`components/utils/src/loneSurrogates.ts`): `inputProblem(value, { maxDepth,
+  maxObjectKeys, loneSurrogates })` walks plain objects and arrays once, without recursion, and returns the first
+  problem (`depth`, `keys`, or `loneSurrogate` with a bounded, printable-ASCII path); `boundedInputProblem`,
+  `loneSurrogatePath` and `inputRefusalMessage` apply it with a 64-level bound for the checks outside the
+  dispatcher. The string test is `String.prototype.isWellFormed` (a regular expression where it is missing).
+- `API.call` (`components/api-server/src/API.ts`) runs `callParamsProblem` (`callLimits.ts`) on every call that is
+  not inside a batch: the `limits.json` shape limits and the surrogate check in the same walk, which replaces the
+  former `jsonShapeProblem` walk (kept as a wrapper with the same messages).
+- Outside the dispatcher: `middleware.refuseLoneSurrogates` (and `loneSurrogateRefusal(req)` for a handler that
+  answers its own credential check first) on the `/system/*` gate, on `/reg/records` after its admin-key check
+  and on the HF server; `withRouteGuard` (`components/api-server/src/routes/guardedRoutes.ts`) puts it first on
+  every route `routes/reg/access.ts` registers (a route registered with `route()`, `use()` or a router is not
+  covered); `guardRoute` in `components/oauth2/src/routes.ts` for the OAuth2 routes; socket.io `subscribe` in
+  `socket-io/Manager.ts`. Conditions given as JSON strings to `events.get` are parsed after the dispatcher and
+  keep their own check (`storages/shared/contentQueryConditions.ts`).
+
 ### Dependency (development): minimatch 11.0.31
 
 The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, the lint plugins) move from 11.0.10
