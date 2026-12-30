@@ -65,7 +65,7 @@ export type PurgeResult = {
   records: number; // deletion records removed
   versions: number; // their version rows removed
   failed: number; // accounts left for the next pass (a read or a removal failed)
-  capped: boolean; // the pass stopped at `maxRecords`
+  capped: boolean; // the pass stopped at `maxRecords` with records past the retention left (or the store could not tell)
   unsupported: boolean; // the local store cannot remove deletion records
 };
 
@@ -93,7 +93,8 @@ export async function purgeEventDeletionRecords (deps: PurgeDeps): Promise<Purge
       deps.logger?.warn(`[event-deletions-purge] the accounts holding deletion records past the retention could not be found at once, each account of the batch is visited: ${(err as Error).message}`);
       due = slice;
     }
-    for (const userId of due) {
+    for (let j = 0; j < due.length; j++) {
+      const userId = due[j];
       // another account still holds records: the rest at the next pass
       if (result.records >= maxRecords) { result.capped = true; break; }
       let removedHere = 0;
@@ -106,18 +107,40 @@ export async function purgeEventDeletionRecords (deps: PurgeDeps): Promise<Purge
           result.versions += r.versions;
           removedHere += r.records;
           if (r.records < asked) break; // this account has no more
-          // a full batch at the limit: the account may hold more
-          if (result.records >= maxRecords) { result.capped = true; break; }
+          // A full batch at the limit: capped only if this account or one
+          // still to visit holds a record past the retention (no empty pass after).
+          if (result.records >= maxRecords) {
+            result.capped = await anyLeft(deps, [userId, ...due.slice(j + 1), ...userIds.slice(i + ACCOUNTS_PER_READ)], before);
+            break;
+          }
         }
       } catch (err) {
         result.failed++;
         deps.logger?.warn(`[event-deletions-purge] deletion records of an account not removed, left for the next pass: ${(err as Error).message}`);
       }
       if (removedHere > 0) result.users++;
-      if (result.capped) break;
+      // At the limit: the rest at the next pass (capped), or nothing left.
+      if (result.capped || result.records >= maxRecords) return result;
     }
   }
   return result;
+}
+
+/**
+ * Whether one of `userIds` still holds a record deleted before `before`,
+ * asked a batch of accounts at a time. True when the store cannot tell or
+ * the lookup fails: a pass that might have left some is followed by another.
+ */
+async function anyLeft (deps: PurgeDeps, userIds: string[], before: number): Promise<boolean> {
+  for (let i = 0; i < userIds.length; i += ACCOUNTS_PER_READ) {
+    try {
+      const found = await deps.store.usersWithLocalDeletionsBefore(userIds.slice(i, i + ACCOUNTS_PER_READ), before);
+      if (found == null || found.length > 0) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
