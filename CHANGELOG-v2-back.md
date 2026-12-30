@@ -8,6 +8,13 @@ The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, 
 to 11.0.31: GHSA-p9q2-3w37-w9wr (moderate, a compile-time CPU cost on crafted patterns; versions 11.0.0 to
 11.0.24). The runtime copy (3.1.5, through the mail templates) is outside the advisory's range.
 
+### Tests: the SMTP refusal split of the auto-deletion reminder mail (test only)
+
+- `[ADSW44]`, `[ADSW45]` (`components/api-server/test/account-auto-deletion-sweep.test.js`) drive the real reminder
+  mail through a local SMTP server: a 5xx recipient rejection is a refusal for good (the reminder backs off, counted in
+  `remindersHeldBack`), a 4xx deferral a temporary one (tried again at the next pass, no refusal mark), and a refused
+  MAIL FROM stays a transport failure (the mail of the pass held, sent at the next pass). No code change.
+
 ### Content-query indexes: per account, with planner statistics and bounded entries (issue 188)
 
 Measured on 1 million events (50 accounts, one of 50,000 events with 20,000 of the type, 80 % carrying the key):
