@@ -677,7 +677,8 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       const res = await reachId(practice.token, recA.id);
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       const entry = await entryOf(practice.token, 'rid-a');
-      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+      assert.strictEqual(entry.state, 'active', 'fixture: ' + JSON.stringify(entry));
+      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, state: 'active', delegable: entry.delegable, reach: true, sameCore: true });
       const text = JSON.stringify(res.body);
       for (const s of [patient.username, recA.content.counterparty.host, ridA.inviteStream, APP_ROOT]) {
         assert.ok(!text.includes(s), s + ' in ' + text);
@@ -689,7 +690,7 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       const res = await reachId(app.token, recA.id);
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       const entry = await entryOf(practice.token, 'rid-a');
-      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+      assert.deepStrictEqual(res.body.entry, { id: entry.id, scope: entry.scope, state: entry.state, delegable: entry.delegable, reach: true, sameCore: true });
       const refused = await roster(app.token);
       assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
     });
@@ -912,7 +913,26 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.strictEqual(shared.status, 201, JSON.stringify(shared.body));
       const viaShared = await reachId(shared.body.access.token, recA.id);
       assert.strictEqual(viaShared.status, 200, JSON.stringify(viaShared.body));
-      assert.deepStrictEqual(viaShared.body.entry, { id: entry.id, scope: entry.scope, reach: true, sameCore: true });
+      assert.deepStrictEqual(viaShared.body.entry, { id: entry.id, scope: entry.scope, state: entry.state, delegable: entry.delegable, reach: true, sameCore: true });
+    });
+
+    it('[CRIDS] state and delegable as the roster computes them: an ended record whose reach is still true is answered `ended`; a record not delegable answers `delegable: false`', async function () {
+      const active = await reachId(practice.token, recA.id);
+      assert.strictEqual(active.status, 200, JSON.stringify(active.body));
+      const entry = await entryOf(practice.token, 'rid-a');
+      assert.strictEqual(active.body.entry.state, entry.state);
+      assert.strictEqual(active.body.entry.delegable, entry.delegable);
+      assert.strictEqual(active.body.entry.state, 'active');
+      assert.strictEqual(active.body.entry.delegable, true, 'fixture: a delegable invite');
+      // The same relationship, its record ended (the live access keeps reach on).
+      const endedId = await plant({ streamIds: [ridA.inviteStream], type: 'consent/relationship-cmc', content: { ...recA.content, state: 'ended', endedAt: Date.now() / 1000, endedBy: 'requester' } });
+      const ended = await reachId(practice.token, endedId);
+      assert.strictEqual(ended.status, 200, JSON.stringify(ended.body));
+      assert.deepStrictEqual(ended.body.entry, { ...active.body.entry, state: 'ended' });
+      const notDelegable = await plant({ streamIds: [ridA.inviteStream], type: 'consent/relationship-cmc', content: { ...recA.content, delegable: false } });
+      const nd = await reachId(practice.token, notDelegable);
+      assert.strictEqual(nd.status, 200, JSON.stringify(nd.body));
+      assert.deepStrictEqual(nd.body.entry, { ...active.body.entry, delegable: false });
     });
 
     it('[CRIDA] reach turned off by the patient: the lookup turns 404; an app reading `*` with `none` on the scope stream: 404', async function () {

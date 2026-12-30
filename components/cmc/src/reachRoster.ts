@@ -334,7 +334,7 @@ function launchRestrictionOf (caller: { clientData?: unknown } | null | undefine
   return { restricted: true, id: isReachId(id) ? id : null };
 }
 
-type LookupEntry = { id: string; scope: string; reach: true; sameCore: boolean };
+type LookupEntry = { id: string; scope: string; state: 'active' | 'ended'; delegable: boolean; reach: true; sameCore: boolean };
 type LookupDeps = RosterDeps & {
   // Whether the caller reads this event (the read path's own rule).
   canRead: (event: unknown) => Promise<boolean>;
@@ -370,9 +370,15 @@ async function lookupEntry (deps: LookupDeps, userId: string, eventId: string,
   const id = counterpartyIdOf(key, counterparty);
   if (id == null) return null;
   if (launch.restricted && id !== launch.id) return null;
+  // `state` and `delegable` as the roster computes them (an ended
+  // relationship whose reach is still true is answered: the caller reads
+  // `state`, not the record's own snapshot).
+  const live = record.content.state === 'live' && access != null && handshakeCompleted(access);
   return {
     id,
     scope: scopeIdOf(key, record.content.scopeStreamId as string),
+    state: live ? 'active' : 'ended',
+    delegable: await delegableOf(deps, userId, record, new Map()),
     reach: true,
     sameCore: await isLocal(deps, counterparty),
   };

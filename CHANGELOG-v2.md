@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### `cmc.reachId`: the entry carries `state` and `delegable`
+
+- Added: the `entry` of `cmc.reachId` (`GET /{username}/cmc/reach/id`) now holds `state` (`active` or `ended`)
+  and `delegable`, computed as the roster computes them: `active` needs a live record and a relationship access
+  whose handshake is completed. What is answered is unchanged: an ended relationship whose reach is still true, or
+  one whose handshake is not completed, is answered with `state: "ended"`, so a caller reads `state` on the entry
+  instead of on the record. Every refusal is still the one `404`.
+
 ### A lone UTF-16 surrogate in the parameters of any call answers 400
 
 - A method call whose parameters hold a lone UTF-16 surrogate (a `\ud800` to `\udfff` JSON escape that is not

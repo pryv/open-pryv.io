@@ -292,7 +292,7 @@ describe('[CMCRRO] cmc relationship reach: ids and roster', () => {
         assert.equal(entry, null);
         assert.deepEqual(calls, { accesses: 0, creates: 0 }, 'no accesses read, no key created');
       } else {
-        assert.deepEqual(Object.keys(entry).sort(), ['id', 'reach', 'sameCore', 'scope']);
+        assert.deepEqual(Object.keys(entry).sort(), ['delegable', 'id', 'reach', 'sameCore', 'scope', 'state']);
         assert.equal(entry.reach, true);
         assert.equal(calls.creates, 1, 'the key, once every check passed');
       }
@@ -314,6 +314,22 @@ describe('[CMCRRO] cmc relationship reach: ids and roster', () => {
       const on = await R.lookupEntry({ mall: fakeMall({ invites: { [recordOff.id]: recordOff }, accesses: [relationship(SCOPE_A, ALICE, { reach: true })] }), canRead: async () => true }, 'u1', recordOff.id, none);
       assert.ok(on != null, 'the access says reach');
     }
+    // state and delegable as the roster: live record + completed access is active; an ended record, or a
+    // handshake not completed, is ended though reach is still true; delegable from the record
+    {
+      const live = lookupRecord();
+      const endedRec = lookupRecord({}, { state: 'ended' });
+      const notDelegable = lookupRecord({}, { delegable: false });
+      const at = (rec, opts) => R.lookupEntry({ mall: fakeMall({ invites: { [rec.id]: rec }, accesses: [relationship(SCOPE_A, ALICE, opts)] }), canRead: async () => true }, 'u1', rec.id, none);
+      const a = await at(live, {});
+      assert.equal(a.state, 'active');
+      assert.equal(a.delegable, true);
+      const e = await at(endedRec, {});
+      assert.ok(e != null, 'an ended relationship whose reach is true is answered');
+      assert.equal(e.state, 'ended');
+      assert.equal((await at(live, { completed: false })).state, 'ended', 'handshake not completed');
+      assert.equal((await at(notDelegable, {})).delegable, false);
+    }
     // the same ids as the roster; sameCore from the resolver; a foreign host is not same-core
     {
       const a = lookupRecord();
@@ -323,8 +339,11 @@ describe('[CMCRRO] cmc relationship reach: ids and roster', () => {
       const page = await R.buildRoster({ mall, isLocalCounterparty: resolver }, 'u1', await R.reachAuthorityOf(caller({ personal: true }), { readAccess: async () => null }));
       const ea = await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', a.id, none);
       const eb = await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', b.id, none);
-      assert.deepEqual(ea, { id: page.entries[0].id, scope: page.entries[0].scope, reach: true, sameCore: true });
-      assert.deepEqual(eb, { id: page.entries[1].id, scope: page.entries[1].scope, reach: true, sameCore: false });
+      const fromRoster = (e) => ({ id: e.id, scope: e.scope, state: e.state, delegable: e.delegable, reach: true, sameCore: e.sameCore });
+      assert.deepEqual(ea, fromRoster(page.entries[0]));
+      assert.deepEqual(eb, fromRoster(page.entries[1]));
+      assert.equal(ea.sameCore, true);
+      assert.equal(eb.sameCore, false);
       // the launch restriction
       assert.deepEqual(await R.lookupEntry({ mall, isLocalCounterparty: resolver, canRead: async () => true }, 'u1', a.id, { restricted: true, id: ea.id }), ea);
       assert.equal(await R.lookupEntry({ mall, canRead: async () => true }, 'u1', a.id, { restricted: true, id: eb.id }), null);
