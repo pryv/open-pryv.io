@@ -63,6 +63,7 @@ const OWNER = ['stepUp', 'ownerOnly'];
 const KEYS = {
   'versioning.forceKeepHistory': [L, OWNER],
   'versioning.deletionMode': [L, OWNER],
+  'versioning.deletionRecords.retentionDays': [L, OWNER],
   'uploads.maxSizeMb': [R, []],
   'uploads.maxFiles': [R, []],
   'webhooks.minIntervalMs': [L, []],
@@ -133,6 +134,8 @@ describe('[PCD] data policy in the platform store', function () {
     for (const key of Object.keys(KEYS)) assert.ok(!ok(key, null), key + ' refuses null');
     assert.ok(ok('versioning.deletionMode', 'keep-authors'));
     for (const bad of ['keep', 'KEEP-NOTHING', '']) assert.ok(!ok('versioning.deletionMode', bad), bad);
+    for (const good of [0, 1, 30, 36500]) assert.ok(ok('versioning.deletionRecords.retentionDays', good), String(good));
+    for (const bad of [-1, 36501, 1.5, '30']) assert.ok(!ok('versioning.deletionRecords.retentionDays', bad), String(bad));
     assert.ok(ok('uploads.maxSizeMb', 50));
     for (const bad of [0, 1025, 1.5, '50']) assert.ok(!ok('uploads.maxSizeMb', bad), String(bad));
     assert.ok(ok('webhooks.minIntervalMs', 1000));

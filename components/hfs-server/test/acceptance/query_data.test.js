@@ -30,7 +30,12 @@ describe('[HFSQ] Querying data from a HF series', function () {
   // change on every test run.
   let userId, streamId, streamId2, eventId, accessToken, createOnlyToken, secondStreamToken;
   let deniedChildId, emailsEventId, mixedEventId, hiddenEventId, starReadToken, starNoneToken;
+  let computableEventId, trashedComputableEventId, absentComputableEventId;
   before(() => {
+    const computableId = () => 'cmcrl_' + require('node:crypto').randomBytes(16).toString('hex');
+    computableEventId = computableId();
+    trashedComputableEventId = computableId();
+    absentComputableEventId = computableId();
     hiddenEventId = cuid();
     deniedChildId = cuid();
     emailsEventId = cuid();
@@ -59,6 +64,8 @@ describe('[HFSQ] Querying data from a HF series', function () {
     await user.event({ id: emailsEventId, type: 'series:mass/kg', streamIds: [':_emails:'] });
     await user.event({ id: mixedEventId, type: 'series:mass/kg', streamIds: [streamId, deniedChildId] });
     await user.event({ id: hiddenEventId, type: 'series:mass/kg', streamIds: [':_delegation:_internal:controlled'] });
+    await user.event({ id: computableEventId, type: 'series:mass/kg', streamIds: [streamId, deniedChildId] });
+    await user.event({ id: trashedComputableEventId, type: 'series:mass/kg', streamIds: [streamId, deniedChildId], trashed: true });
     await user.access({ token: starReadToken, type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
     await user.access({
       token: starNoneToken,
@@ -238,6 +245,31 @@ describe('[HFSQ] Querying data from a HF series', function () {
       .send({ format: 'flatJSON', fields: ['deltaTime', 'value'], points: [[0, 1]] });
     assert.strictEqual(write.status, 404, JSON.stringify(write.body));
     assert.strictEqual(write.body.error?.id, ErrorIds.UnknownResource);
+  });
+  it('[HFX4] the series of an event with a computable id the token cannot read answers as an absent id of that shape (404), for reads and writes', async function () {
+    const points = { format: 'flatJSON', fields: ['deltaTime', 'value'], points: [[0, 1]] };
+    const read = (id) => server.request().get(`/${userId}/events/${id}/series`).set('authorization', starNoneToken);
+    const write = (id) => server.request().post(`/${userId}/events/${id}/series`).set('authorization', starNoneToken).send(points);
+    // The batch route loads its events the same way.
+    const batch = (id) => server.request().post(`/${userId}/series/batch`).set('authorization', starNoneToken)
+      .send({ format: 'seriesBatch', data: [{ eventId: id, data: points }] });
+    // The answer with what legitimately differs taken out: the id named and the server's meta.
+    const shapeOf = (res, id) => {
+      const body = JSON.parse(JSON.stringify(res.body ?? {}).split(id).join('<id>'));
+      delete body.meta;
+      return { status: res.status, body };
+    };
+    for (const id of [computableEventId, trashedComputableEventId]) {
+      for (const [name, call] of [['read', read], ['write', write], ['batch', batch]]) {
+        const denied = await call(id);
+        const missing = await call(absentComputableEventId);
+        assert.strictEqual(missing.status, 404, 'control, ' + name + ': ' + JSON.stringify(missing.body));
+        assert.deepStrictEqual(shapeOf(denied, id), shapeOf(missing, absentComputableEventId), name + ' / ' + id);
+      }
+    }
+    // A token that reads it is answered as before.
+    const allowed = await server.request().get(`/${userId}/events/${computableEventId}/series`).set('authorization', accessToken);
+    assert.strictEqual(allowed.status, 200, JSON.stringify(allowed.body));
   });
   it('[HFX2] should refuse the series of an event that has a stream the token is denied', async function () {
     const denied = await server.request().get(`/${userId}/events/${mixedEventId}/series`).set('authorization', starNoneToken);

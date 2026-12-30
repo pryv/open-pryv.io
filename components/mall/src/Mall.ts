@@ -176,6 +176,37 @@ class Mall implements MallContract {
     }
   }
 
+  /**
+   * Of `userIds`, those holding in the local store an event deletion record
+   * deleted before `before` (pryv seconds); null when the local store cannot
+   * tell (the caller then looks at every account).
+   */
+  async usersWithLocalDeletionsBefore (userIds: string[], before: number): Promise<string[] | null> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    if (typeof store.listUsersWithDeletionsBefore !== 'function') return null;
+    try {
+      return await store.listUsersWithDeletionsBefore(userIds, before);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
+  /**
+   * Removes from the local store the account's oldest event deletion records
+   * deleted before `before` (pryv seconds), at most `limit`, with their
+   * version rows and the files still attached to them; null when the local
+   * store cannot remove them.
+   */
+  async removeLocalDeletionsBefore (userId: string, before: number, limit: number): Promise<{ records: number; versions: number } | null> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    if (typeof store.removeDeletionsBefore !== 'function') return null;
+    try {
+      return await store.removeDeletionsBefore(userId, before, limit);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
   /** Field sizes of the live events of the local store, against `caps`. */
   async localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes> {
     const store = this.storesById.get(storeDataUtils.LocalStoreId)!;

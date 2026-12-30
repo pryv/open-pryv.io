@@ -20,6 +20,81 @@
   server warns at boot and `bin/check-config.js` warns on an older Node. Native installs: upgrade Node to
   24.24.0 or later and run `npm rebuild`; a host can take the Node upgrade before this release.
 
+### CMC: no existence answer for a relationship the caller cannot read
+
+- Changed (status code): an event whose id a caller can compute, the CMC relationship record
+  (`consent/relationship-cmc`, id `cmcrl_` + a digest of the scope stream and the counterparty), now answers
+  404 `unknown-resource` (`Unknown event "<id>"`), exactly as an id that holds nothing, to an access that cannot
+  read it, on every call that names an event by id: `events.getOne`, `events.update`, `events.delete`,
+  `events.deleteAttachment`, the attachment download, the preview and the HF series reads and writes. Before,
+  these answered 403 `forbidden` (or, for a series write, the trashed refusal), so any access of the account, one
+  without read on the scope included, could tell whether the account had a relationship with a given person on a
+  given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
+  403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
+  key events) live in the hidden region and already answered 404; they are judged the same way.
+- **BREAKING for app and shared tokens that sync deletions** (`events.get` with `modifiedSince` and
+  `includeDeletions`, for instance the lib-js Monitor or an incremental backup run with a token reading the whole
+  store): a deletion record at such an id (the owner deleted the relationship record) is answered 404
+  `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
+  `events.get` lists for them. Such a token is no longer told that a relationship record was deleted: a copy it
+  keeps stays until it reads the records again. Before, an access reading the whole store got 200
+  `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
+  out of the CMC namespace), which told that the relationship had existed. Deletion records at random ids are
+  unchanged; the personal token gets them all.
+- **BREAKING (status codes, for accesses that cannot read the stream)**: the CMC channel streams of a relationship
+  (`<scope>:chats:<counterparty-slug>`, `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors`
+  parents), whose ids a caller can compute too, now answer an access that cannot read them exactly as an absent
+  stream: `events.get` naming one in `streams` answers 400 `unknown-referenced-resource` (was 403 `forbidden`) to an
+  access that does not list it (one that lists it, `create-only`, keeps 403); `streams.update` 404 `unknown-resource`
+  (was 403) to an access that does not list it; `events.create` and `events.update` naming one in `streamIds` 400
+  `unknown-referenced-resource` to an access that can neither list it nor create events in it (was 403, or the
+  trashed refusal). A client that read 403 there as "exists, not mine" now reads "unknown". The permission on such a stream is
+  judged from the parent its id names, whether it exists or not: an access holding `*` with a `none` entry on the
+  scope is now refused an absent channel id as an existing one by `streams.get` (`parentId`, 403), `streams.delete`
+  and the trash of `streams.update` (400 `cmc-reserved-stream-undeletable` / `cmc-reserved-stream`) and
+  `accesses.create` (403); before, an absent id fell back to the `*` level and was answered differently. Accesses
+  that read the scope get the same answers as before; other streams are unchanged.
+- **BREAKING for clients that name accesses in these shapes**: `accesses.create`, `accesses.update` changing the
+  name, an accept trigger's `content.accessName` (`consent/accept-cmc`) and an access request's
+  `cmcInvites[].accessName` (`POST /reg/access`) refuse the names the CMC plugin gives a relationship's accesses
+  (any name starting with `cmc-back-channel-`, and any `cmc:<x>:<y>@<z>` / `cmc-member:<x>:<y>@<z>`, the accepter's
+  default data grant): 400 `invalid-operation`, `data.id` `cmc-reserved-access-name`, for every token, the personal
+  one included, whether such an access exists or not. A client that names its own accesses or data grants this way
+  must choose another name. Before, `item-already-exists` told any access allowed to create accesses whether the
+  account had that relationship, and an access created first under a back-channel name (through the API or through
+  an accept's `accessName`) made that relationship's accept fail on the requester's side. An update that keeps an
+  access's stored name passes; accesses already stored under such names are untouched.
+
+### Event deletion records: an opt-in retention
+
+- New: `versioning.deletionRecords.retentionDays` (default 0: kept until the account is deleted, as before; a whole
+  number of days from 0 to 36500). Above 0, the event deletion records (what `events.get` with `modifiedSince` and
+  `includeDeletions` returns in `eventDeletions`) deleted more than that many days ago are removed, with the event's
+  earlier versions and the files a record still has attached (`versioning.deletionMode: keep-everything` keeps them).
+  A pass runs once a day on each core, in the worker that runs the account auto-deletion sweep, after a sweep pass
+  (the first sweep pass after a start runs one; one that stopped at its limit of 100,000 records or left an account
+  is followed by another at the next sweep pass), and logs `[event-deletions-purge] removed N event deletion
+  record(s) older than D day(s) ...` when it removed something. Accounts under erasure are left to it; only the local
+  store is purged (the managed store keeps its own).
+- Sync clients: a client syncing with a `modifiedSince` older than the retention no longer learns of the deletions
+  past it, and must read its data again in full. The id of a removed record is free again: an offline client that
+  retries an old `events.create` with its own id re-creates the event (while the record is kept: 409). With the
+  default 0 nothing changes.
+- Turning it on or shortening it is a line of each core's files. A row of the platform store (a data policy key next
+  to `versioning.deletionMode`, written by the owner with a recent second factor, `config:security`, read at each
+  pass) only keeps the records at least as long as a core's own value, 0 being forever: it may lengthen the
+  retention or turn the purge off. A write that would shorten it on the core it goes through is refused (409
+  `platform-config-lengthen-only`, `bin/platform-config.js set` too unless `--force`); a core whose files keep them
+  longer does not load such a row. In the files, a value that is not a whole number of days from 0 to 36500 refuses
+  the boot.
+- Interactions: the audit trail of the deletions is untouched (it records the `events.delete` call, not the record);
+  a backup restored after a pass brings the records it holds back, and the next pass removes them again. Series
+  points whose drop at `events.delete` was missed (the HF server down) are not dropped by the purge: a series event
+  created later at the same id shows them. Cached previews are checked against their attachment and never shown for
+  a new event at the same id. The relationship records of the CMC plugin are found at any of their ids, also when a
+  deletion record at a lower id was removed.
+- Docs: INSTALL.md (data policy keys), `config/default-config.yml`, the install wizard's appendix.
+
 ### Let's Encrypt: rotating the at-rest key
 
 - New: `letsEncrypt.atRestKeyPrevious` (optional, empty by default; a secret like `letsEncrypt.atRestKey`: base64 of

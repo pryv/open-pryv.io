@@ -25,7 +25,8 @@
  * (events.create takes cuid-shaped ids only) and a create on a taken id
  * fails. A record the owner deleted keeps its id (a deletion record): the
  * next accept writes at the id with the suffix `_1` (then `_2`, `_3`); a
- * lookup takes the first id holding a record that is not deleted.
+ * lookup reads every id and takes the first holding a record that is not
+ * deleted (a deletion record removed past its retention frees a lower id).
  *
  * Ordering: `acceptedAt` is read after the relationship access was minted or
  * healed, `endedAt` after it was deleted; an end older than the latest accept
@@ -83,7 +84,7 @@ type RecordOutcome =
   | { ok: true; eventId?: string; skipped: string }
   | { ok: false; reason: string };
 
-const ID_PREFIX = 'cmcrl_';
+const ID_PREFIX = C.RELATIONSHIP_RECORD_ID_PREFIX;
 // A record the owner deleted keeps its id: the next ids tried.
 const MAX_SUFFIX = 3;
 
@@ -115,19 +116,26 @@ function isRecordEvent (event: Record<string, unknown> | null | undefined, scope
 }
 
 /**
- * The record of (scope, counterparty), and the id a new one would take: the
- * ids are read in order; the first that holds a record wins, the first free
- * one is where a new record goes. `freeId` is null when every id is taken (a
- * record deleted at each of them).
+ * The record of (scope, counterparty), and the id a new one would take: every
+ * id is read, in order; the first that holds a record wins, wherever it is. An
+ * id holding nothing does not end the lookup: a deletion record at a lower id
+ * may have been removed past its retention (`versioning.deletionRecords`)
+ * while the record lives at a higher one. The first free id is where a new
+ * record goes, only when no id holds one. `freeId` is null when every id is
+ * taken (a record deleted at each of them).
  */
 async function findRecord (deps: RecordDeps, userId: string, scopeStreamId: string, counterparty: Identity): Promise<{ record: StoredRecord | null; freeId: string | null }> {
   const getOne = deps.mall.events?.getOne;
   if (getOne == null) return { record: null, freeId: null };
+  let freeId: string | null = null;
   for (let n = 0; n <= MAX_SUFFIX; n++) {
     const id = recordIdOf(scopeStreamId, counterparty, n);
     if (id == null) return { record: null, freeId: null };
     const event = await getOne.call(deps.mall.events, userId, id);
-    if (event == null) return { record: null, freeId: id };
+    if (event == null) {
+      if (freeId == null) freeId = id;
+      continue;
+    }
     // A record of another identity with the same slug (two counterparties
     // that shared it before the slug conflict check) is passed over like a
     // deleted one: each keeps its own record.
@@ -135,7 +143,7 @@ async function findRecord (deps: RecordDeps, userId: string, scopeStreamId: stri
       return { record: { eventId: id, content: event.content }, freeId: null };
     }
   }
-  return { record: null, freeId: null };
+  return { record: null, freeId };
 }
 
 function notify (deps: RecordDeps, userId: string, eventId: string): void {

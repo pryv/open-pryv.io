@@ -296,6 +296,11 @@ const CmcErrorIds = {
   // counterparty role on its own access, bypassing the handshake
   // entirely. Reject up-front.
   CLIENTDATA_CMC_FORBIDDEN: 'cmc-clientdata-cmc-forbidden',
+  // accesses.create (or an accesses.update changing the name) with a name of
+  // the form the plugin gives a relationship's accesses
+  // (`C.isDerivedAccessName`), whether an access holds it or not. Answered
+  // 400 `invalid-operation` with this `data.id`, for every token.
+  RESERVED_ACCESS_NAME: 'cmc-reserved-access-name',
   // An app or shared access tried to write a protocol record outside the
   // plugin's own paths: an events.update that touches an event on
   // `:_cmc:inbox` or `:_cmc:_internal:*` (moving it in or out, or rewriting

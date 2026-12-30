@@ -265,12 +265,14 @@ export type KeyDef = {
    */
   platformScope?: boolean;
   /**
-   * A key of `CORE_SCHEMA` whose row may only keep something at least as long
-   * as this core's own value (its `localCheck`, which reads the files, else
-   * the default): a write the `localCheck` refuses is refused (409
+   * A key whose row may only keep something at least as long as this core's
+   * own value (its `localCheck`, which reads the files, else the default): a
+   * write the `localCheck` refuses on the core that writes it is refused (409
    * `platform-config-lengthen-only`), and such a row put straight into the
-   * store is not loaded (the `localCheck` at each load). Removing the row is
-   * accepted: the core's own value applies again.
+   * store, or written through a core with other files, is not loaded (the
+   * `localCheck` at each load). Removing the row is accepted: the core's own
+   * value applies again. A key of `CORE_SCHEMA` (a row of one core) or of
+   * `SCHEMA` (a platform row, checked on each core).
    */
   lengthenOnlyLocal?: boolean;
   /**
@@ -702,6 +704,9 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   // events.get for the deletion records: the next change applies it.
   'versioning.forceKeepHistory': DATA(BOOL, GUARDED),
   'versioning.deletionMode': DATA({ enum: ['keep-nothing', 'keep-authors', 'keep-everything'] }, GUARDED),
+  // Read at each pass of the purge (business/src/events/deletionRecordsPurge.ts); 0 keeps them.
+  // A row only keeps them at least as long as a core's own files (written, and loaded).
+  'versioning.deletionRecords.retentionDays': DATA(INT(0, MAX_DAYS), { ...GUARDED, localCheck: eventDeletionRecordsRetentionCheck, lengthenOnlyLocal: true }),
   // The JSON body parser and the attachment parser are built once per worker.
   'uploads.maxSizeMb': DATA(INT(1, 1024), { appliesAt: 'restart' }),
   'uploads.maxFiles': DATA(INT(1, 100), { appliesAt: 'restart' }),
@@ -1679,12 +1684,28 @@ const STEP_UP = Object.freeze({ stepUp: true });
  * only hold 0. Reads this core's own value.
  */
 function deletionRecordsRetentionCheck (config: LocalReader, value: unknown): string | null {
+  return keptAtLeastLocally(config, 'accesses:deletionRecords:retentionDays', 'the access deletion records', value);
+}
+
+/**
+ * The retention of the event deletion records: a row applies on a core, and
+ * is written through it, only when it keeps them at least as long as this
+ * core's own value (its files, else 0, forever). A row may lengthen the
+ * retention or turn the purge off (0); turning it on or shortening it is a
+ * line of the core's files.
+ */
+function eventDeletionRecordsRetentionCheck (config: LocalReader, value: unknown): string | null {
+  return keptAtLeastLocally(config, 'versioning:deletionRecords:retentionDays', 'the event deletion records', value);
+}
+
+/** Why a retention row (`value` days, 0 forever) keeps less long than this core's own value at `path`, or null. */
+function keptAtLeastLocally (config: LocalReader, path: string, what: string, value: unknown): string | null {
   const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
-  const raw = read('accesses:deletionRecords:retentionDays');
+  const raw = read(path);
   const local = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
   if (value === 0 || typeof value !== 'number') return null;
-  if (local === 0) return 'this core keeps the access deletion records forever (its own files): a row may only keep them forever (0)';
-  return value < local ? `this core keeps the access deletion records ${local} days (its own files): a row may only keep them at least as long` : null;
+  if (local === 0) return `this core keeps ${what} forever (its own files): a row may only keep them forever (0)`;
+  return value < local ? `this core keeps ${what} ${local} days (its own files): a row may only keep them at least as long` : null;
 }
 
 /** `http.trustedProxies` as the boot checks it (middleware/src/clientIp.ts): an entry that cannot be used, or a list trusting every client. */

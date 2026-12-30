@@ -34,6 +34,7 @@ const { readWebhookLimits } = require('api-server/src/methods/helpers/webhookLim
 const { autoDeletionConfig } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
 const { erasureLedgerConfig } = require('business/src/erasureLedger/config.ts');
 const { managedRetentionConfig } = require('business/src/managedStorage/retention.ts');
+const { readEventDeletionRetentionDays } = require('business/src/events/deletionRecordsPurge.ts');
 const container = require('business/src/emails/container.ts');
 const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
 const verificationCode = require('business/src/emails/verificationCode.ts');
@@ -296,6 +297,41 @@ describe('[PDX] data policy in the platform store', function () {
     assert.match(JSON.stringify(row.notApplied), /at least as long/);
     await set('accountErasure.ledger.retentionDays', 0);
     assert.equal(erasureLedgerConfig(config).retentionDays, 0, 'kept forever');
+  });
+
+  it('[PDX8B] the event deletion records\' retention: a row only keeps them at least as long as the files; the purge reads the row in force', async () => {
+    const key = 'versioning.deletionRecords.retentionDays';
+    const days = () => readEventDeletionRetentionDays(config);
+    // The files keep them forever (the shipped 0): a row may hold 0 only.
+    assert.equal(days(), null);
+    const on = await put(key, 30);
+    assert.equal(on.status, 409, JSON.stringify(on.body));
+    assert.equal(on.body.error.id, 'platform-config-lengthen-only');
+    assert.match(on.body.error.message, /forever/);
+    await set(key, 0);
+    assert.equal(days(), null);
+    assert.deepEqual((await platformConfig.listEntries(db)).map((e) => e.key), [key]);
+    await reset();
+    // The files keep them 30 days: a row may lengthen it or turn the purge off.
+    await withInjectedConfig({ versioning: { deletionRecords: { retentionDays: 30 } } }, async () => {
+      assert.equal(days(), 30);
+      const shorter = await put(key, 10);
+      assert.equal(shorter.status, 409, JSON.stringify(shorter.body));
+      assert.equal(shorter.body.error.id, 'platform-config-lengthen-only');
+      assert.equal(shorter.body.error.data.local, 30);
+      await set(key, 60);
+      assert.equal(days(), 60, 'the purge reads the row in force');
+      await set(key, 0);
+      assert.equal(days(), null, 'a row of 0 turns the purge off');
+      // A shorter row put straight into the store (or written through a core with other files) is not loaded here.
+      await db.setPlatformKv(platformConfig.ROW_PREFIX + key, JSON.stringify({ value: 10, updatedAt: Date.now(), updatedBy: { kind: 'cli', coreId } }));
+      await platformConfig.loadScope(config, db, coreId);
+      assert.equal(days(), 30, 'the files\' value stays');
+      const list = await coreRequest.get(BASE).set('authorization', adminKey);
+      const row = list.body.entries.find((e) => e.key === key);
+      assert.equal(row.source, 'local');
+      assert.match(JSON.stringify(row.notApplied), /at least as long/);
+    });
   });
 
   it('[PDX9] what records the administrators\' own acts or proves erasures, and the private hosts webhook calls may reach, cannot be written', async () => {

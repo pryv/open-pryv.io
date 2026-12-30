@@ -21,6 +21,7 @@ const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePo
 // container): their per-access rules live in one table.
 const { reachesNamedStream, namedRegionGrant, namedRegionFor } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
 const { anchorsOfPermissions, uncoveredAnchors } = require('./reachAnchors.ts') as typeof import('./reachAnchors.ts');
+const { computableStreamParentId } = require('./computableEventIds.ts') as typeof import('./computableEventIds.ts');
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -1090,6 +1091,15 @@ class AccessLogic {
 
   /** In-store parent id of an in-store stream id (null at a store root or when unknown). */
   async _parentIdOf (storeId: string, streamId: string): Promise<string | null> {
+    // A stream id a caller can compute (a CMC channel) names its parent, where
+    // the plugin creates it and from where it never moves: taken from the id,
+    // so its level is the same whether the stream exists or not (a level read
+    // from the store would fall back to `*` for an absent one, and the
+    // difference would tell that it exists).
+    if (storeId === storeDataUtils.LocalStoreId) {
+      const fromId = computableStreamParentId(streamId);
+      if (fromId != null) return fromId;
+    }
     const mall = await getMall();
     if (storeId === MANAGED_STORE_ID) {
       const parents = await this._managedParents(mall);

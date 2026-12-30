@@ -274,6 +274,7 @@ admin:
         - uploads.maxSizeMb
         - user-account.delete
         - versioning.deletionMode
+        - versioning.deletionRecords.retentionDays
         - versioning.forceKeepHistory
         - webhooks.maxPerAccess
         - webhooks.maxPerUser
