@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Dependency (development): minimatch 11.0.31
+
+The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, the lint plugins) move from 11.0.10
+to 11.0.31: GHSA-p9q2-3w37-w9wr (moderate, a compile-time CPU cost on crafted patterns; versions 11.0.0 to
+11.0.24). The runtime copy (3.1.5, through the mail templates) is outside the advisory's range.
+
 ### Content-query indexes: per account, with planner statistics and bounded entries (issue 188)
 
 Measured on 1 million events (50 accounts, one of 50,000 events with 20,000 of the type, 80 % carrying the key):
