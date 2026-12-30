@@ -80,17 +80,28 @@ storages:
 
   # === PLATFORM-WIDE: content-query acceleration indexes ===
   # Content/clientData query conditions on events.get are always available
-  # (correct without indexes — sequential scan). Declaring paths here only
-  # creates acceleration indexes for them; declare identically on every core.
+  # (correct without indexes, by sequential scan). Declaring a path here only
+  # builds acceleration indexes for it, per account: `eq`, `in` (up to 100
+  # values) and range conditions on the path, and `prefix` conditions, are
+  # then served by index. A `types` scope serves reads naming exactly those
+  # types (not `type/*`). Values too large for an index (strings over 512
+  # characters) are still written, and found by `eq` / `in` by scan; the
+  # `prefix` index holds the first 256 characters of every string. Declare
+  # paths whose values are selective within an account (import keys, external
+  # ids): on a path with few distinct values, a small page can read slower
+  # with the declaration. Declare identically on every core; the indexes are
+  # built at start, concurrently (writes go on), and the start waits for them.
   # Engines without index support (SQLite) ignore this and serve by scan.
   # In the configuration files only: read when the storages start, before the
   # platform store answers.
   # Each entry: { field: content|clientData, path: <dot-path or $>, types?: [<event types>] }
-  # Example:
+  # Examples:
   #   contentIndexes:
   #     - field: content
   #       path: drug.codes.atc
   #       types: ['medication/exposure-assertion-v1']
+  #     - field: clientData   # an import that de-duplicates on a source key
+  #       path: sourceKey
   contentIndexes: []
 
   # === PER-CORE: managed store location (storage type managedStorage) ===

@@ -16,20 +16,31 @@ const noopLogger = { debug () {}, info () {}, warn () {}, error () {} };
 
 describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
   describe('[IXSL] statement builder', () => {
-    it('[IX01] builds partial jsonb + text indexes for a nested path', () => {
+    it('[IX01] builds the value index, the prefix index and the statistics object of a nested path', () => {
       const statements = buildIndexStatements({ field: 'content', path: 'drug.codes.atc', types: ['medication/exposure-assertion-v1'] });
-      assert.strictEqual(statements.length, 2);
-      const [jb, tx] = statements;
-      assert.match(jb.name, /^pryv_cq_[0-9a-f]{12}_jb$/);
-      assert.match(jb.sql, /CREATE INDEX CONCURRENTLY IF NOT EXISTS pryv_cq_[0-9a-f]{12}_jb ON events \(\(\(content #> '\{"drug","codes","atc"\}'\)\)\) WHERE \(content #> '\{"drug","codes","atc"\}'\) IS NOT NULL AND type IN \('medication\/exposure-assertion-v1'\)/);
-      assert.match(tx.sql, /#>> '\{"drug","codes","atc"\}'\)\) text_pattern_ops\)/);
+      assert.deepStrictEqual(statements.map((s) => s.kind), ['index', 'index', 'statistics']);
+      const [ju, tp, st] = statements;
+      assert.match(ju.name, /^pryv_cq_[0-9a-f]{12}_ju$/);
+      const base = ju.name.slice(0, -3);
+      assert.strictEqual(tp.name, base + '_tp');
+      assert.strictEqual(st.name, base + '_st');
+      const value = '(content #> \'{"drug","codes","atc"}\')';
+      const text = '(content #>> \'{"drug","codes","atc"}\')';
+      const types = " AND type IN ('medication/exposure-assertion-v1')";
+      assert.strictEqual(ju.sql, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_ju ON events (user_id, (${value})) ` +
+        `WHERE (jsonb_typeof(${value}) IN ('number', 'boolean') OR (jsonb_typeof(${value}) = 'string' AND length(${text}) <= 512))${types}`);
+      assert.strictEqual(tp.sql, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_tp ON events (user_id, (left(${text}, 256)) text_pattern_ops) ` +
+        `WHERE jsonb_typeof(${value}) = 'string'${types}`);
+      assert.strictEqual(st.sql, `CREATE STATISTICS IF NOT EXISTS ${base}_st ON (${value}) FROM events`);
     });
 
-    it('[IX02] supports root $ and clientData column', () => {
-      const [jb] = buildIndexStatements({ path: '$' });
-      assert.match(jb.sql, /ON events \(\(content\)\) WHERE content IS NOT NULL/);
-      const [jbCd] = buildIndexStatements({ field: 'clientData', path: 'ehr-sync:v2.externalId' });
-      assert.match(jbCd.sql, /client_data #> '\{"ehr-sync:v2","externalId"\}'/);
+    it('[IX02] supports root $ (no statistics object) and clientData column', () => {
+      const root = buildIndexStatements({ path: '$' });
+      assert.deepStrictEqual(root.map((s) => s.name.slice(-3)), ['_ju', '_tp']);
+      assert.match(root[0].sql, /ON events \(user_id, \(content\)\) WHERE \(jsonb_typeof\(content\) IN \('number', 'boolean'\) OR \(jsonb_typeof\(content\) = 'string' AND length\(\(content #>> '\{\}'\)\) <= 512\)\)$/);
+      assert.match(root[1].sql, /ON events \(user_id, \(left\(\(content #>> '\{\}'\), 256\)\) text_pattern_ops\) WHERE jsonb_typeof\(content\) = 'string'$/);
+      const [juCd] = buildIndexStatements({ field: 'clientData', path: 'ehr-sync:v2.externalId' });
+      assert.match(juCd.sql, /ON events \(user_id, \(\(client_data #> '\{"ehr-sync:v2","externalId"\}'\)\)\)/);
     });
 
     it('[IX03] rejects invalid declarations loudly', () => {
@@ -43,6 +54,37 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
       const a = buildIndexStatements({ path: 'a.b', types: ['t/1', 't/2'] })[0].name;
       const b = buildIndexStatements({ path: 'a.b', types: ['t/2', 't/1'] })[0].name;
       assert.strictEqual(a, b);
+    });
+
+    it('[IX19] the compile counts the index bounds as the server does: characters, or UTF-8 bytes in a SQL_ASCII database', () => {
+      const shape = require('../engines/postgresql/src/contentIndexShape.ts');
+      const on = (op, value) => shape.indexClauseOf({ field: 'clientData', path: ['k'], op, value });
+      const e = (n) => 'é'.repeat(n); // 2 bytes in UTF-8
+      try {
+        shape.setDeclaredPaths([{ field: 'clientData', segments: ['k'] }], 'UTF8');
+        assert.strictEqual(shape.serverLength(e(300)), 300);
+        assert.strictEqual(on('eq', e(512)), 'value');
+        assert.strictEqual(on('eq', e(513)), null);
+        assert.strictEqual(on('in', ['a', e(300)]), 'value');
+        assert.strictEqual(on('prefix', e(256)), 'prefix');
+        assert.strictEqual(on('prefix', e(257)), 'prefixStart');
+        assert.strictEqual(shape.prefixKeyStart(e(300)), e(256));
+
+        shape.setDeclaredPaths([{ field: 'clientData', segments: ['k'] }], 'SQL_ASCII');
+        assert.strictEqual(shape.serverLength(e(300)), 600);
+        assert.strictEqual(on('eq', e(256)), 'value'); // 512 bytes
+        assert.strictEqual(on('eq', e(257)), null);
+        assert.strictEqual(on('in', ['a', e(300)]), null);
+        assert.strictEqual(on('prefix', e(128)), 'prefix'); // 256 bytes
+        assert.strictEqual(on('prefix', e(129)), 'prefixStart');
+        // Cut between characters, never inside one.
+        assert.strictEqual(shape.prefixKeyStart('a' + e(128)), 'a' + e(127));
+        assert.strictEqual(shape.prefixKeyStart('a'.repeat(254) + '\u{20000}'), 'a'.repeat(254));
+        assert.strictEqual(on('eq', 'x'), 'value');
+        assert.strictEqual(on('eq', 'x'.repeat(513)), null);
+      } finally {
+        shape.setDeclaredPaths([]);
+      }
     });
   });
 
@@ -85,27 +127,86 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
       return res.rows.map((r) => r.indexname);
     }
 
-    it('[IX14] creates declared indexes, keeps them on re-run, drops on undeclare', async () => {
+    async function listCqStatistics () {
+      const res = await db.query(`
+        SELECT s.stxname AS name, pg_get_statisticsobjdef(s.oid) AS def
+        FROM pg_statistic_ext s JOIN pg_class t ON t.oid = s.stxrelid
+        WHERE t.relname = 'events' AND s.stxname LIKE 'pryv\\_cq\\_%' ORDER BY s.stxname`);
+      return res.rows;
+    }
+
+    it('[IX14] creates declared indexes and statistics, keeps them on re-run, drops on undeclare', async () => {
       const declarations = [
         { field: 'content', path: 'drug.codes.atc', types: ['medication/exposure-assertion-v1'] },
         { field: 'clientData', path: 'related' }
       ];
       const first = await reconcileContentIndexes(db, declarations, noopLogger);
-      assert.strictEqual(first.created.length, 4); // 2 per declaration
-      assert.deepStrictEqual(await listCqIndexes(), [...first.created].sort());
+      assert.strictEqual(first.created.length, 6); // 2 indexes + 1 statistics object per declaration
+      assert.deepStrictEqual(await listCqIndexes(), first.created.filter((n) => !n.endsWith('_st')).sort());
+      assert.deepStrictEqual((await listCqStatistics()).map((s) => s.name), first.created.filter((n) => n.endsWith('_st')).sort());
 
       const second = await reconcileContentIndexes(db, declarations, noopLogger);
       assert.strictEqual(second.created.length, 0);
       assert.strictEqual(second.dropped.length, 0);
-      assert.strictEqual(second.kept.length, 4);
+      assert.strictEqual(second.kept.length, 6);
 
       const third = await reconcileContentIndexes(db, [declarations[0]], noopLogger);
-      assert.strictEqual(third.dropped.length, 2);
-      assert.strictEqual(third.kept.length, 2);
+      assert.strictEqual(third.dropped.length, 3);
+      assert.strictEqual(third.kept.length, 3);
 
       const cleanup = await reconcileContentIndexes(db, [], noopLogger);
-      assert.strictEqual(cleanup.dropped.length, 2);
+      assert.strictEqual(cleanup.dropped.length, 3);
       assert.deepStrictEqual(await listCqIndexes(), []);
+      assert.deepStrictEqual(await listCqStatistics(), []);
+    });
+
+    it('[IX17] an index of the earlier shape is dropped only once its replacement is built', async function () {
+      this.timeout(20000);
+      const declaration = { field: 'clientData', path: 'sourceKey' };
+      const base = buildIndexStatements(declaration)[0].name.slice(0, -3);
+      const value = '(client_data #> \'{"sourceKey"}\')';
+      // The shape earlier versions built for this declaration
+      await db.query(`CREATE INDEX IF NOT EXISTS ${base}_jb ON events ((${value})) WHERE ${value} IS NOT NULL`);
+      await db.query(`CREATE INDEX IF NOT EXISTS ${base}_tx ON events (((client_data #>> '{"sourceKey"}')) text_pattern_ops) WHERE ${value} IS NOT NULL`);
+      const sent = [];
+      const spy = {
+        connectDedicated: async (name) => {
+          const client = await db.connectDedicated(name);
+          return { query: (sql, params) => { sent.push(sql); return client.query(sql, params); }, end: () => client.end() };
+        }
+      };
+      try {
+        const summary = await reconcileContentIndexes(spy, [declaration], noopLogger);
+        assert.deepStrictEqual([...summary.dropped].sort(), [base + '_jb', base + '_tx']);
+        const at = (start) => sent.findIndex((sql) => sql.startsWith(start));
+        const created = at(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_tp `);
+        assert.ok(at(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${base}_ju `) >= 0 && created >= 0, sent.join('\n'));
+        for (const old of ['_jb', '_tx']) {
+          assert.ok(at(`DROP INDEX CONCURRENTLY IF EXISTS "${base}${old}"`) > created, `${old} dropped after the new indexes are built:\n` + sent.join('\n'));
+        }
+        assert.deepStrictEqual(await listCqIndexes(), [base + '_ju', base + '_tp']);
+        const valid = await db.query("SELECT bool_and(i.indisvalid) AS valid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname LIKE 'pryv\\_cq\\_%'");
+        assert.strictEqual(valid.rows[0].valid, true);
+      } finally {
+        await reconcileContentIndexes(db, [], noopLogger);
+      }
+    });
+
+    it('[IX18] a statistics object on the value of a declared path, none on the root', async () => {
+      const nested = await reconcileContentIndexes(db, [{ field: 'clientData', path: 'sourceKey' }], noopLogger);
+      const statistics = await listCqStatistics();
+      assert.strictEqual(statistics.length, 1);
+      assert.match(statistics[0].name, /^pryv_cq_[0-9a-f]{12}_st$/);
+      assert.ok(nested.created.includes(statistics[0].name));
+      assert.match(statistics[0].def, /ON \(client_data #> '\{sourceKey\}'::text\[\]\) FROM events/);
+
+      const root = await reconcileContentIndexes(db, [{ field: 'clientData', path: '$' }], noopLogger);
+      assert.deepStrictEqual(await listCqStatistics(), []);
+      assert.ok(root.dropped.includes(statistics[0].name), 'undeclared: dropped');
+      // The root value is a plain column: PostgreSQL takes no statistics object
+      // on it alone, its column statistics serve.
+      await assert.rejects(() => db.query('CREATE STATISTICS pryv_cq_ix18root ON (client_data) FROM events'), /at least 2 columns/);
+      await reconcileContentIndexes(db, [], noopLogger);
     });
 
     it('[IX11] declared indexes are valid and usable', async () => {

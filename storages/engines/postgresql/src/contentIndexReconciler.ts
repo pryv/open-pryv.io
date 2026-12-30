@@ -9,22 +9,33 @@
  * Declarative reconciliation of content-query acceleration indexes.
  *
  * Operators declare paths in `storages.contentIndexes` (platform-wide
- * config); this module makes the `events` table's `pryv_cq_*` indexes
- * match the declaration: missing ones are created (CONCURRENTLY, so writes
- * to `events` go on during the build), undeclared or invalid ones are dropped
- * (CONCURRENTLY too), except an index another session is still building. It
- * runs on a connection of its own, under an advisory lock.
+ * config); this module makes the `events` table's `pryv_cq_*` indexes and
+ * statistics objects match the declaration: missing ones are created (indexes
+ * CONCURRENTLY, so writes to `events` go on during the build), then undeclared
+ * or invalid ones are dropped (CONCURRENTLY too), except an index another
+ * session is still building. Creating before dropping keeps an upgraded
+ * declaration served while its new indexes are built. It runs on a connection
+ * of its own, under an advisory lock.
  *
  * Indexes are pure acceleration: content queries are correct without
- * them (sequential scan). Two partial indexes per declared path:
- * - `_jb`: B-tree on the jsonb value, serves eq / in / range conditions
- *   (they compare in the jsonb domain).
- * - `_tx`: B-tree (text_pattern_ops) on the text value, serves prefix.
+ * them (sequential scan). Per declared path (shapes in `contentIndexShape.ts`):
+ * - `_ju`: B-tree on (account, jsonb value), partial on the values it can
+ *   hold; serves eq / in / range conditions (they compare in the jsonb domain).
+ *   The account leads because the table is shared: a lookup reads its own
+ *   account's entries only.
+ * - `_tp`: B-tree on (account, start of the string, text_pattern_ops),
+ *   partial on strings; serves prefix.
+ * - `_st` (not for the root `$`): statistics on the jsonb value. The planner
+ *   does not use the statistics of a partial expression index when it
+ *   estimates a condition: without these it estimates an `eq` at 0.5 % of
+ *   the table and a 100-value `in` at half of it, and reads by type instead.
+ *   The root value is a plain column, with statistics of its own.
  */
 
 import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 import { acquireAdvisoryLock, releaseAdvisoryLock } from './advisoryLock.ts';
+import { valueIndexPredicate, prefixIndexKey, setDeclaredPaths } from './contentIndexShape.ts';
 const require = createRequire(import.meta.url);
 
 const crypto = require('node:crypto');
@@ -35,7 +46,12 @@ type ClientLike = { query: (sql: string, params?: unknown[]) => Promise<QueryRes
 /** The part of DatabasePG used here: a connection outside its pools. */
 type DbLike = { connectDedicated: (applicationName: string) => Promise<ClientLike & { end: () => Promise<void> }> };
 type IndexDeclaration = { field?: 'content' | 'clientData'; path: string; types?: string[] };
-/** `building`: invalid indexes another session is still building, left as they are. */
+/** One object a declaration asks for: an index or a statistics object. */
+type ManagedObject = { name: string; kind: 'index' | 'statistics'; sql: string };
+/**
+ * Names of indexes and statistics objects. `building`: invalid indexes another
+ * session is still building, left as they are.
+ */
 type ReconcileSummary = { created: string[]; dropped: string[]; kept: string[]; building: string[] };
 
 const INDEX_PREFIX = 'pryv_cq_';
@@ -49,7 +65,7 @@ const LOCK_LABEL = 'content-query indexes';
 const TYPE_REGEXP = /^[a-zA-Z0-9*/:_-]+$/;
 
 export { reconcileContentIndexes, buildIndexStatements };
-export type { IndexDeclaration, ReconcileSummary };
+export type { IndexDeclaration, ManagedObject, ReconcileSummary };
 
 /** A LIKE pattern matching names that start with `prefix` literally (`_` and `%` escaped). */
 function likePrefix (prefix: string): string {
@@ -61,11 +77,8 @@ function quoteIdentifier (name: string): string {
   return '"' + name.replace(/"/g, '""') + '"';
 }
 
-/**
- * Build the two CREATE INDEX statements (and their names) for one declaration.
- * Throws on invalid declarations: config errors should fail loudly at boot.
- */
-function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: string; sql: string }> {
+/** A declaration checked: its field, path segments (null for the root) and types. */
+function checkDeclaration (declaration: IndexDeclaration): { field: 'content' | 'clientData'; segments: string[] | null; types: string[] } {
   if (declaration == null || typeof declaration !== 'object') {
     throw new Error('Invalid storages.contentIndexes entry: expected an object with a "path".');
   }
@@ -76,11 +89,21 @@ function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: str
   if (typeof declaration.path !== 'string' || declaration.path.length === 0) {
     throw new Error('Invalid storages.contentIndexes entry: missing "path".');
   }
-  const segments = parseJsonPath(declaration.path); // throws on bad grammar
+  const segments: string[] | null = parseJsonPath(declaration.path); // throws on bad grammar
   const types = declaration.types ?? [];
   if (!Array.isArray(types) || types.some((t) => typeof t !== 'string' || !TYPE_REGEXP.test(t))) {
     throw new Error(`Invalid storages.contentIndexes entry for path '${declaration.path}': "types" must be an array of event types.`);
   }
+  return { field, segments, types };
+}
+
+/**
+ * Build the statements (and names) of the indexes and statistics object of
+ * one declaration. Throws on invalid declarations: config errors should fail
+ * loudly at boot.
+ */
+function buildIndexStatements (declaration: IndexDeclaration): ManagedObject[] {
+  const { field, segments, types } = checkDeclaration(declaration);
 
   const column = field === 'clientData' ? 'client_data' : 'content';
   const pathLiteral = segments === null
@@ -88,43 +111,60 @@ function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: str
     : `'{${segments.map((s: string) => `"${s}"`).join(',')}}'`;
   const jsonbExpr = pathLiteral === null ? column : `(${column} #> ${pathLiteral})`;
   const textExpr = pathLiteral === null ? `(${column} #>> '{}')` : `(${column} #>> ${pathLiteral})`;
-  let predicate = `${jsonbExpr} IS NOT NULL`;
-  if (types.length > 0) {
-    predicate += ` AND type IN (${types.map((t) => `'${t}'`).join(', ')})`;
-  }
+  const typesPredicate = types.length > 0 ? ` AND type IN (${types.map((t) => `'${t}'`).join(', ')})` : '';
 
   const hash: string = crypto.createHash('sha1')
     .update(`${field}\n${declaration.path}\n${[...types].sort().join(',')}`)
     .digest('hex').slice(0, 12);
   const baseName = `${INDEX_PREFIX}${hash}`;
 
-  return [
-    { name: `${baseName}_jb`, sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${baseName}_jb ON events ((${jsonbExpr})) WHERE ${predicate}` },
-    { name: `${baseName}_tx`, sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${baseName}_tx ON events ((${textExpr}) text_pattern_ops) WHERE ${predicate}` }
+  const objects: ManagedObject[] = [
+    {
+      name: `${baseName}_ju`,
+      kind: 'index',
+      sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${baseName}_ju ON events (user_id, (${jsonbExpr})) WHERE ${valueIndexPredicate(jsonbExpr, textExpr)}${typesPredicate}`
+    },
+    {
+      name: `${baseName}_tp`,
+      kind: 'index',
+      sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${baseName}_tp ON events (user_id, (${prefixIndexKey(textExpr)}) text_pattern_ops) WHERE jsonb_typeof(${jsonbExpr}) = 'string'${typesPredicate}`
+    }
   ];
+  if (segments !== null) {
+    objects.push({ name: `${baseName}_st`, kind: 'statistics', sql: `CREATE STATISTICS IF NOT EXISTS ${baseName}_st ON (${jsonbExpr}) FROM events` });
+  }
+  return objects;
 }
 
 /**
- * Make the events table's `pryv_cq_*` indexes match the declarations. Runs
- * on a connection of its own outside the pools, holding an advisory lock (one
- * run at a time across processes, polled: see `advisoryLock.ts`), with no
- * statement or lock time limit; the connection is ended afterwards, which
- * releases the lock whatever happened. The declarations are checked first.
+ * Make the events table's `pryv_cq_*` indexes and statistics objects match
+ * the declarations. Runs on a connection of its own outside the pools, holding
+ * an advisory lock (one run at a time across processes, polled: see
+ * `advisoryLock.ts`), with no statement or lock time limit; the connection is
+ * ended afterwards, which releases the lock whatever happened. The
+ * declarations are checked first, then handed to the SQL compile of this
+ * process with the database's encoding (`setDeclaredPaths`), so its reads on
+ * declared paths are written for the indexes.
  */
 async function reconcileContentIndexes (db: DbLike, declarations: unknown, logger: Logger): Promise<ReconcileSummary> {
   const declared = (declarations ?? []) as IndexDeclaration[];
   if (!Array.isArray(declared)) {
     throw new Error('Invalid storages.contentIndexes: expected an array.');
   }
-  const desired = new Map<string, string>(); // name → CREATE statement
+  const desired = new Map<string, ManagedObject>();
   for (const declaration of declared) {
-    for (const { name, sql } of buildIndexStatements(declaration)) {
-      desired.set(name, sql);
+    for (const object of buildIndexStatements(declaration)) {
+      desired.set(object.name, object);
     }
   }
+  const paths = declared.map(checkDeclaration);
 
   const client = await db.connectDedicated('open-pryv.io content-query indexes');
   try {
+    // The units `length` and `left` count in (bytes in a SQL_ASCII database),
+    // which the compile must count in too.
+    const encodingRes = await client.query('SHOW server_encoding');
+    setDeclaredPaths(paths, String(encodingRes.rows[0]?.server_encoding ?? 'UTF8'));
     await client.query('SET statement_timeout = 0');
     await client.query('SET lock_timeout = 0');
     await acquireAdvisoryLock(client, CONTENT_INDEXES_LOCK_KEY, logger, { label: LOCK_LABEL, holderDoing: 'reconciling them' });
@@ -144,7 +184,7 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
   }
 }
 
-async function reconcileLocked (db: ClientLike, desired: Map<string, string>, logger: Logger): Promise<ReconcileSummary> {
+async function reconcileLocked (db: ClientLike, desired: Map<string, ManagedObject>, logger: Logger): Promise<ReconcileSummary> {
   const summary: ReconcileSummary = { created: [], dropped: [], kept: [], building: [] };
 
   // Existing pryv_cq_* indexes + validity (a failed CONCURRENTLY build
@@ -171,18 +211,30 @@ async function reconcileLocked (db: ClientLike, desired: Map<string, string>, lo
     desired.delete(name);
   }
 
-  // Drop: undeclared, or declared-but-invalid (will be recreated below)
-  for (const [name, valid] of existing) {
-    if (desired.has(name) && valid) continue;
-    // A catalog name: quoted, so it is dropped exactly as named
+  // Existing pryv_cq_* statistics objects of the events table.
+  const statisticsRes = await db.query(`
+    SELECT s.stxname AS name
+    FROM pg_statistic_ext s
+    JOIN pg_class t ON t.oid = s.stxrelid
+    WHERE t.relname = 'events' AND s.stxname LIKE $1`, [likePrefix(INDEX_PREFIX)]);
+  const existingStatistics = new Set<string>(statisticsRes.rows.map((r) => r.name as string));
+
+  // A catalog name: quoted, so it is dropped exactly as named
+  const dropIndex = async (name: string): Promise<void> => {
     await db.query(`DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(name)}`);
     summary.dropped.push(name);
     existing.delete(name);
+  };
+
+  // 1. Declared but invalid: dropped, recreated below
+  for (const [name, valid] of existing) {
+    if (desired.has(name) && !valid) await dropIndex(name);
   }
 
-  // Create missing
-  for (const [name, sql] of desired) {
-    if (existing.has(name)) {
+  // 2. Create missing, before anything undeclared goes: an upgraded
+  // declaration (a new index shape) stays served while it is built.
+  for (const [name, { kind, sql }] of desired) {
+    if (kind === 'index' ? existing.has(name) : existingStatistics.has(name)) {
       summary.kept.push(name);
       continue;
     }
@@ -190,9 +242,19 @@ async function reconcileLocked (db: ClientLike, desired: Map<string, string>, lo
     summary.created.push(name);
   }
 
-  // Refresh planner statistics after index changes: without this the
-  // planner can pick poor plans (e.g. for `= ANY(jsonb[])`) until the
-  // next autovacuum ANALYZE.
+  // 3. Drop undeclared
+  for (const name of [...existing.keys()]) {
+    if (!desired.has(name)) await dropIndex(name);
+  }
+  for (const name of existingStatistics) {
+    if (desired.has(name)) continue;
+    await db.query(`DROP STATISTICS IF EXISTS ${quoteIdentifier(name)}`);
+    summary.dropped.push(name);
+  }
+
+  // 4. Refresh planner statistics after changes: a new statistics object is
+  // empty until then, and without it the planner can pick poor plans (e.g.
+  // for `= ANY(jsonb[])`) until the next autovacuum ANALYZE.
   if (summary.created.length > 0 || summary.dropped.length > 0) {
     await db.query('ANALYZE events');
   }

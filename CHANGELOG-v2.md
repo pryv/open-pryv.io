@@ -19,6 +19,30 @@
   replacement character instead (`neq` matched every event).
 - Values with valid surrogate pairs (emoji) are unchanged.
 
+### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
+
+- Changed: each path declared in `storages.contentIndexes` now gets indexes led by the account, plus planner
+  statistics on the path, and `in` conditions use them too. A lookup by a `clientData` or `content` key (`eq`, or
+  `in` with up to 100 values) on an account with 20,000 events of the type goes from about 50 ms to under 1 ms once
+  the path is declared, and a narrow `prefix` lookup from about 1 to 2 ms to under 0.1 ms (measured on 1 million
+  events; 10 to 16 ms without a declaration). Example for an import that de-duplicates on `clientData.sourceKey`:
+  `storages.contentIndexes: [{ field: clientData, path: sourceKey }]`. Declare paths whose values are selective
+  within an account (import keys, external ids): on a path with few distinct values, a small page can read slower
+  with the declaration than without. A `types` scope serves reads naming exactly those types (not `type/*`).
+  `exists: true` conditions are no longer served by these indexes.
+- Fixed: with a path declared, an `events.create` or `events.update` whose value at that path was a large, poorly
+  compressible string (from about 2.7 kB) failed with an internal error (`index row requires ... bytes`). The value
+  index now leaves out strings over 512 characters (512 bytes on a database whose encoding is `SQL_ASCII`), and the
+  `prefix` index keeps the first 256 of any string: such an event is written, and found by the same conditions.
+- Upgrade: deployments that already declare paths get their indexes rebuilt once at the next start (two indexes per
+  declared path, concurrently, writes go on, the start waits; about 5 to 7 s per million events and per declared path
+  on a development machine, more on a loaded or cold database). The earlier indexes are dropped only once the new
+  ones are built. Deployments without a declaration: no change. Upgrade every process using the database together:
+  a process of an earlier release that starts on the same database drops the new indexes and builds its own again
+  (the next start of this release reverses it). To go back to an earlier release, remove the declaration first: with
+  the declaration kept, the earlier release rebuilds its indexes at start, and if an event with a large value at a
+  declared path was written meanwhile, that build fails and the start stops with an error.
+
 ### Security: Node.js 24.24.0
 
 - The Docker image moves from Node 24.22.3 to 24.24.0, which carries the Node.js security release of

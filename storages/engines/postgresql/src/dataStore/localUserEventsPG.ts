@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
+import { indexClauseOf, valueIndexPredicate, prefixIndexKey, prefixKeyStart } from '../contentIndexShape.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
@@ -957,8 +958,9 @@ function pageBucket (n: number): number {
 /**
  * The cache key of a probe's decision: the upper time bound rounded down to the minute,
  * a content or clientData condition by its shape only (field, path, operator,
- * and for `in` the number of values rounded up to a power of two), so lookups
- * by different keys of the same shape share one decision.
+ * for `in` the number of values rounded up to a power of two, and whether it
+ * carries an index clause), so lookups by different keys of the same shape
+ * share one decision.
  */
 function planCacheKey (t: EventTables, userId: string, direction: string, wanted: number, lists: string[][], otherConditions: LocalQueryItem[]): string {
   const conditions = otherConditions.map((item) => {
@@ -968,7 +970,7 @@ function planCacheKey (t: EventTables, userId: string, direction: string, wanted
       const values = Array.isArray(condition.value)
         ? pageBucket(condition.value.length)
         : condition.op === 'exists' ? condition.value : null;
-      return { type: item.type, field: condition.field, path: condition.path, op: condition.op, values };
+      return { type: item.type, field: condition.field, path: condition.path, op: condition.op, values, indexClause: indexClauseOf(condition) };
     }
     const content = item.content as { field?: string, value?: unknown } | null;
     if (content != null && typeof content.value === 'number' && item.type === ROUNDED_TIME_BOUND.type && content.field === ROUNDED_TIME_BOUND.field) {
@@ -1175,6 +1177,13 @@ function convertQueryItem (t: EventTables, item: LocalQueryItem, idx: number, pa
  * matcher in storages/shared/contentQueryConditions.ts): comparisons stay
  * in the jsonb domain (`to_jsonb`) so no text→numeric cast can fail and
  * `true` never equals `1` nor `'true'`.
+ *
+ * The path is a bound parameter; an index on a declared path still matches
+ * because reads run on custom plans (the bound path is a constant when the
+ * statement is planned), which a named statement on a generic plan would not
+ * be. On a declared path the condition also carries the index's predicate or
+ * key (`indexClauseOf`, see `contentIndexShape.ts`), which never changes the
+ * result.
  */
 function convertJsonCondition (condition: NormalizedCondition, idx: number, params: unknown[]): { condition: string, nextIdx: number } {
   const col = condition.field === 'clientData' ? 'e.client_data' : 'e.content';
@@ -1196,10 +1205,14 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
     const cast = typeof value === 'number' ? 'numeric' : typeof value === 'boolean' ? 'boolean' : 'text';
     return `${jsonbExpr} = to_jsonb($${idx++}::${cast})`;
   };
+  const indexClause = indexClauseOf(condition);
+  // `eq` / `in` on a declared path: the value index holds every value they can match
+  const withValueIndex = (sql: string): string =>
+    indexClause === 'value' ? `(${sql} AND ${valueIndexPredicate(jsonbExpr, textExpr)})` : sql;
 
   switch (condition.op) {
     case 'eq':
-      return { condition: eqExpr(condition.value as string | number | boolean), nextIdx: idx };
+      return { condition: withValueIndex(eqExpr(condition.value as string | number | boolean)), nextIdx: idx };
     case 'neq':
       return { condition: `(${typeExpr} IS NOT NULL AND NOT ${eqExpr(condition.value as string | number | boolean)})`, nextIdx: idx };
     case 'in': {
@@ -1208,7 +1221,7 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
       // jsonb containment.
       params.push((condition.value as Array<string | number | boolean>).map((v) => JSON.stringify(v)));
       return {
-        condition: `${jsonbExpr} = ANY($${idx++}::jsonb[])`,
+        condition: withValueIndex(`${jsonbExpr} = ANY($${idx++}::jsonb[])`),
         nextIdx: idx
       };
     }
@@ -1228,9 +1241,21 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
       };
     }
     case 'prefix': {
-      params.push((condition.value as string).replace(/[\\%_]/g, (m) => '\\' + m) + '%');
+      const likePattern = (prefix: string): string => prefix.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+      params.push(likePattern(condition.value as string));
+      const pattern = `$${idx++}`;
+      // On a declared path, a prefix no longer than the prefix index key
+      // matches the string exactly when it matches its key; a longer one
+      // keeps the index through the start of the prefix the key holds.
+      let onKey = '';
+      if (indexClause === 'prefix') {
+        onKey = ` AND ${prefixIndexKey(textExpr)} LIKE ${pattern} ESCAPE '\\'`;
+      } else if (indexClause === 'prefixStart') {
+        params.push(likePattern(prefixKeyStart(condition.value as string)));
+        onKey = ` AND ${prefixIndexKey(textExpr)} LIKE $${idx++} ESCAPE '\\'`;
+      }
       return {
-        condition: `(${typeExpr} = 'string' AND ${textExpr} LIKE $${idx++} ESCAPE '\\')`,
+        condition: `(${typeExpr} = 'string' AND ${textExpr} LIKE ${pattern} ESCAPE '\\'${onKey})`,
         nextIdx: idx
       };
     }
