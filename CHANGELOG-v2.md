@@ -8,8 +8,10 @@
   part of a valid pair, for example `"\ud800"`) in any string or object key, at any depth, is refused with
   `400 invalid-parameters-format` before the method runs, whatever the transport: HTTP JSON bodies and query
   strings, multipart event fields, batch calls (the whole batch is refused) and socket.io, `subscribe` included.
-  The message names where the surrogate is, for example `clientData.a`. HF series bodies are refused the same
-  way.
+  The message names where the surrogate is, for example `clientData.a`. HF series bodies, the registration and
+  access-request routes (`/reg/*`, for example `POST /reg/access`) and the `/system` routes (once the caller is
+  authenticated) are refused the same way. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749
+  error, `400 { "error": "invalid_request", "error_description": ... }`.
 - Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
   access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
   was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.

@@ -246,10 +246,15 @@ class Application {
   async initiateRoutes () {
     // Register routes: always available (register functionality is built-in)
     require('./routes/register.ts').default(this.expressApp, this);
-    require('./routes/reg/access.ts').default(this.expressApp, this);
-    require('./routes/reg/records.ts').default(this.expressApp, this);
-    require('./routes/reg/apps.ts').default(this.expressApp, this);
-    require('./routes/reg/legacy.ts').default(this.expressApp, this);
+    // The reg routes below answer without the API call dispatcher, which
+    // checks the parameters of every method call: each of their routes gets
+    // the same lone-surrogate check first.
+    const { withRouteGuard } = require('./routes/guardedRoutes.ts');
+    const regApp = withRouteGuard(this.expressApp, require('middleware').refuseLoneSurrogates);
+    require('./routes/reg/access.ts').default(regApp, this);
+    require('./routes/reg/records.ts').default(regApp, this);
+    require('./routes/reg/apps.ts').default(regApp, this);
+    require('./routes/reg/legacy.ts').default(regApp, this);
     // External ids: the core lookup (the account routes come with account.ts).
     require('./routes/externalIds.ts').lookupRoute(this.expressApp, this);
 

@@ -22,6 +22,7 @@ const notFound = require('./notFound.ts').default;
 const override = require('./override.ts').default;
 const queryParser = require('./queryParser.ts').default;
 const { refuseInvalidQuery } = require('./queryParser.ts');
+const refuseLoneSurrogates = require('./refuseLoneSurrogates.ts').default;
 const requestTrace = require('./requestTrace.ts').default;
 const setMethodId = require('./setMethodId.ts').default;
 const setMinimalMethodContext = require('./setMinimalMethodContext.ts').default;
@@ -43,6 +44,7 @@ export {
   override,
   queryParser,
   refuseInvalidQuery,
+  refuseLoneSurrogates,
   requestTrace,
   setMethodId,
   setMinimalMethodContext,

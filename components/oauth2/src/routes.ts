@@ -62,6 +62,7 @@ const { handleToken } = require('./routes/token.ts');
 const { corsMiddleware, OAUTH_CORS_PATHS } = require('./cors.ts');
 const { issuerFromConfig } = require('./issuer.ts');
 const { logServerError } = require('./serverLog.ts');
+const { loneSurrogatePath, loneSurrogateMessage } = require('utils').loneSurrogates;
 
 type RouteHandler = (req: Request, res: Response, next: NextFunction) => Promise<void> | void;
 
@@ -79,6 +80,17 @@ type RouteHandler = (req: Request, res: Response, next: NextFunction) => Promise
  */
 export function guardRoute (handler: RouteHandler): (req: Request, res: Response, next: NextFunction) => Promise<void> {
   return async function guardedRoute (req: Request, res: Response, next: NextFunction): Promise<void> {
+    // These routes do not go through the API call dispatcher, which refuses a
+    // lone UTF-16 surrogate in any method call: the same check, answered as
+    // the RFC 6749 malformed-request error the routes give for bad input.
+    const surrogatePath = loneSurrogatePath(req.body) ?? loneSurrogatePath(req.query);
+    if (surrogatePath != null) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ error: 'invalid_request', error_description: loneSurrogateMessage(surrogatePath) }));
+      return;
+    }
     try {
       await handler(req, res, next);
     } catch (err: unknown) {

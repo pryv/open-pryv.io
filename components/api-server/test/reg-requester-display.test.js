@@ -115,10 +115,10 @@ describe('[RQDS] access requests: requesterDisplay', () => {
       [{ name: {} }, /^requesterDisplay\.name must be/],
       [{ name: 'Cycle', purpose: 'P'.repeat(141) }, /^requesterDisplay\.purpose must be/],
       [{ name: 'Cycle', purpose: 'line one\nline two' }, /^requesterDisplay\.purpose must be/],
-      // Invisible characters: format, private-use, unassigned, surrogate,
-      // separators and the blank letters that render as nothing.
+      // Invisible characters: format, private-use, unassigned, separators and
+      // the blank letters that render as nothing (a lone surrogate: below).
       ...['\u00ad', '\u061c', '\u2061', '\u2064', '\u180e', '\u{e0041}', '\u2028', '\u2029', '\u034f', '\u115f',
-        '\u1160', '\u17b4', '\u17b5', '\u180b', '\u180f', '\u2800', '\u3164', '\uffa0', '\ue000', '\u0378', '\ud800', '\ufeff',
+        '\u1160', '\u17b4', '\u17b5', '\u180b', '\u180f', '\u2800', '\u3164', '\uffa0', '\ue000', '\u0378', '\ufeff',
         '\ufe00', '\ufe0e', '\ufe0f', '\u{e0100}', '\u{e01ef}', '\u{16fe4}', '\u{1d159}', '\u200c', '\u200d']
         .map((c) => [{ name: 'Cy' + c + 'cle' }, /^requesterDisplay\.name must be/]),
       // The emoji presentation selector at the start of a text (also once
@@ -148,6 +148,13 @@ describe('[RQDS] access requests: requesterDisplay', () => {
         if (typeof text === 'string' && text.trim() !== '') assert.ok(!res.body.error.message.includes(text), 'value not echoed: ' + label);
       }
     }
+    // A lone surrogate is refused before the request is read, like in any API
+    // input, naming where it is and not echoing the value.
+    const lone = await create({ requesterDisplay: { name: 'Cy\ud800cle' } });
+    assert.strictEqual(lone.status, 400);
+    assert.strictEqual(lone.body.error.id, 'invalid-parameters-format');
+    assert.match(lone.body.error.message, /^Invalid parameters: requesterDisplay\.name holds a lone UTF-16 surrogate/);
+    assert.ok(!lone.body.error.message.includes('Cy'), 'value not echoed');
     // Limits are inclusive.
     const atLimit = await create({ requesterDisplay: { name: 'N'.repeat(64), purpose: 'P'.repeat(140) } });
     assert.strictEqual(atLimit.status, 201);
