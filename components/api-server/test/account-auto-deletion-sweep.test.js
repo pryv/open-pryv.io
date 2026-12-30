@@ -1386,6 +1386,153 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.ok(lines.some((l) => l.msg.includes('refused for good')), JSON.stringify(lines));
   });
 
+  describe('[ADSWS] the real reminder mail over SMTP', function () {
+    const net = require('node:net');
+    let template, servers;
+
+    before(async function () {
+      template = 'adsw-smtp-' + cuid.slug().toLowerCase();
+      const platformDB = require('storages').platformDB;
+      await platformDB.setMailTemplate(template, 'en', 'subject', '| Reminder');
+      await platformDB.setMailTemplate(template, 'en', 'html', 'p Reminder');
+    });
+
+    beforeEach(async function () {
+      servers = [];
+      // The in-process mail component starts with the transport each test sets.
+      await require('mail').close();
+    });
+
+    afterEach(async function () {
+      await require('mail').close();
+      for (const server of servers) await server.close();
+    });
+
+    /**
+     * A local SMTP server that answers MAIL FROM with `replies.mail` and each
+     * RCPT TO with `replies.rcpt(address)`, so the failure has the shape the
+     * real transport gives it. `seen` lists the commands it got.
+     */
+    async function smtpServer (replies) {
+      const seen = { mail: 0, rcpt: [] };
+      const server = net.createServer((socket) => {
+        socket.setEncoding('utf8');
+        socket.on('error', () => {});
+        let buffer = '';
+        socket.write('220 adsw.test ESMTP\r\n');
+        socket.on('data', (chunk) => {
+          buffer += chunk;
+          let end;
+          while ((end = buffer.indexOf('\r\n')) >= 0) {
+            const line = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            const verb = line.slice(0, 4).toUpperCase();
+            if (verb === 'EHLO' || verb === 'HELO') socket.write('250 adsw.test\r\n');
+            else if (verb === 'MAIL') { seen.mail++; socket.write((replies.mail ?? '250 2.1.0 Ok') + '\r\n'); } else if (verb === 'RCPT') {
+              const address = (/<([^>]*)>/.exec(line) ?? [])[1] ?? '';
+              seen.rcpt.push(address);
+              socket.write(replies.rcpt(address) + '\r\n');
+            } else if (verb === 'RSET') socket.write('250 2.0.0 Ok\r\n');
+            else if (verb === 'QUIT') { socket.write('221 2.0.0 Bye\r\n'); socket.end(); } else socket.write('502 5.5.2 Error: command not recognized\r\n');
+          }
+        });
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const handle = { port: server.address().port, seen, close: () => new Promise((resolve) => server.close(resolve)) };
+      servers.push(handle);
+      return handle;
+    }
+
+    function reminderMailConfig (server) {
+      return {
+        services: {
+          email: {
+            method: 'in-process',
+            smtp: { host: '127.0.0.1', port: server.port, secure: false, ignoreTLS: true, connectionTimeout: 3000 },
+            sendAccountDeletionReminder: true,
+            accountDeletionReminderTemplate: template
+          }
+        }
+      };
+    }
+
+    function realSweep (users) {
+      const clock = { t: T0 };
+      const { lines, logger } = captureLogger();
+      return createAccountAutoDeletionSweep(config, {
+        listAccounts: async () => users.map((u) => ({ id: u.id, username: u.username })),
+        listPendingErasures: () => pendingOf(users),
+        now: () => clock.t,
+        logger
+      }).then((sweep) => ({ sweep, clock, lines, run: (t) => { clock.t = t; return sweep.runPass(); } }));
+    }
+
+    const emailOf = (u) => u.username + '@acsw.example.com';
+
+    it('[ADSW44] a 5xx recipient rejection is a refusal for good (backed off), a 4xx deferral a temporary one (retried at the next pass)', async function () {
+      const rejected = await freshUser();
+      const deferred = await freshUser();
+      for (const u of [rejected, deferred]) await state.setSetting(u.id, inactivity(100), 'test');
+      const server = await smtpServer({
+        rcpt: (address) => address === emailOf(rejected)
+          ? '550 5.1.1 Recipient address rejected: User unknown'
+          : '450 4.7.1 Recipient address rejected: Greylisted, try again later'
+      });
+      const s = await realSweep([rejected, deferred]);
+      await withInjectedConfig(reminderMailConfig(server), async () => {
+        await s.run(T0);
+        let r = await s.run(T0 + 40 * DAY);
+        assert.equal(r.reminderFailures, 2, JSON.stringify(r));
+        assert.equal(r.mailHeld, 0, 'a refused recipient is no transport failure: ' + JSON.stringify(r));
+        assert.equal(r.remindersHeldBack, 0);
+        r = await s.run(T0 + 40.25 * DAY);
+        assert.equal(r.remindersHeldBack, 1, 'the refusal for good waits: ' + JSON.stringify(r));
+        assert.equal(r.reminderFailures, 1, 'the deferral is tried again: ' + JSON.stringify(r));
+        assert.equal(r.mailHeld, 0);
+      });
+      const tries = (u) => server.seen.rcpt.filter((a) => a === emailOf(u)).length;
+      assert.equal(tries(rejected), 1, 'backed off: not tried at the second pass');
+      assert.equal(tries(deferred), 2, 'no back-off: tried at every pass');
+      const mark = (await state.getBookkeeping(rejected.id)).reminders.refused;
+      assert.equal(mark.count, 1);
+      assert.equal(mark.retryAt, T0 + 40.5 * DAY);
+      const deferredBookkeeping = await state.getBookkeeping(deferred.id);
+      assert.equal(deferredBookkeeping.reminders.refused, undefined, 'a deferral leaves no refusal mark');
+      for (const u of [rejected, deferred]) assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent, [], 'still due');
+      const linesOf = (u) => s.lines.filter((l) => l.level === 'warn' && l.msg.includes(u.username));
+      assert.ok(linesOf(rejected).some((l) => l.msg.includes('refused for good')), JSON.stringify(s.lines));
+      assert.ok(linesOf(deferred).some((l) => l.msg.includes('retried at every pass')), JSON.stringify(s.lines));
+      assert.ok(!linesOf(deferred).some((l) => l.msg.includes('refused for good')), JSON.stringify(s.lines));
+      assert.ok(!s.lines.some((l) => l.msg.includes('mail transport failed')), JSON.stringify(s.lines));
+    });
+
+    it('[ADSW45] an SMTP failure that is not about the recipient (MAIL FROM refused) stays a transport failure: the mail of the pass is held, no refusal mark, sent at the next pass', async function () {
+      const users = [await freshUser(), await freshUser()];
+      for (const u of users) await state.setSetting(u.id, inactivity(100), 'test');
+      const server = await smtpServer({ mail: '550 5.7.1 Sender address rejected', rcpt: () => '250 2.1.5 Ok' });
+      const s = await realSweep(users);
+      await withInjectedConfig(reminderMailConfig(server), async () => {
+        await s.run(T0);
+        let r = await s.run(T0 + 40 * DAY);
+        assert.equal(r.mailHeld, 2, 'the failed one and the one after it: ' + JSON.stringify(r));
+        assert.equal(r.reminderFailures, 0, JSON.stringify(r));
+        assert.equal(r.reminders, 0);
+        assert.equal(server.seen.mail, 1, 'no mail after the transport failed');
+        r = await s.run(T0 + 40.25 * DAY);
+        assert.equal(r.remindersHeldBack, 0, 'no back-off: ' + JSON.stringify(r));
+        assert.equal(server.seen.mail, 2, 'tried again at the next pass');
+      });
+      assert.deepEqual(server.seen.rcpt, [], 'never got to the recipient');
+      for (const u of users) {
+        const b = await state.getBookkeeping(u.id);
+        assert.equal(b.reminders.refused, undefined, 'no refusal mark');
+        assert.deepEqual(b.reminders.sent, [], 'still due');
+      }
+      assert.equal(s.lines.filter((l) => l.msg.includes('mail transport failed')).length, 2, 'one summary line per pass');
+      assert.ok(!s.lines.some((l) => l.level === 'warn' && l.msg.includes('refused')), JSON.stringify(s.lines));
+    });
+  });
+
   it('[ADSW40] on passes that are not full: a suspended account is erased at the end of its grace, a guard-blocked one is asked again, a reset by the administrator is judged on its new schedule', async function () {
     const { resetAutoDeletion } = require('api-server/src/methods/helpers/autoDeletionAdminReset.ts');
     const suspended = await freshUser();
