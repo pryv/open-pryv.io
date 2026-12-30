@@ -122,8 +122,23 @@ change.
 - CMC `relationshipRecord.ts` `findRecord`: every id `0..MAX_SUFFIX` is read; the first holding a live record of the
   counterparty wins, the first free id is returned only when none does (a deletion record removed at a lower id no
   longer hides the record at a higher one). `[RLRCE]`.
-- Tests: `[EDP1]`-`[EDP10]` (both engines; `[EDP9]` SQLite only), `[EDR1]`-`[EDR6]`, `[PDX8B]`, `[RLRCE]`,
-  `[PCD1]`/`[PCD2]` updated.
+- Platform trail: a pass that removed records writes `admin.eventDeletionRecords.pruned` (declared in
+  `audit/src/apiMethods/adminAudit.ts`, platform trail only, `admin-acts`) through `recordAdminAct`, subject
+  `{ via: 'system' }`, after the removals: `diff.retentionDays`, `result` `{ trigger: 'pass', records, versions,
+  accounts, failed, capped }`, no account nor event id. Not written with audit off; a record not written is a warning,
+  never a failure of the pass. `purgeEventDeletionRecordsPass` takes `recordPass` (tests).
+- `capped` is true only when a record past the retention is left once the pass limit is reached (the account at
+  the limit and those still to visit are asked again through `usersWithLocalDeletionsBefore`, true when the store
+  cannot tell): a pass that removed exactly the limit with nothing left is not followed by an empty one.
+- SQLite `SqliteStorage.forUserIfPresent(userId)`: the user's database, or null when its file is not there, opened
+  with `fileMustExist` at the open itself (no separate check, the user's directory not created). The deletion records
+  finder and removal and `_usersWithLapsed` (shared secrets) use it: an account erased between a check and the open
+  no longer gets an empty events file again. `UserDatabase` takes `mustExist`.
+- `autoDeletionSweep.ts` `runSweepPassChain(config, sweep)`: the sweep pass and the passes after it, exported; the
+  timer calls it.
+- Tests: `[EDP1]`-`[EDP13]` (both engines; `[EDP9]`, `[EDP11]` SQLite only; `[EDP7]` now runs the chain),
+  `[EDR1]`-`[EDR7]`, `[PDX8B]`, `[PDX8C]` (`bin/platform-config.js set`, refused then `--force`), `[RLRCE]`,
+  `[PCD1]`/`[PCD2]` updated, `[AUG8]` lists the new act.
 
 ### Storage interface: `baseStorage` version 5
 

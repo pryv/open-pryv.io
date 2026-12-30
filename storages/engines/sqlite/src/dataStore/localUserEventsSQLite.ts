@@ -18,7 +18,6 @@ const require = createRequire(import.meta.url);
  */
 type UpdateOpts = { onlyIfNotTrashed?: boolean; skipVersioning?: boolean };
 
-const fs = require('node:fs');
 const { createId: cuid } = require('@paralleldrive/cuid2');
 const ds = require('@pryv/datastore');
 const errors = ds.errors;
@@ -78,7 +77,12 @@ type UserDbLike = {
   removeDeletions: (ids: string[], before: number) => Promise<{ records: number; versions: number }>;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
-type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike>; existingPathForUser: (userId: string) => string };
+type StorageFactory = {
+  forUser: (userId: string) => Promise<UserDbLike>;
+  /** Null when the account has no events file (none is created). */
+  forUserIfPresent: (userId: string) => Promise<UserDbLike | null>;
+  existingPathForUser: (userId: string) => string;
+};
 type EventsFileStorageLike = {
   removeAllForEvent: (userId: string, eventId: string) => Promise<void>;
   removeAllForUser: (userId: string) => Promise<void>;
@@ -350,28 +354,27 @@ const USER_EVENTS_IMPL = {
   /**
    * See the PostgreSQL engine's `_usersWithLapsed`. Each account has its own
    * file: one read per account, and none for an account without an events
-   * file (it holds no event; no file is created for it).
+   * file (it holds no event; no file is created for it, also when the
+   * account is erased while it is read).
    */
   async _usersWithLapsed (this: Store, userIds: string[], type: string, now: number): Promise<string[]> {
     const out: string[] = [];
     for (const userId of userIds) {
-      if (!fs.existsSync(this.storage.existingPathForUser(userId))) continue;
-      const db = await this.storage.forUser(userId);
-      if (db.hasLapsedEvents(type, now)) out.push(userId);
+      const db = await this.storage.forUserIfPresent(userId);
+      if (db?.hasLapsedEvents(type, now) === true) out.push(userId);
     }
     return out;
   },
 
   /**
    * See the PostgreSQL engine's `_usersWithDeletionsBefore`: one read per
-   * account, none for an account without an events file.
+   * account, none for an account without an events file (none is created).
    */
   async _usersWithDeletionsBefore (this: Store, userIds: string[], before: number): Promise<string[]> {
     const out: string[] = [];
     for (const userId of userIds) {
-      if (!fs.existsSync(this.storage.existingPathForUser(userId))) continue;
-      const db = await this.storage.forUser(userId);
-      if (db.hasDeletionsBefore(before)) out.push(userId);
+      const db = await this.storage.forUserIfPresent(userId);
+      if (db?.hasDeletionsBefore(before) === true) out.push(userId);
     }
     return out;
   },
@@ -379,11 +382,12 @@ const USER_EVENTS_IMPL = {
   /**
    * See the PostgreSQL engine's `_removeDeletionsBefore`: the same removal.
    * An account without an events file holds nothing (none is created for it:
-   * an account erased since it was listed stays without one).
+   * an account erased since it was listed, or while it is visited, stays
+   * without one).
    */
   async _removeDeletionsBefore (this: Store, userId: string, before: number, limit: number): Promise<{ records: number; versions: number }> {
-    if (!fs.existsSync(this.storage.existingPathForUser(userId))) return { records: 0, versions: 0 };
-    const db = await this.storage.forUser(userId);
+    const db = await this.storage.forUserIfPresent(userId);
+    if (db == null) return { records: 0, versions: 0 };
     const due = db.getDeletionsBefore(before, limit);
     if (due.length === 0) return { records: 0, versions: 0 };
     for (const record of due) {

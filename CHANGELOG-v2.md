@@ -113,6 +113,10 @@
   is followed by another at the next sweep pass), and logs `[event-deletions-purge] removed N event deletion
   record(s) older than D day(s) ...` when it removed something. Accounts under erasure are left to it; only the local
   store is purged (the managed store keeps its own).
+- A pass that removed something is also recorded in the platform trail of the core (audit on) as
+  `admin.eventDeletionRecords.pruned`, subject `system`, in the `admin-acts` group: the retention in days and counts
+  only (records and version rows removed, accounts touched, accounts left for the next pass, whether the pass limit
+  was reached), never an account or an event id. `GET /system/admin/audit` and `bin/admin.js audit` list it.
 - Sync clients: a client syncing with a `modifiedSince` older than the retention no longer learns of the deletions
   past it, and must read its data again in full. The id of a removed record is free again: an offline client that
   retries an old `events.create` with its own id re-creates the event (while the record is kept: 409). With the

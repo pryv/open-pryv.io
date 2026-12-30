@@ -64,6 +64,37 @@ describe('[EDRP] event deletion records purge', function () {
     assert.deepEqual([capped.records, capped.capped, rows.u2.length], [600, true, 1], 'the rest at the next pass');
   });
 
+  it('[EDR7] exactly the pass limit removed: capped only when a record past the retention is left', async function () {
+    // the last account holds exactly the limit: nothing left, no pass after
+    const calls = [];
+    const rows = { u1: [NOW - 40 * DAY, NOW - 41 * DAY], u2: [NOW - DAY] };
+    const exact = await run(fakeStore(rows, calls), ['u1', 'u2'], { maxRecords: 2 });
+    assert.deepEqual([exact.records, exact.capped, exact.users], [2, false, 1], JSON.stringify(exact));
+    assert.deepEqual(calls.filter((c) => c[0] === 'remove').length, 1, 'no empty batch asked');
+    // the limit reached on an account emptied by it while another still holds one
+    const more = { u1: [NOW - 40 * DAY, NOW - 41 * DAY], u2: [NOW - 40 * DAY] };
+    const left = await run(fakeStore(more), ['u1', 'u2'], { maxRecords: 2 });
+    assert.deepEqual([left.records, left.capped, more.u2.length], [2, true, 1], JSON.stringify(left));
+    // the same account still holds one
+    const same = { u1: [NOW - 40 * DAY, NOW - 41 * DAY, NOW - 42 * DAY] };
+    assert.equal((await run(fakeStore(same), ['u1'], { maxRecords: 2 })).capped, true);
+    // a store that cannot tell, or a lookup that fails: capped (another pass looks)
+    const blind = { ...fakeStore({ u1: [NOW - 40 * DAY, NOW - 41 * DAY] }), usersWithLocalDeletionsBefore: async () => null };
+    assert.equal((await run(blind, ['u1'], { maxRecords: 2 })).capped, true);
+    let asked = 0;
+    const flaky = fakeStore({ u1: [NOW - 40 * DAY, NOW - 41 * DAY] });
+    const find = flaky.usersWithLocalDeletionsBefore;
+    flaky.usersWithLocalDeletionsBefore = async (...args) => { if (asked++ > 0) throw new Error('edr7'); return find(...args); };
+    assert.equal((await run(flaky, ['u1'], { maxRecords: 2 })).capped, true);
+    // accounts past the first batch of a thousand are asked about too
+    const ids = Array.from({ length: 1500 }, (_, i) => 'a' + i);
+    const far = Object.fromEntries(ids.map((id) => [id, []]));
+    far.a0 = [NOW - 40 * DAY, NOW - 41 * DAY];
+    far.a1200 = [NOW - 40 * DAY];
+    const r = await run(fakeStore(far), ids, { maxRecords: 2 });
+    assert.deepEqual([r.records, r.capped], [2, true], JSON.stringify(r));
+  });
+
   it('[EDR4] a store that cannot tell, or a failed lookup: every account of the batch is visited', async function () {
     const rows = { u1: [NOW - 40 * DAY], u2: [NOW - 40 * DAY] };
     const blind = { ...fakeStore(rows), usersWithLocalDeletionsBefore: async () => null };
