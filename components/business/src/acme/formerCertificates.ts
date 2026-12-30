@@ -88,16 +88,25 @@ function readOne (folder: string): FormerCertificate | string {
  * The certificates set aside in `dir`: its own `fullchain.pem` (with
  * `privkey.pem` beside it), else those of its subfolders, one level down.
  * `problems`: a folder whose files cannot be used, or nothing found.
+ * `leftOut`: the entries of `dir` that are not read (not a folder, a
+ * symbolic link included, or a folder without `fullchain.pem`), so that none
+ * is skipped without a word.
  */
-export function readFormerCertificates (dir: string): { certificates: FormerCertificate[]; problems: string[] } {
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { certificates: [], problems: [`${dir}: not a folder`] };
-  const folders = fs.existsSync(path.join(dir, CHAIN_FILE))
-    ? [dir]
-    : fs.readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, CHAIN_FILE)))
-      .map((e) => path.join(dir, e.name))
-      .sort();
-  if (folders.length === 0) return { certificates: [], problems: [`${dir}: no ${CHAIN_FILE} in it nor in its subfolders`] };
+export function readFormerCertificates (dir: string): { certificates: FormerCertificate[]; problems: string[]; leftOut: string[] } {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { certificates: [], problems: [`${dir}: not a folder`], leftOut: [] };
+  const leftOut: string[] = [];
+  let folders: string[];
+  if (fs.existsSync(path.join(dir, CHAIN_FILE))) {
+    folders = [dir];
+  } else {
+    folders = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!e.isDirectory()) leftOut.push(`${e.name} (not a folder)`);
+      else if (!fs.existsSync(path.join(dir, e.name, CHAIN_FILE))) leftOut.push(`${e.name} (no ${CHAIN_FILE})`);
+      else folders.push(path.join(dir, e.name));
+    }
+  }
+  if (folders.length === 0) return { certificates: [], problems: [`${dir}: no ${CHAIN_FILE} in it nor in its subfolders`], leftOut };
   const certificates: FormerCertificate[] = [];
   const problems: string[] = [];
   for (const folder of folders) {
@@ -105,7 +114,7 @@ export function readFormerCertificates (dir: string): { certificates: FormerCert
     if (typeof read === 'string') problems.push(read);
     else certificates.push(read);
   }
-  return { certificates, problems };
+  return { certificates, problems, leftOut };
 }
 
 /** Whether two certificates are the same one: same DER, or same serial from the same issuer. */
@@ -113,32 +122,54 @@ function sameCertificate (a: X509, b: X509): boolean {
   return a.raw.equals(b.raw) || (a.serialNumber === b.serialNumber && a.issuer === b.issuer);
 }
 
+export type ServedFile = { path: string; certPem: string };
+
 /**
- * The certificate this core serves for `hostname` from its disk (the
- * `fullchain.pem` of its folder under `tlsDir`), or null when there is none.
+ * The certificates this core serves from its disk: the `fullchain.pem` of
+ * every subfolder of `tlsDir` (what the certificate engine writes), and
+ * `certFile` (`http.ssl.certFile`, the copy the workers read) when set and
+ * readable.
  */
-export function servedCertificate (tlsDir: string, hostname: string): { path: string; certPem: string } | null {
-  const file = path.join(tlsDir, hostnameToDirName(hostname), CHAIN_FILE);
-  try {
-    return { path: file, certPem: fs.readFileSync(file, 'utf8') };
-  } catch {
-    return null;
+export function servedFiles (tlsDir: string, certFile: string | null): ServedFile[] {
+  const out: ServedFile[] = [];
+  const read = (file: string) => {
+    try { out.push({ path: file, certPem: fs.readFileSync(file, 'utf8') }); } catch { /* not there: not served from it */ }
+  };
+  let entries: Array<{ name: string; isDirectory (): boolean }> = [];
+  try { entries = fs.readdirSync(tlsDir, { withFileTypes: true }); } catch { /* no tlsDir: nothing served from it */ }
+  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (e.isDirectory()) read(path.join(tlsDir, e.name, CHAIN_FILE));
   }
+  if (certFile != null && certFile !== '') read(certFile);
+  return out;
+}
+
+/** The file this core serves `hostname` from (`<tlsDir>/<folder of hostname>/fullchain.pem`). */
+export function servedFileOf (tlsDir: string, hostname: string): string {
+  return path.join(tlsDir, hostnameToDirName(hostname), CHAIN_FILE);
 }
 
 /**
  * Whether `former` may be revoked, against the certificates of the platform
- * store (`live`: each hostname's certificate) and those this core serves
- * from its disk (`served`). Refused: one that is live or served, one whose
- * names have no live certificate (none issued since, or a name the platform
- * no longer has), and one compared with a live certificate that cannot be
- * read. An expired one is not revoked (nothing left to revoke).
+ * store (`live`: each hostname's certificate) and what this core serves
+ * (`served`, and `servedFileOf` for the file a stored hostname is served
+ * from). An expired one is not revoked (nothing left to revoke), whatever
+ * else. Refused: one whose names have no live certificate (none issued
+ * since, or a name the platform no longer has), one that is live or served,
+ * one compared with a live certificate that cannot be read, and one with a
+ * live certificate whose served file is not found on this core (what this
+ * core serves cannot be told: run the tool where the certificate is served).
  */
-export function revocationVerdict (former: FormerCertificate, live: Array<{ hostname: string; certPem: string }>, served: Array<{ path: string; certPem: string }>, nowMs: number = Date.now()): RevocationVerdict {
+export function revocationVerdict (former: FormerCertificate, live: Array<{ hostname: string; certPem: string }>, { served, servedFileOf, nowMs = Date.now() }: { served: ServedFile[]; servedFileOf: (hostname: string) => string; nowMs?: number }): RevocationVerdict {
+  if (former.notAfter < nowMs) return { action: 'expired' };
   const cert = leafOf(former.certPem);
   const covering = live.filter((l) => former.names.includes(l.hostname));
   if (covering.length === 0) {
-    return { action: 'refuse', reason: `no certificate of the platform store is for ${former.names.join(', ')}: the new certificate is not issued yet (revoking this one would revoke what the cores serve), or the name is no longer the platform's (revoke it with an ACME client of your own)` };
+    return {
+      action: 'refuse',
+      reason: `no certificate of the platform store is for ${former.names.join(', ')}: the new certificate is not issued yet (revoking this one would revoke what the cores serve), ` +
+        `or the name is no longer the platform's (revoke it with an ACME client of your own; move its folder out of ${path.dirname(former.dir)} to revoke the others)`
+    };
   }
   for (const l of live) {
     let stored: X509;
@@ -152,6 +183,12 @@ export function revocationVerdict (former: FormerCertificate, live: Array<{ host
       return { action: 'refuse', reason: `it is the certificate stored as live for ${l.hostname} (tls-cert/${l.hostname}): only a former certificate is revoked` };
     }
   }
+  for (const l of covering) {
+    const file = servedFileOf(l.hostname);
+    if (!served.some((s) => s.path === file)) {
+      return { action: 'refuse', reason: `cannot tell what this core serves for ${l.hostname}: ${file} not found (run the tool on a core that serves the certificate, with its configuration)` };
+    }
+  }
   for (const s of served) {
     try {
       if (sameCertificate(cert, leafOf(s.certPem))) return { action: 'refuse', reason: `this core still serves it (${s.path}): revoke it once every core serves the new certificate` };
@@ -159,6 +196,5 @@ export function revocationVerdict (former: FormerCertificate, live: Array<{ host
       // a file this core cannot parse is not served either
     }
   }
-  if (former.notAfter < nowMs) return { action: 'expired' };
   return { action: 'revoke' };
 }

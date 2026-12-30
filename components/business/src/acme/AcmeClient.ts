@@ -115,13 +115,14 @@ function messageOf (err: unknown): string {
  * Deactivate an ACME account (RFC 8555 section 7.3.6): the CA then refuses
  * every request signed with its key. The certificates it issued stay valid
  * (see `revokeCertificate`). `already`: the CA answered that the account was
- * deactivated before (a run done again). Throws on any other refusal.
+ * deactivated before (a run done again), with its text (`detail`), so that a
+ * wrong reading shows. Throws on any other refusal.
  *
  * @param opts.account       - { accountKey, accountUrl } of an account of `directoryUrl`
  * @param [opts.directoryUrl] - default: LE production
  * @param [opts.acmeLib]      - default: require('acme-client'); injectable for tests
  */
-async function deactivateAccount ({ account, directoryUrl, acmeLib }: { account?: AcmeAccountLike; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean }> {
+async function deactivateAccount ({ account, directoryUrl, acmeLib }: { account?: AcmeAccountLike; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean; detail?: string }> {
   if (!account || !account.accountKey || !account.accountUrl) {
     throw new Error('AcmeClient.deactivateAccount: account {accountKey, accountUrl} is required');
   }
@@ -132,7 +133,8 @@ async function deactivateAccount ({ account, directoryUrl, acmeLib }: { account?
     answer = await client.updateAccount({ status: 'deactivated' }) as { status?: unknown } | null;
   } catch (err) {
     // A CA refuses a request signed by a deactivated account, saying so (Let's Encrypt: `has status "deactivated"`).
-    if (/\bdeactivated\b/i.test(messageOf(err))) return { already: true };
+    const detail = messageOf(err);
+    if (/status\W{0,3}deactivated|has been deactivated/i.test(detail)) return { already: true, detail };
     throw err;
   }
   if (answer?.status !== 'deactivated') throw new Error('the CA answered the account status ' + JSON.stringify(answer?.status ?? null) + ', not "deactivated"');
@@ -144,14 +146,14 @@ async function deactivateAccount ({ account, directoryUrl, acmeLib }: { account?
  * certificate's own private key (JWK in the protected header, no account), so
  * that it needs no ACME account and proves possession of the key: the form a
  * CA expects for `keyCompromise`, the reason sent. `already`: the CA answered
- * that it was revoked before. Throws on any other refusal.
+ * that it was revoked before (its text in `detail`). Throws on any other refusal.
  *
  * @param opts.certPem       - the certificate (PEM; a bundle is judged on its first certificate)
  * @param opts.keyPem        - its private key (PEM)
  * @param [opts.directoryUrl] - the directory it was issued from; default: LE production
  * @param [opts.acmeLib]      - default: require('acme-client'); injectable for tests
  */
-async function revokeCertificate ({ certPem, keyPem, directoryUrl, acmeLib }: { certPem?: string; keyPem?: string; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean }> {
+async function revokeCertificate ({ certPem, keyPem, directoryUrl, acmeLib }: { certPem?: string; keyPem?: string; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean; detail?: string }> {
   if (!certPem || !keyPem) throw new Error('AcmeClient.revokeCertificate: certPem and keyPem are required');
   const der: Buffer = new X509Certificate(splitCertChain(certPem).leafPem).raw;
   const lib = acmeLib || require('acme-client');
@@ -161,7 +163,8 @@ async function revokeCertificate ({ certPem, keyPem, directoryUrl, acmeLib }: { 
   try {
     await client.api.apiResourceRequest('revokeCert', { certificate: der.toString('base64url'), reason: REASON_KEY_COMPROMISE }, [200], { includeJwsKid: false });
   } catch (err) {
-    if (/alreadyRevoked|already revoked/i.test(messageOf(err))) return { already: true };
+    const detail = messageOf(err);
+    if (/alreadyRevoked|already revoked/i.test(detail)) return { already: true, detail };
     throw err;
   }
   return { already: false };

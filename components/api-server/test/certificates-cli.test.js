@@ -66,7 +66,8 @@ describe('[CRTC] bin/certificates.js', function () {
     const help = runCli(['--help']);
     assert.strictEqual(help.status, 0);
     assert.match(help.stdout, /node bin\/certificates\.js drop --yes \[--account \| --account-only \| --hostname <name>\]/);
-    assert.match(help.stdout, /node bin\/certificates\.js retire \[--certificates <folder>\] \[--account\] \[--yes\]/);
+    assert.match(help.stdout, /node bin\/certificates\.js retire \[--certificates <folder>\] \[--account \[<url>\]\.\.\.\] \[--yes\]/);
+    assert.match(help.stdout, /a bare --account\s+lists the stored accounts and their URLs, and with --yes is refused/);
     // after an exposure: what the removal does not do, and the order
     assert.match(help.stdout, /Deactivate the account\s+with `retire --account` first: --account removes the only stored\s+copy of its key/);
     assert.match(help.stdout, /revoke\s+them with `retire --certificates` once every core serves the new\s+certificate\. Revoked before that/);
@@ -79,6 +80,9 @@ describe('[CRTC] bin/certificates.js', function () {
     const noValue = runCli(['drop', '--yes', '--hostname']);
     assert.strictEqual(noValue.status, 1);
     assert.match(noValue.stderr, /--hostname needs a value/);
+    const emptyFolder = runCli(['retire', '--certificates=']);
+    assert.strictEqual(emptyFolder.status, 1);
+    assert.match(emptyFolder.stderr, /--certificates needs a value/);
     const retireFlag = runCli(['retire', '--hostname', 'a.example.com']);
     assert.strictEqual(retireFlag.status, 1);
     assert.match(retireFlag.stderr, /--hostname does not go with 'retire'/);
@@ -303,14 +307,15 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
   const fs = require('fs');
   const os = require('os');
   const { spawn } = require('child_process');
+  const APP_ROOT = path.resolve(__dirname, '../../../');
   let db, ca, otherCa, work;
 
   /** The CLI as a child process, without blocking this process (the mock CA answers from here). */
-  function runCliAsync (args, extraEnv = {}) {
+  function runCliAsync (args, extraEnv = {}, cwd = APP_ROOT) {
     return new Promise((resolve) => {
       const child = spawn('node', [CLI, ...args], {
-        cwd: path.resolve(__dirname, '../../../'),
-        env: { ...process.env, ...childStorageEngineEnv(), letsEncrypt__atRestKey: KEY.toString('base64'), letsEncrypt__directoryUrl: ca.directoryUrl, ...extraEnv }
+        cwd,
+        env: { ...process.env, ...childStorageEngineEnv(), letsEncrypt__atRestKey: KEY.toString('base64'), letsEncrypt__directoryUrl: ca.directoryUrl, letsEncrypt__tlsDir: path.join(work, 'tls'), ...extraEnv }
       });
       let stdout = '';
       let stderr = '';
@@ -354,8 +359,14 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     fs.writeFileSync(path.join(dir, 'privkey.pem'), issued.keyPem);
     return dir;
   }
+  /** `issued` as the live certificate of `hostname`: its row, and the file this core serves it from (`<work>/tls`). */
   async function storeLive (hostname, issued) {
     await db.setCertificate(hostname, { certPem: issued.certPem, chainPem: issued.chainPem, keyPem: sealed(issued.keyPem, KEY, 'tls-cert:' + hostname), issuedAt: 1, expiresAt: 2 });
+    serve(hostname, issued);
+  }
+  function serve (hostname, issued) {
+    fs.mkdirSync(path.join(work, 'tls', hostname), { recursive: true });
+    fs.writeFileSync(path.join(work, 'tls', hostname, 'fullchain.pem'), issued.certPem + issued.chainPem);
   }
 
   it('[CRTV1] without --yes it prints the serials, names and end of validity and revokes nothing; with --yes the former certificate is revoked (keyCompromise, its own key); again: already revoked', async () => {
@@ -363,8 +374,10 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     const former = ca.issueDirect({ names: [host] });
     await storeLive(host, ca.issueDirect({ names: [host] }));
     setAside(host, former);
+    fs.mkdirSync(path.join(work, 'former', 'keyonly'));
     const dry = await runCliAsync(['retire', '--certificates', path.join(work, 'former')]);
     assert.strictEqual(dry.status, 2, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /Left out \(not a folder, or no fullchain\.pem\):\n {2}keyonly \(no fullchain\.pem\)/);
     assert.match(dry.stdout, new RegExp('Would revoke \\(reason keyCompromise.*\\n  .*: serial ' + former.serial + ', ' + host.replace(/\./g, '\\.') + ', not after 20'));
     assert.match(dry.stderr, /Nothing done: repeat with --yes/);
     assert.strictEqual(ca.revocationOf(former.certPem), null, 'nothing revoked');
@@ -374,7 +387,8 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     assert.deepStrictEqual(ca.revocationOf(former.certPem), { reason: 1 });
     const again = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')]);
     assert.strictEqual(again.status, 0, again.stdout + again.stderr);
-    assert.match(again.stdout, /Already revoked: /);
+    assert.match(again.stdout, /Already revoked: .*\(CA: "alreadyRevoked: certificate already revoked"\)\./);
+    assert.match(again.stdout, /Left out .*\n {2}keyonly/, 'said in the real run too');
     assert.ok(!(res.stdout + res.stderr).includes(former.keyPem.split('\n')[1]), 'no key printed');
   });
 
@@ -393,13 +407,36 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
 
     // served from this core's disk (letsEncrypt.tlsDir), though not the stored one
     fs.rmSync(path.join(work, 'former', 'b-' + host), { recursive: true });
-    const tlsDir = path.join(work, 'tls');
-    fs.mkdirSync(path.join(tlsDir, host), { recursive: true });
-    fs.writeFileSync(path.join(tlsDir, host, 'fullchain.pem'), former.certPem + former.chainPem);
-    const served = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')], { letsEncrypt__tlsDir: tlsDir });
+    serve(host, former);
+    const served = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')]);
     assert.strictEqual(served.status, 2, served.stdout + served.stderr);
-    assert.match(served.stderr, /this core still serves it/);
+    assert.match(served.stderr, /this core still serves it .*tls/);
     assert.strictEqual(ca.revocationOf(former.certPem), null);
+
+    // served from another folder of tlsDir (a hostname whose row is gone)
+    serve(host, live);
+    serve('other-' + host, former);
+    const elsewhere = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')]);
+    assert.strictEqual(elsewhere.status, 2, elsewhere.stdout + elsewhere.stderr);
+    assert.match(elsewhere.stderr, new RegExp('this core still serves it \\(.*other-' + host.replace(/\./g, '\\.')));
+    fs.rmSync(path.join(work, 'tls', 'other-' + host), { recursive: true });
+
+    // served by the workers from http.ssl.certFile (the copy of tlsDir failed), tlsDir holding the new one
+    const certFile = path.join(work, 'ssl', 'cert.pem');
+    fs.mkdirSync(path.dirname(certFile), { recursive: true });
+    fs.writeFileSync(certFile, former.certPem + former.chainPem);
+    const workers = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')], { http__ssl__certFile: certFile });
+    assert.strictEqual(workers.status, 2, workers.stdout + workers.stderr);
+    assert.match(workers.stderr, new RegExp('this core still serves it \\(' + certFile.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') + '\\)'));
+    assert.strictEqual(ca.revocationOf(former.certPem), null);
+
+    // no served file for the stored hostname: what this core serves cannot be told
+    fs.rmSync(path.join(work, 'tls', host), { recursive: true });
+    const unknownServed = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')]);
+    assert.strictEqual(unknownServed.status, 2, unknownServed.stdout + unknownServed.stderr);
+    assert.match(unknownServed.stderr, new RegExp('cannot tell what this core serves for ' + host.replace(/\./g, '\\.') + ': .*fullchain\\.pem not found'));
+    assert.strictEqual(ca.revocationOf(former.certPem), null);
+    serve(host, live);
 
     // no certificate row for its names: the new one is not issued yet
     await db.deleteCertificate(host);
@@ -434,7 +471,7 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     assert.match(again.stdout, new RegExp('Already revoked: .*a-' + host.replace(/\./g, '\\.')));
   });
 
-  it('[CRTV4] --account: lists the account URLs without --yes; with --yes each account is deactivated at its directory; again: already; one under neither key cannot be', async () => {
+  it('[CRTV4] --account: a bare --account lists the URLs, and with --yes is refused; --account <url> --yes deactivates that account at its directory; again: already (with the CA text); one under neither key cannot be', async () => {
     const AcmeClient = require('business/src/acme/AcmeClient.ts');
     const account = await AcmeClient.createAccount({ directoryUrl: ca.directoryUrl });
     const entry = { accountKey: sealed(account.accountKey, KEY, 'acme-account:' + ca.directoryUrl), accountUrl: account.accountUrl, email: null };
@@ -443,20 +480,65 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     assert.strictEqual(dry.status, 2, dry.stdout + dry.stderr);
     assert.match(dry.stdout, new RegExp('Would deactivate .*\\n  account ' + account.accountUrl.replace(/[./]/g, '\\$&') + ' of ' + ca.directoryUrl.replace(/[./]/g, '\\$&')));
     assert.equal((dry.stdout.match(/ {2}account /g) || []).length, 1, 'the top-level account of the same URL is not listed twice');
-    assert.equal(ca.accounts.get(account.accountUrl).status, 'valid');
-    const res = await runCliAsync(['retire', '--yes', '--account']);
+    assert.match(dry.stderr, /Nothing done: repeat with --yes, naming each account to deactivate with --account <url>/);
+    const bare = await runCliAsync(['retire', '--yes', '--account']);
+    assert.strictEqual(bare.status, 2, bare.stdout + bare.stderr);
+    assert.match(bare.stderr, /Refused, nothing done: with --yes, name each account to deactivate with --account <url>/);
+    assert.equal(ca.accounts.get(account.accountUrl).status, 'valid', 'not deactivated');
+
+    const res = await runCliAsync(['retire', '--yes', '--account', account.accountUrl]);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, /Deactivated: account .*\nThe certRenewer core cannot issue with a deactivated account: remove the ACME account row \(`drop --yes --account-only`/);
     assert.equal(ca.accounts.get(account.accountUrl).status, 'deactivated');
     assert.notStrictEqual(await db.getAcmeAccount(), null, 'the row is not removed');
-    const again = await runCliAsync(['retire', '--yes', '--account']);
+    const again = await runCliAsync(['retire', '--yes', '--account=' + account.accountUrl]);
     assert.strictEqual(again.status, 0, again.stdout + again.stderr);
-    assert.match(again.stdout, /Already deactivated: account /);
+    assert.match(again.stdout, /Already deactivated: account .*\(CA: "unauthorized: Account is not valid, has status "deactivated""\)\./);
 
     await db.setAcmeAccount({ accountKey: sealed('X', OTHER, 'acme-account:' + ca.directoryUrl), accountUrl: ca.origin + '/acct/404', email: null, directories: { [ca.directoryUrl]: { accountKey: sealed('X', OTHER, 'acme-account:' + ca.directoryUrl), accountUrl: ca.origin + '/acct/404', email: null } } });
-    const neither = await runCliAsync(['retire', '--yes', '--account']);
+    const neither = await runCliAsync(['retire', '--yes', '--account', ca.origin + '/acct/404']);
     assert.strictEqual(neither.status, 1, neither.stdout + neither.stderr);
     assert.match(neither.stdout, /Cannot be deactivated by this tool:\n {2}account .*opens neither .*run with --config/);
+  });
+
+  it('[CRTV6] refused, nothing done: an account URL that is not in the row; a refused certificate in the same run as --account (the account stays active)', async () => {
+    const AcmeClient = require('business/src/acme/AcmeClient.ts');
+    const account = await AcmeClient.createAccount({ directoryUrl: ca.directoryUrl });
+    await db.setAcmeAccount({ directories: { [ca.directoryUrl]: { accountKey: sealed(account.accountKey, KEY, 'acme-account:' + ca.directoryUrl), accountUrl: account.accountUrl, email: null } } });
+    const stranger = ca.origin + '/acct/999999';
+    const unknown = await runCliAsync(['retire', '--yes', '--account', account.accountUrl, '--account', stranger]);
+    assert.strictEqual(unknown.status, 2, unknown.stdout + unknown.stderr);
+    assert.match(unknown.stderr, new RegExp('Refused, nothing done:\\n  account ' + stranger.replace(/[./]/g, '\\$&') + ': not an account of the ACME account row .*stored: ' + account.accountUrl.replace(/[./]/g, '\\$&')));
+    assert.equal(ca.accounts.get(account.accountUrl).status, 'valid', 'the named stored account is not deactivated either');
+
+    const host = 'crtv6-' + cuid.slug() + '.example.com';
+    const live = ca.issueDirect({ names: [host] });
+    await storeLive(host, live);
+    setAside(host, live);
+    const mixed = await runCliAsync(['retire', '--yes', '--account', account.accountUrl, '--certificates', path.join(work, 'former')]);
+    assert.strictEqual(mixed.status, 2, mixed.stdout + mixed.stderr);
+    assert.match(mixed.stderr, /it is the certificate stored as live/);
+    assert.equal(ca.accounts.get(account.accountUrl).status, 'valid', 'a refusal stops the deactivation too');
+    const dropUrl = runCli(['drop', '--yes', '--account', account.accountUrl]);
+    assert.strictEqual(dropUrl.status, 1);
+    assert.match(dropUrl.stderr, /--account takes no URL with 'drop'/);
+  });
+
+  it('[CRTV7] a relative letsEncrypt.tlsDir is read from the server\'s root, whatever the folder the tool is run from', async () => {
+    const host = 'crtv7-' + cuid.slug() + '.example.com';
+    await storeLive(host, ca.issueDirect({ names: [host] }));
+    const former = ca.issueDirect({ names: [host] });
+    setAside(host, former);
+    // a tlsDir below the server's root (var-pryv is not tracked), the tool run from elsewhere
+    const relative = path.join('var-pryv', 'crtv7-' + cuid.slug(), 'tls');
+    fs.cpSync(path.join(work, 'tls'), path.join(APP_ROOT, relative), { recursive: true });
+    try {
+      const res = await runCliAsync(['retire', '--certificates', path.join(work, 'former')], { letsEncrypt__tlsDir: relative }, os.tmpdir());
+      assert.strictEqual(res.status, 2, res.stdout + res.stderr);
+      assert.match(res.stdout, new RegExp('Would revoke .*\\n  .*serial ' + former.serial), 'the served file was found: ' + res.stderr);
+    } finally {
+      fs.rmSync(path.join(APP_ROOT, path.dirname(relative)), { recursive: true, force: true });
+    }
   });
 
   it('[CRTV5] the acts are recorded in the platform trail: serials, names, account URLs and outcomes, never a key', async function () {
@@ -472,7 +554,7 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     const AcmeClient = require('business/src/acme/AcmeClient.ts');
     const account = await AcmeClient.createAccount({ directoryUrl: ca.directoryUrl });
     await db.setAcmeAccount({ directories: { [ca.directoryUrl]: { accountKey: sealed(account.accountKey, KEY, 'acme-account:' + ca.directoryUrl), accountUrl: account.accountUrl, email: null } } });
-    const res = await runCliAsync(['retire', '--yes', '--account', '--certificates', path.join(work, 'former')]);
+    const res = await runCliAsync(['retire', '--yes', '--account', account.accountUrl, '--certificates', path.join(work, 'former')]);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
     const recordsOf = async (act) => (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + act] }]] }] })).filter((e) => e.time >= since);

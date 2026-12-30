@@ -292,7 +292,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.observability.headersForced',
       // a core taken out of the cluster by the bootstrap tool on the CA holder
       'admin.cli.cores.removed',
-      // former certificates revoked at the CA by the shell tool after an exposure (no access calls it)
+      // former certificates revoked at the CA by the shell tool after an exposure (no access calls it);
+      // its sibling `admin.cli.certificates.deactivate` classifies by its name and needs no entry
       'admin.cli.certificates.revoke',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',

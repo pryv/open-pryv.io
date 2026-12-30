@@ -17,7 +17,7 @@
 // Usage:
 //   node bin/certificates.js status [--json]
 //   node bin/certificates.js drop --yes [--account | --account-only | --hostname <name>]
-//   node bin/certificates.js retire [--certificates <folder>] [--account] [--yes]
+//   node bin/certificates.js retire [--certificates <folder>] [--account [<url>]...] [--yes]
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -25,7 +25,7 @@ const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts'
 const USAGE = `Usage:
   node bin/certificates.js status [--json]
   node bin/certificates.js drop --yes [--account | --account-only | --hostname <name>]
-  node bin/certificates.js retire [--certificates <folder>] [--account] [--yes]
+  node bin/certificates.js retire [--certificates <folder>] [--account [<url>]...] [--yes]
 
 Commands:
   status   Under which key each stored envelope opens: letsEncrypt.atRestKey
@@ -77,33 +77,43 @@ Commands:
            under letsEncrypt.tlsDir), reason keyCompromise, each request
            signed with the certificate's own key, at the ACME directory in use
            (letsEncrypt.directoryUrl, else Let's Encrypt staging when
-           letsEncrypt.staging is on, else production); --account deactivates
-           every ACME account of the account row, each at its own directory
-           (RFC 8555 7.3.6: the CA then refuses every request signed with its
-           key; the certificates it issued stay valid until revoked). Without
-           --yes it prints what it would do (account URLs; serials, names and
-           end of validity of the certificates) and does nothing (exit code
-           2). Refused, nothing done (exit code 2): a certificate that is the
-           one stored as live for its hostname, one this core serves from its
-           disk, one whose names have no certificate row yet (the new one is
-           not issued), a folder whose files cannot be used. An expired
-           certificate is left out. Deactivate the account before \`drop
-           --account\` removes its key, while the at-rest key in effect opens
-           it (or with --config pointing to the configuration that holds the
-           key it is sealed under); the certRenewer core cannot issue with it
-           afterwards. Revoke the certificates last, once every core serves
-           the new one. Each act is printed and recorded in this core's
-           platform trail (admin.cli.certificates.revoke,
-           admin.cli.certificates.deactivate: serials, names, account URLs,
-           outcomes, never a key). Run again, it reports what is already
-           revoked or deactivated. Exit code 1 when an act failed or an
-           account cannot be opened (each is reported; run it again), 3 when
-           the acts are done but the record could not be written.
+           letsEncrypt.staging is on, else production); --account <url>
+           deactivates that ACME account of the account row, at its own
+           directory (RFC 8555 7.3.6: the CA then refuses every request signed
+           with its key, for good; the certificates it issued stay valid until
+           revoked). Repeat --account <url> for each account; a bare --account
+           lists the stored accounts and their URLs, and with --yes is refused:
+           a deactivation is never aimed at every account blindly (the account
+           registered after an exposure must stay active). Without --yes it
+           prints what it would do (account URLs; serials, names and end of
+           validity of the certificates) and does nothing (exit code 2).
+           Refused, nothing done (exit code 2): a URL that is not an account of
+           the row, a certificate that is the one stored as live for its
+           hostname, one this core serves (any fullchain.pem under
+           letsEncrypt.tlsDir, and http.ssl.certFile), one with a stored
+           certificate whose served file is not found on this core, one whose
+           names have no certificate row yet (the new one is not issued), a
+           folder whose files cannot be used. An expired certificate is left
+           out, and so is a subfolder without fullchain.pem (each said).
+           Deactivate the account before \`drop --account\` removes its key,
+           while the at-rest key in effect opens it (or with --config pointing
+           to the configuration that holds the key it is sealed under); the
+           certRenewer core cannot issue with it afterwards. Revoke the
+           certificates last, once every core serves the new one. Each act is
+           printed and recorded in this core's platform trail
+           (admin.cli.certificates.revoke, admin.cli.certificates.deactivate:
+           serials, names, account URLs, outcomes, the CA's text of an
+           "already done" answer, never a key). Run again, it reports what is
+           already revoked or deactivated. Exit code 1 when an act failed or
+           an account cannot be opened (each is reported; run it again), 3
+           when the record could not be written (3 wins over 1; stderr says
+           both).
 
 Flags:
   --yes                  (drop, retire) do it
-  --account              (drop) also the ACME account row; (retire) deactivate
-                         the stored ACME accounts
+  --account              (drop) also the ACME account row; (retire) list the
+                         stored ACME accounts
+  --account <url>        (retire) deactivate that account (repeatable)
   --account-only         (drop) the ACME account row only
   --hostname <name>      (drop) the certificate row of that hostname only
   --certificates <dir>   (retire) revoke the former certificates in <dir>
@@ -304,20 +314,26 @@ async function retireCommand (config, db, args) {
   const refused = [];
   const toDeactivate = [];
   const cannot = [];
+  let leftOut = [];
 
   if (args.certificates != null) {
     const former = require('../components/business/src/acme/formerCertificates.ts');
     const read = former.readFormerCertificates(path.resolve(args.certificates));
     refused.push(...read.problems);
+    leftOut = read.leftOut;
     const live = [];
     for (const { hostname } of await db.listCertificates()) {
       const cert = await db.getCertificate(hostname);
       if (typeof cert?.certPem === 'string') live.push({ hostname, certPem: cert.certPem });
     }
-    const tlsDir = path.resolve(String(config.get('letsEncrypt:tlsDir') || 'var-pryv/tls'));
-    const served = live.map((l) => former.servedCertificate(tlsDir, l.hostname)).filter((s) => s != null);
+    // Relative paths as the server reads them: from its root (the app folder), whatever the cwd of this tool.
+    const appRoot = path.resolve(__dirname, '..');
+    const tlsDir = path.resolve(appRoot, String(config.get('letsEncrypt:tlsDir') || 'var-pryv/tls'));
+    const certFile = config.get('http:ssl:certFile');
+    const served = former.servedFiles(tlsDir, typeof certFile === 'string' && certFile !== '' ? path.resolve(appRoot, certFile) : null);
+    const servedFileOf = (hostname) => former.servedFileOf(tlsDir, hostname);
     for (const c of read.certificates) {
-      const verdict = former.revocationVerdict(c, live, served);
+      const verdict = former.revocationVerdict(c, live, { served, servedFileOf });
       if (verdict.action === 'refuse') refused.push(certLine(c) + ': ' + verdict.reason);
       else if (verdict.action === 'expired') expired.push(c);
       else toRevoke.push(c);
@@ -333,12 +349,24 @@ async function retireCommand (config, db, args) {
     }
     const atRestKeyPrevious = atRestKeyPreviousOf((key) => config.get(key), atRestKey);
     const { storedAcmeAccounts } = require('../components/business/src/acme/CertRenewer.ts');
-    for (const a of await storedAcmeAccounts(db, { atRestKey, atRestKeyPrevious, directoryUrl })) {
+    const stored = await storedAcmeAccounts(db, { atRestKey, atRestKeyPrevious, directoryUrl });
+    for (const url of args.accountUrls) {
+      if (!stored.some((a) => a.accountUrl === url)) {
+        refused.push(`account ${url}: not an account of the ACME account row (tls-acme-account); stored: ` +
+          (stored.length > 0 ? stored.map((a) => a.accountUrl).join(', ') : 'none'));
+      }
+    }
+    const named = args.accountUrls.length > 0 ? stored.filter((a) => args.accountUrls.includes(a.accountUrl)) : stored;
+    for (const a of named) {
       if (a.problem != null) cannot.push(a);
       else toDeactivate.push(a);
     }
   }
 
+  if (leftOut.length > 0) {
+    console.log('Left out (not a folder, or no fullchain.pem):');
+    for (const l of leftOut) console.log('  ' + l);
+  }
   if (refused.length > 0) {
     console.error('Refused, nothing done:');
     for (const r of refused) console.error('  ' + r);
@@ -364,12 +392,19 @@ async function retireCommand (config, db, args) {
     }
   }
   if (args.account && toDeactivate.length === 0 && cannot.length === 0) console.log('No ACME account in the platform store.');
+  if (args.yes && args.account && args.accountUrls.length === 0 && (toDeactivate.length > 0 || cannot.length > 0)) {
+    // A deactivation is for good: never aimed at whatever the row holds now (it may be the account registered since).
+    console.error('Refused, nothing done: with --yes, name each account to deactivate with --account <url> (the URLs listed above).');
+    return EXIT_REFUSED;
+  }
   if (toRevoke.length === 0 && toDeactivate.length === 0) {
     if (args.certificates != null && expired.length === 0) console.log('No certificate to revoke.');
     return cannot.length > 0 ? 1 : 0;
   }
   if (!args.yes) {
-    console.error('Nothing done: repeat with --yes.');
+    console.error('Nothing done: repeat with --yes' + (args.account && args.accountUrls.length === 0 && toDeactivate.length > 0
+      ? ', naming each account to deactivate with --account <url>.'
+      : '.'));
     return EXIT_REFUSED;
   }
 
@@ -389,9 +424,9 @@ async function retireCommand (config, db, args) {
   for (const c of toRevoke) {
     const entry = { serial: c.serial, names: c.names, notAfter: iso(c.notAfter) };
     try {
-      const { already } = await AcmeClient.revokeCertificate({ certPem: c.certPem, keyPem: c.keyPem, directoryUrl });
-      revoked.push({ ...entry, outcome: already ? 'already-revoked' : 'revoked' });
-      console.log(`${already ? 'Already revoked' : 'Revoked'}: ${c.dir} (serial ${c.serial}).`);
+      const { already, detail } = await AcmeClient.revokeCertificate({ certPem: c.certPem, keyPem: c.keyPem, directoryUrl });
+      revoked.push({ ...entry, outcome: already ? 'already-revoked' : 'revoked', ...(already ? { detail: errorText(detail) } : {}) });
+      console.log(`${already ? 'Already revoked' : 'Revoked'}: ${c.dir} (serial ${c.serial})` + (already ? ` (CA: "${errorText(detail)}")` : '') + '.');
     } catch (err) {
       failed++;
       revoked.push({ ...entry, outcome: 'failed', error: errorText(err) });
@@ -402,9 +437,9 @@ async function retireCommand (config, db, args) {
   for (const a of toDeactivate) {
     const entry = { directoryUrl: a.directoryUrl, accountUrl: a.accountUrl };
     try {
-      const { already } = await AcmeClient.deactivateAccount({ account: a.account, directoryUrl: a.directoryUrl });
-      deactivated.push({ ...entry, outcome: already ? 'already-deactivated' : 'deactivated' });
-      console.log(`${already ? 'Already deactivated' : 'Deactivated'}: account ${a.accountUrl} of ${a.directoryUrl}.`);
+      const { already, detail } = await AcmeClient.deactivateAccount({ account: a.account, directoryUrl: a.directoryUrl });
+      deactivated.push({ ...entry, outcome: already ? 'already-deactivated' : 'deactivated', ...(already ? { detail: errorText(detail) } : {}) });
+      console.log(`${already ? 'Already deactivated' : 'Deactivated'}: account ${a.accountUrl} of ${a.directoryUrl}` + (already ? ` (CA: "${errorText(detail)}")` : '') + '.');
     } catch (err) {
       failed++;
       deactivated.push({ ...entry, outcome: 'failed', error: errorText(err) });
@@ -432,8 +467,9 @@ async function retireCommand (config, db, args) {
 }
 
 function parseArgs (args) {
-  const out = { command: null, yes: false, account: false, accountOnly: false, json: false, hostname: null, certificates: null };
+  const out = { command: null, yes: false, account: false, accountUrls: [], accountOnly: false, json: false, hostname: null, certificates: null };
   const positional = [];
+  const isUrl = (v) => typeof v === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(v);
   const valueOf = (name, i) => {
     const v = args[i + 1];
     if (v == null || v.startsWith('-')) throw new Error(name + ' needs a value (see --help)');
@@ -442,8 +478,13 @@ function parseArgs (args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--yes') out.yes = true;
-    else if (a === '--account') out.account = true;
-    else if (a === '--account-only') out.accountOnly = true;
+    else if (a === '--account') {
+      out.account = true;
+      if (isUrl(args[i + 1])) out.accountUrls.push(args[++i]);
+    } else if (a.startsWith('--account=')) {
+      out.account = true;
+      out.accountUrls.push(a.slice('--account='.length));
+    } else if (a === '--account-only') out.accountOnly = true;
     else if (a === '--json') out.json = true;
     else if (a === '--hostname') out.hostname = valueOf(a, i++);
     else if (a.startsWith('--hostname=')) out.hostname = a.slice('--hostname='.length);
@@ -466,6 +507,12 @@ function parseArgs (args) {
     const scopes = ['account', 'accountOnly', 'hostname'].filter(given).map((k) => flagNames[k]);
     if (scopes.length > 1) throw new Error(`${scopes.join(' and ')} do not go together (see --help)`);
     if (out.hostname === '') throw new Error('--hostname needs a value (see --help)');
+    if (out.accountUrls.length > 0) throw new Error('--account takes no URL with \'drop\' (see --help)');
+  }
+  if (out.command === 'retire') {
+    if (out.certificates === '') throw new Error('--certificates needs a value (see --help)');
+    const bad = out.accountUrls.find((u) => !isUrl(u));
+    if (bad != null) throw new Error(`--account ${bad || '(empty)'}: not an account URL (see --help)`);
   }
   return out;
 }

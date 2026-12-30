@@ -167,7 +167,9 @@ describe('[ACMK] the CA account per ACME directory, against mock ACME servers', 
     assert.equal(sent.kid, null, 'not signed by an account');
     assert.equal(sent.jwk, true, 'signed with the certificate key');
     assert.deepEqual(production.revocationOf(certPem), { reason: 1 });
-    assert.deepEqual(await AcmeClient.revokeCertificate({ certPem, keyPem, directoryUrl: production.directoryUrl }), { already: true });
+    const again = await AcmeClient.revokeCertificate({ certPem, keyPem, directoryUrl: production.directoryUrl });
+    assert.equal(again.already, true);
+    assert.match(again.detail, /alreadyRevoked: certificate already revoked/, 'the CA text kept');
 
     const other = production.issueDirect({ names: ['localhost'] });
     const stranger = production.issueDirect({ names: ['localhost'] });
@@ -183,7 +185,12 @@ describe('[ACMK] the CA account per ACME directory, against mock ACME servers', 
     assert.deepEqual(await AcmeClient.deactivateAccount({ account, directoryUrl: staging.directoryUrl }), { already: false });
     assert.equal(staging.accounts.get(account.accountUrl).status, 'deactivated');
     await assert.rejects(issue(renewerOn(staging, db)), /deactivated/, 'no issuance with it');
-    assert.deepEqual(await AcmeClient.deactivateAccount({ account, directoryUrl: staging.directoryUrl }), { already: true });
+    const again = await AcmeClient.deactivateAccount({ account, directoryUrl: staging.directoryUrl });
+    assert.equal(again.already, true);
+    assert.match(again.detail, /has status "deactivated"/, 'the CA text kept');
+    // a refusal that only names the word is a failure, not "already"
+    const refusing = { Client: class { async updateAccount () { throw new Error('serverInternal: the account cannot be deactivated now'); } } };
+    await assert.rejects(AcmeClient.deactivateAccount({ account, directoryUrl: staging.directoryUrl, acmeLib: refusing }), /cannot be deactivated now/);
     const { certPem } = await renewer.getCertificate('localhost');
     assert.equal(staging.revocationOf(certPem), null, 'deactivation revokes nothing');
   });

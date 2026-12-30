@@ -231,12 +231,12 @@ export async function startMockCa ({ challengePort = 80 } = {}) {
     accounts,
     requests,
     issued,
-    /** A certificate for `names` signed by this CA, without an order: `{ certPem (leaf), chainPem, keyPem, serial }`. */
-    issueDirect ({ names, days = 90 }) {
+    /** A certificate for `names` signed by this CA, without an order (`serial`: a decimal serial of your own): `{ certPem (leaf), chainPem, keyPem, serial }`. */
+    issueDirect ({ names, days = 90, serial = null }) {
       const work = fs.mkdtempSync(path.join(dir, 'direct-'));
       fs.writeFileSync(path.join(work, 'ext.cnf'), 'subjectAltName=' + names.map((n) => 'DNS:' + n).join(','));
       openssl(['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc', '-keyout', 'key.pem', '-out', 'csr.pem', '-subj', '/CN=' + names[0]], work);
-      openssl(['x509', '-req', '-in', 'csr.pem', '-CA', path.join(dir, 'ca.pem'), '-CAkey', path.join(dir, 'ca.key'), '-set_serial', String(5000 + (++seq)), '-days', String(days), '-extfile', 'ext.cnf', '-out', 'cert.pem'], work);
+      openssl(['x509', '-req', '-in', 'csr.pem', '-CA', path.join(dir, 'ca.pem'), '-CAkey', path.join(dir, 'ca.key'), '-set_serial', String(serial ?? 5000 + (++seq)), '-days', String(days), '-extfile', 'ext.cnf', '-out', 'cert.pem'], work);
       const certPem = fs.readFileSync(path.join(work, 'cert.pem'), 'utf8');
       const x = remember(certPem, null);
       return { certPem, chainPem: caPem, keyPem: fs.readFileSync(path.join(work, 'key.pem'), 'utf8'), serial: x.serialNumber };

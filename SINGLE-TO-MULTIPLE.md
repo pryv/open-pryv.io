@@ -539,17 +539,23 @@ in. Instead:
 
 1. **Copy the former certificates aside**, while their files are still on a core's disk: `fullchain.pem` and
    `privkey.pem` under `letsEncrypt.tlsDir` (one folder per hostname), into a folder only you read, keeping one
-   subfolder per hostname (for example `former-certs/`). The new issuance replaces them, and step 7 needs them.
+   subfolder per hostname (for example `former-certs/`), readable by the OS user the tool runs as (the server's
+   user, step 7). The new issuance replaces them, and step 7 needs them.
 2. **Deactivate the former ACME account**, now, while the at-rest key in effect still opens its row:
 
    ```bash
    node bin/certificates.js retire --account
-   node bin/certificates.js retire --account --yes
+   node bin/certificates.js retire --account <account URL> --yes
    ```
 
-   The first run prints each account of the row (its URL and ACME directory) and does nothing; the second
-   deactivates each at its CA (RFC 8555, section 7.3.6): the CA then refuses every request signed with its key, so
-   whoever holds that key can no longer order certificates with it. It does not touch what the cores serve: the
+   The first run lists each account of the row (its URL and ACME directory) and does nothing; the second
+   deactivates the account named (repeat `--account <URL>` for each one listed: a bare `--account` with `--yes` is
+   refused, so that a later run can never deactivate the account registered at step 5 by mistake; a URL that is not
+   in the row is refused). The deactivation is for good (RFC 8555, section 7.3.6): the CA then refuses every request
+   signed with its key, so whoever holds that key can no longer order certificates with it. **Do not go on to step 4
+   until this run reports `Deactivated` or `Already deactivated` for every account (exit code 0):** step 4 removes
+   the only copy of the key, and a run that failed (a CA timeout, exit code 1) can no longer be repeated after it.
+   It does not touch what the cores serve: the
    certificates already issued stay valid (step 7 revokes them), and the `certRenewer` core cannot issue with that
    account any more, which steps 4 and 5 replace. Deactivating it before the new issuance costs nothing and shortens
    the window. The act is recorded in the platform trail (`admin.cli.certificates.deactivate`); run again, it reports
@@ -592,9 +598,12 @@ in. Instead:
    request signed with the certificate's own private key, so no ACME account is needed (a CA may require that reason
    to be proven with the certificate's key; it may also refuse that key for later issuance, which the new issuance
    does not use). It refuses, and does nothing at all, when a certificate of the folder is the one now stored for its
-   hostname, one this core serves from its disk, or one whose names have no certificate stored yet (the new issuance
-   has not happened), and when a folder's files cannot be used (a `privkey.pem` that is not the certificate's key).
-   An expired certificate is left out. A revocation the CA refuses is reported and the others are done (exit code 1):
+   hostname, one this core serves (any `fullchain.pem` under `letsEncrypt.tlsDir`, and `http.ssl.certFile`, the copy
+   the workers read), one whose stored hostname has no served file on this core (run it on a core that serves the
+   certificate), or one whose names have no certificate stored yet (the new issuance has not happened; for a name
+   the platform no longer has, move its folder out to revoke the others), and when a folder's files cannot be used (a
+   `privkey.pem` that is not the certificate's key). An expired certificate is left out, and so is an entry of the
+   folder without `fullchain.pem`: each is listed. A revocation the CA refuses is reported and the others are done (exit code 1):
    run it again, what is revoked is then reported as already revoked. The act is recorded in the platform trail
    (`admin.cli.certificates.revoke`: serials, names, outcomes, never a key). Revoking before every core serves the new
    certificate makes clients that check revocation refuse the platform until the new issuance succeeds, with no way
@@ -613,8 +622,9 @@ issued; and once the pin names a new account, a former one cannot issue either, 
 
 - **The account URL**: `node bin/certificates.js status` prints it on each account row of `tls-acme-account`
   (`; account https://acme-v02.api.letsencrypt.org/acme/acct/<n>`), one per ACME directory.
-- **The records**: `issue` for the plain names and `issuewild` for the wildcard certificate, at the bare domain (the
-  names below it use the bare domain's set unless they have one of their own), for example in the platform's DNS:
+- **The records**: both `issue` and `issuewild` (without any `issuewild`, `issue` governs the wildcard too; publishing
+  both means an `issuewild` set added later cannot leave the wildcard unpinned), at the bare domain (the names below
+  it use the bare domain's set unless they have one of their own), for example in the platform's DNS:
 
   ```bash
   curl -X POST "https://<core>.example.com/system/admin/dns/records" \
@@ -646,7 +656,7 @@ A version 8 bundle whose token was not used is worth nothing once `revoke-token`
 
 1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a joined core holds and a bundle of the earlier form carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
-3. **`letsEncrypt.atRestKey`**: follow "After an exposure" in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey): copy the former certificate files aside, deactivate the former ACME account (`node bin/certificates.js retire --account --yes`, before its row is removed), set a new key without `letsEncrypt.atRestKeyPrevious`, issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account` and a forced renewal), then revoke the former certificates once every core serves the new ones (`node bin/certificates.js retire --certificates <folder> --yes`). Their private keys were readable with the old key.
+3. **`letsEncrypt.atRestKey`**: follow "After an exposure" in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey): copy the former certificate files aside, deactivate the former ACME account (`node bin/certificates.js retire --account` lists it, `retire --account <URL> --yes` deactivates it; until it reports it deactivated, do not remove its row), set a new key without `letsEncrypt.atRestKeyPrevious`, issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account` and a forced renewal), then revoke the former certificates once every core serves the new ones (`node bin/certificates.js retire --certificates <folder> --yes`). Their private keys were readable with the old key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
 5. **The platform database password (`storages.engines.rqlite.auth.password`) and the core-to-core key (`cluster.peerKey`)**, when set: change both on every core, without interruption. For the password: `enforce: false` everywhere (rolling), the new password everywhere (rolling), then remove `enforce: false` (rolling). For the key: `cluster.peerAuth: signed` then `adminKey` everywhere (rolling each), the new key everywhere (rolling), then `signed` and `signed-only` again (rolling each). See "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md).
 6. **Raft membership**: for a core id of this platform, `node bin/bootstrap.js remove-core <core-id>` on the CA holder (it also stops that core's renewals and removes its rows). Remove any other node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.
