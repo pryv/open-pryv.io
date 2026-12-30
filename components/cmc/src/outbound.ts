@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import type { OutboundDeps } from './_types.ts';
+import { peerJsonProblem } from './peerJson.ts';
 const require = createRequire(import.meta.url);
 const { withoutUrlUserinfo } = require('business/src/accesses/credentialUrls.ts');
 
@@ -168,6 +169,14 @@ async function requestPeer (params: {
     try {
       parsed = await res.json();
     } catch (_e) {
+      parsed = null;
+    }
+    // A body holding a lone UTF-16 surrogate, or nested deeper than any core
+    // answers, reads as no body, like one that does not parse: callers write
+    // parts of these answers through the mall, past the API's input check.
+    const problem = peerJsonProblem(parsed);
+    if (problem != null) {
+      deps.logger?.warn?.('cmc/outbound: peer answer not used', { host: base, status: res.status, problem });
       parsed = null;
     }
 

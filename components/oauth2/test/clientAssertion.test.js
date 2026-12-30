@@ -169,6 +169,15 @@ describe('[OAUTH-CASSERT] private_key_jwt client assertion', () => {
       const a = await makeAssertion(key, { payload: { jti: undefined } });
       await assertRejected(verifyClientAssertion(a, opts(key)));
     });
+    it('[OCAU1] a jti holding a lone UTF-16 surrogate is refused for that reason; a jti with an emoji verifies', async () => {
+      for (const jti of ['a\ud800', '\udc00b']) {
+        const a = await makeAssertion(key, { payload: { jti } });
+        await assert.rejects(verifyClientAssertion(a, opts(key)),
+          (e) => e instanceof ClientAssertionError && e.reason === 'jti is not valid Unicode text');
+      }
+      const v = await verifyClientAssertion(await makeAssertion(key, { payload: { jti: 'a😀' } }), opts(key));
+      assert.equal(v.jti, 'a😀');
+    });
     it('[OCA20] missing exp is rejected', async () => {
       const a = await makeAssertion(key, { payload: { exp: undefined } });
       await assertRejected(verifyClientAssertion(a, opts(key)));

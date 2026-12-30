@@ -19,6 +19,7 @@
  */
 
 import { createHash, webcrypto } from 'node:crypto';
+import { loneSurrogates } from 'utils';
 
 const { subtle } = webcrypto;
 
@@ -184,6 +185,9 @@ export async function verifyDPoPProof (proof: unknown, opts: DPoPVerifyOptions):
 
   const jti = payload.jti;
   if (typeof jti !== 'string' || jti.length === 0 || jti.length > 256) fail('jti missing or out of bounds');
+  // A lone UTF-16 surrogate (a JSON escape) cannot be recorded as used: the
+  // replay store keys on valid Unicode text only.
+  if (loneSurrogates.hasLoneSurrogate(jti)) fail('jti is not valid Unicode text');
 
   if (payload.htm !== opts.htm) fail('htm does not match the request method');
   if (typeof payload.htu !== 'string' || normalizeHtu(payload.htu) !== normalizeHtu(opts.htu)) {

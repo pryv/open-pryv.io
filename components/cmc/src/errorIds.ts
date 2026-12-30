@@ -143,7 +143,9 @@ const CmcErrorIds = {
   HANDLER_WRONG_TYPE: 'cmc-handler-wrong-type',
   // Handler threw an unexpected error not classified above.
   HANDLER_THREW: 'cmc-handler-threw',
-  // readOfferViaCapability threw without a more specific id.
+  // readOfferViaCapability threw without a more specific id; also an offer
+  // that holds a lone UTF-16 surrogate or is nested too deep (peerJson.ts),
+  // the place named in the detail message. Retried, like an unreadable offer.
   HANDLER_OFFER_READ_FAILED: 'cmc-handler-offer-read-failed',
 
   // --- Counterparty resolution ---

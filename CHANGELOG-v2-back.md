@@ -20,6 +20,22 @@
   `socket-io/Manager.ts`. Conditions given as JSON strings to `events.get` are parsed after the dispatcher and
   keep their own check (`storages/shared/contentQueryConditions.ts`).
 
+### Peer JSON and platform store keys: lone UTF-16 surrogates
+
+- CMC: `peerJsonProblem` (`components/cmc/src/peerJson.ts`) checks a parsed peer answer whole with
+  `utils.loneSurrogates.boundedInputProblem` (128 levels: twice the API input bound, as an answer wraps content
+  written up to that deep). Used where peer JSON is parsed: `readOfferBody` (throws
+  `cmc-handler-offer-read-failed`) and `safeJson` in `acceptOrchestration.ts`, `requestPeer` in `outbound.ts`
+  (the body becomes `null`, a warning is logged) and the grant confirmer in `counterpartyIdentity.ts`
+  (unavailable, cause `not-valid-json-text`).
+- rqlite platform store (`storages/engines/rqlite/src/DBrqlite.ts`): every `keyValue` key operation (the
+  `*PlatformKv*` methods and their prefixes, the access-state methods, the windowed counters) throws on a key
+  holding a lone surrogate. rqlite stores such a key as U+FFFD, so different keys named one row. No caller builds
+  one from input the API did not already refuse; keys read back from the store are valid text, so the sweeps and
+  the listings that reuse them are unaffected.
+- OAuth2: `verifyDPoPProof` and `verifyClientAssertion` refuse such a `jti` themselves; the check in
+  `markDPoPJtiUsed` / `markClientAssertionJtiUsed` stays as a second line.
+
 ### Dependency (development): minimatch 11.0.31
 
 The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, the lint plugins) move from 11.0.10

@@ -20,6 +20,7 @@ import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKe
 import { keyPrefixUpperBound } from '../../../interfaces/platformStorage/keyPrefix.ts';
 import { isConnectionFailure } from '../../../interfaces/platformStorage/noAnswer.ts';
 import { authRefusedMessage, basicAuthHeader } from './auth.ts';
+import { loneSurrogates } from 'utils';
 
 // Rows of the `keyValue` table (key TEXT, value TEXT); the integrity check
 // reads other columns through the same shape.
@@ -1081,6 +1082,7 @@ class DBrqlite {
   }
 
   async bumpWindowedCounter (key: string, max: number, windowMs: number, now: number): Promise<number | null> {
+    checkKey('bumpWindowedCounter', key);
     const storeKey = 'counter/' + key;
     const fresh = JSON.stringify({ count: 1, windowEndsAt: now + windowMs });
     const result = await this.execute(
@@ -1106,6 +1108,7 @@ class DBrqlite {
   }
 
   async releaseWindowedCounter (key: string): Promise<void> {
+    checkKey('releaseWindowedCounter', key);
     await this.execute(
       `UPDATE keyValue SET value = json_set(value, '$.count', CAST(json_extract(value, '$.count') AS INTEGER) - 1)
        WHERE key = ? AND CAST(json_extract(value, '$.count') AS INTEGER) > 0`,
@@ -1175,6 +1178,7 @@ class DBrqlite {
   // --- Generic cluster-wide key-value (indefinite) --- //
 
   async setPlatformKv (key: string, value: string): Promise<void> {
+    checkKey('setPlatformKv', key);
     await this.execute(
       'INSERT OR REPLACE INTO keyValue (key, value) VALUES (?, ?)',
       [key, value]
@@ -1184,6 +1188,7 @@ class DBrqlite {
   // INSERT OR IGNORE is one write, linearized through Raft: of N concurrent
   // callers exactly one changes a row.
   async setPlatformKvIfAbsent (key: string, value: string): Promise<boolean> {
+    checkKey('setPlatformKvIfAbsent', key);
     const result = await this.execute(
       'INSERT OR IGNORE INTO keyValue (key, value) VALUES (?, ?)',
       [key, value]
@@ -1194,6 +1199,7 @@ class DBrqlite {
   // One conditional write, linearized through Raft: of N concurrent callers
   // expecting the same value, exactly one changes the row.
   async replacePlatformKvIfValue (key: string, expected: string, next: string | null): Promise<boolean> {
+    checkKey('replacePlatformKvIfValue', key);
     const result = next == null
       ? await this.execute('DELETE FROM keyValue WHERE key = ? AND value = ?', [key, expected])
       : await this.execute('UPDATE keyValue SET value = ? WHERE key = ? AND value = ?', [next, key, expected]);
@@ -1201,11 +1207,13 @@ class DBrqlite {
   }
 
   async getPlatformKv (key: string, read?: PlatformReadMode): Promise<string | null> {
+    checkKey('getPlatformKv', key);
     const rows = await this.#readRows('SELECT value FROM keyValue WHERE key = ?', [key], read);
     return rows.length === 0 ? null : rows[0].value;
   }
 
   async deletePlatformKv (key: string): Promise<void> {
+    checkKey('deletePlatformKv', key);
     await this.execute('DELETE FROM keyValue WHERE key = ?', [key]);
   }
 
@@ -1255,6 +1263,7 @@ function checkKvPrefix (method: string, prefix: string): void {
   if (prefix.includes('%') || prefix.includes('_')) {
     throw new Error(`${method}: prefix must not contain SQL LIKE wildcards`);
   }
+  checkKey(method, prefix);
 }
 
 // --- Key helpers (same namespaces as the PostgreSQL engine) --- //
@@ -1294,7 +1303,22 @@ function getMailTemplateKey (type: string, lang: string, part: string) {
 }
 
 function getAccessStateKey (key: string) {
+  checkKey('access state', key);
   return 'access-state/' + key;
+}
+
+/**
+ * A `keyValue` key must be valid Unicode text. The store keeps a lone UTF-16
+ * surrogate as U+FFFD, so two different keys (`a\uD800`, `a\uDBFF`, `a�`)
+ * would name one row: a single-use or replay record then refused, or found,
+ * for another key. Callers build their keys from server values, hashes or
+ * input the API already refused such text in; this makes the next one that
+ * does not fail closed (an error) instead of writing under an alias.
+ */
+function checkKey (method: string, key: string): void {
+  if (typeof key === 'string' && loneSurrogates.hasLoneSurrogate(key)) {
+    throw new Error(`${method}: the key holds a lone UTF-16 surrogate, which is not valid Unicode text`);
+  }
 }
 
 /** A duration option of `storages.engines.rqlite`: a finite number of ms, 0 or more. */

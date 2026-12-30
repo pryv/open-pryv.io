@@ -33,6 +33,28 @@
   replacement character instead (`neq` matched every event).
 - Values with valid surrogate pairs (emoji) are unchanged.
 
+### CMC: an answer from a peer holding a lone UTF-16 surrogate is not used
+
+- Accepting an invite (`consent/accept-cmc`) whose offer, as the requester's server answers it behind the
+  capability URL, holds a lone UTF-16 surrogate anywhere (its origin stream, `requesterMeta.appId` or
+  `displayName`, the offer's id, an offered stream id, `requesterUserId`, any key), or is nested more than 128
+  levels deep, now fails with `cmc-handler-offer-read-failed`; `failure.detail.message` names the place, for
+  example `events[0].content.requesterMeta.appId holds a lone UTF-16 surrogate, which is not valid Unicode
+  text`. Nothing is created: no data grant, no stream. Like the other unreadable offers, the accept is retried
+  by the retry loop. Refusing such an invite fails the same way. Before, on PostgreSQL the accept failed with
+  `cmc-handler-data-grant-create-failed`; on SQLite the data grant was created with the value in its name or
+  `clientData`. An OAuth2 authorization naming a registered offer that holds one answers `invalid_scope`.
+- The answer of a peer to a delivery (an accept, a refusal, a chat or system message, a revocation, the reads
+  and creates of the group-account and reach accesses, the account delegation calls) is read as no body when it
+  holds one, as an answer that does not parse already was: its status still decides the outcome. For example a
+  `4xx` answer to a delivered accept is recorded as `cmc-handler-delivery-rejected` with `detail.body: null`;
+  before, on PostgreSQL that failure could not be recorded on the trigger.
+- The requester's check of the access granted to it (`access-info`, `cmc-incoming-accept-grant-unreadable`)
+  treats such an answer as unreadable, and retries.
+- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is now refused
+  with the reason `jti is not valid Unicode text` (`invalid_dpop_proof`, `invalid_client`), no longer as already
+  used.
+
 ### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
 
 - Changed: each path declared in `storages.contentIndexes` now gets indexes led by the account, plus planner

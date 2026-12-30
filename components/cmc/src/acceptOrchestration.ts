@@ -39,6 +39,7 @@ const require = createRequire(import.meta.url);
 const C = require('./constants.ts');
 const outbound = require('./outbound.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const { peerJsonProblem }: typeof import('./peerJson.ts') = require('./peerJson.ts');
 // Permission-lexicon single point (pure module, covering the FULL
 // accesses.create grammar: stream AND feature permissions).
 const permissionSet = require('business/src/accesses/permissionSet.ts');
@@ -567,24 +568,37 @@ function offerTooLarge (): ApiError {
 /**
  * Capped read of the success-path offer body. Propagates the oversize
  * rejection; a parse failure degrades to `null` (→ empty-offer path,
- * matching the prior `safeJson` behaviour).
+ * matching the prior `safeJson` behaviour). An offer that parses but holds
+ * a lone UTF-16 surrogate, or is nested too deep (peerJson.ts), is refused
+ * whole (`cmc-handler-offer-read-failed`, the cause in the message): parts
+ * of it are written through the mall, past the API's own input check.
  */
 async function readOfferBody (res: FetchResponse): Promise<unknown> {
   const text = await readCappedText(res, MAX_OFFER_BODY_BYTES);
+  let body: unknown;
   if (text == null) {
-    try { return await res.json(); } catch (_e) { return null; }
+    try { body = await res.json(); } catch (_e) { return null; }
+  } else {
+    if (text.length === 0) return null;
+    try { body = JSON.parse(text); } catch (_e) { return null; }
   }
-  if (text.length === 0) return null;
-  try { return JSON.parse(text); } catch (_e) { return null; }
+  const problem = peerJsonProblem(body);
+  if (problem != null) {
+    const err: ApiError = new Error('cmc/accept: the capability\'s offer is not usable: ' + problem);
+    err.id = CmcErrorIds.HANDLER_OFFER_READ_FAILED;
+    throw err;
+  }
+  return body;
 }
 
 /** Capped read that swallows every failure (used on the error path,
- * where the body is diagnostic only and must never mask the status). */
+ * where the body is diagnostic only and must never mask the status); a
+ * body the peer JSON check refuses reads as no body. */
 async function safeJson (res: FetchResponse): Promise<unknown> {
   try {
     const text = await readCappedText(res, MAX_OFFER_BODY_BYTES);
-    if (text == null) return await res.json();
-    return text.length ? JSON.parse(text) : null;
+    const body = text == null ? await res.json() : (text.length ? JSON.parse(text) : null);
+    return peerJsonProblem(body) == null ? body : null;
   } catch (_e) { return null; }
 }
 
