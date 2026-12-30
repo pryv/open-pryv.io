@@ -387,6 +387,25 @@ describe('[EP01] event previews', function () {
       assert.strictEqual(allowed.status, 200, 'control: ' + JSON.stringify(allowed.body));
     });
 
+    it('[PVX4] the preview of an event with a computable id the token cannot read answers as an absent id of that shape (404)', async function () {
+      const computableId = () => 'cmcrl_' + require('node:crypto').randomBytes(16).toString('hex');
+      const id = computableId();
+      const absentId = computableId();
+      await createPicture({ id, streamIds: [testData.streams[0].id, testData.streams[0].children[0].id], type: 'picture/attached' });
+      const denied = await getPreview(id, starNoneToken);
+      const missing = await getPreview(absentId, starNoneToken);
+      // The answer with what legitimately differs taken out: the id named and the server's meta.
+      const shapeOf = (res, named) => {
+        const body = JSON.parse(JSON.stringify(res.body ?? {}).split(named).join('<id>'));
+        delete body.meta;
+        return { status: res.status, body };
+      };
+      assert.strictEqual(missing.status, 404, 'control: ' + JSON.stringify(missing.body));
+      assert.deepStrictEqual(shapeOf(denied, id), shapeOf(missing, absentId), 'same answer as an absent id');
+      const allowed = await getPreview(id, starReadToken);
+      assert.strictEqual(allowed.status, 200, 'a token that reads it: ' + JSON.stringify(allowed.body));
+    });
+
     it('[PVX2] refuses the preview of an event that has a stream the token is denied', async function () {
       const ev = await createPicture({ streamIds: [testData.streams[0].id, testData.streams[0].children[0].id], type: 'picture/attached' });
       const denied = await getPreview(ev.id, starNoneToken);

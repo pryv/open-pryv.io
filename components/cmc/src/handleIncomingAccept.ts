@@ -600,7 +600,7 @@ async function handleIncomingAccept (params: {
                        scopeStreamId !== C.NS_APPS + ':' + appCode)
     ? '--' + crypto.createHash('sha1').update(scopeStreamId).digest('hex').slice(0, 12)
     : '';
-  const accessName = 'cmc-back-channel-' + appCode + '--' + peerSlug + scopeSuffix;
+  const accessName = C.BACK_CHANNEL_ACCESS_NAME_PREFIX + appCode + '--' + peerSlug + scopeSuffix;
   const inviteEventId: string | null =
     ((capabilityAccess?.clientData as { cmc?: { requestEventId?: string } } | undefined)?.cmc?.requestEventId ?? null) as string | null;
   // The offer copy this accept answers, already on the wire from the accepter

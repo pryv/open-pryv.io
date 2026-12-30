@@ -383,6 +383,45 @@ describe('[CMCRL] cmc relationship record', () => {
       const none = await RR.recordAccept({ userId: 'u1', scopeStreamId: SCOPE, appCode: 'my-app', counterparty: ALICE, inviteEventId: null, mode: null, membership: false, features: { chat: true, systemMessaging: true }, deps: { mall } });
       assert.equal(none.skipped, 'ids-taken');
     });
+
+    it('[RLRCE] the deletion record at the base id removed past its retention: the live record at the next id is still the one found, ended, revived and narrowed', async () => {
+      const mall = requesterMall([
+        { capabilityId: 'cap-one', inviteEventId: 'invite-one', mode: 'single-use' },
+        { capabilityId: 'cap-two', inviteEventId: 'invite-two', mode: 'single-use' },
+      ]);
+      await accept(mall, 'cap-one', ALICE);
+      const base = RR.recordIdOf(SCOPE, ALICE);
+      mall.store.remove(base);
+      await mall.accesses.delete('u1', { id: mall.accesses.list[0].id });
+      await accept(mall, 'cap-two', ALICE, 'grant-z');
+      const next = RR.recordIdOf(SCOPE, ALICE, 1);
+      assert.equal(mall.store.rows.get(next).content.state, 'live');
+      // The purge removes the deletion record: the base id holds nothing.
+      mall.store.rows.delete(base);
+      const found = await RR.findRecord({ mall }, 'u1', SCOPE, ALICE);
+      assert.equal(found.record?.eventId, next, 'the record at the next id is found');
+      assert.equal(found.freeId, null);
+      // reach turned off on that record
+      mall.store.rows.get(next).content.features.reach = true;
+      const access = mall.accesses.list[0];
+      const off = await RR.recordReachOff({ userId: 'u1', access, deps: { mall } });
+      assert.equal(off.eventId, next, JSON.stringify(off));
+      assert.equal(off.written, 'updated');
+      assert.equal(mall.store.rows.get(next).content.features.reach, false);
+      // ended
+      const end = await RR.recordEnd({ userId: 'u1', access, endedBy: 'self', deps: { mall } });
+      assert.equal(end.eventId, next, JSON.stringify(end));
+      assert.equal(mall.store.rows.get(next).content.state, 'ended');
+      // revived in place: no second record at the free base id
+      const again = await RR.recordAccept({ userId: 'u1', scopeStreamId: SCOPE, appCode: 'my-app', counterparty: ALICE, inviteEventId: null, mode: null, membership: false, features: { chat: true, systemMessaging: true }, deps: { mall } });
+      assert.deepEqual([again.eventId, again.written], [next, 'updated'], JSON.stringify(again));
+      assert.equal(mall.store.rows.get(next).content.state, 'live');
+      assert.equal(mall.store.rows.has(base), false, 'no second record');
+      // With no record at any id, the first free id is where a new one goes.
+      mall.store.rows.delete(next);
+      const empty = await RR.findRecord({ mall }, 'u1', SCOPE, ALICE);
+      assert.deepEqual(empty, { record: null, freeId: base });
+    });
   });
 
   describe('[CMCRL-S] two identities with one slug', () => {

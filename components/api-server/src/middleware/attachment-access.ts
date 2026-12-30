@@ -15,6 +15,7 @@ const logger = getLogger('attachment-access');
 const getHTTPDigestHeaderForAttachment = require('business').integrity.attachments.getHTTPDigestHeaderForAttachment;
 const { getMall } = require('mall');
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isComputableEventId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 
 type AccessLike = CanReadEventAccess;
@@ -137,9 +138,10 @@ async function attachmentsAccessMiddleware (req: PryvRequest, res: Response, nex
     if (!event || (Array.isArray(event.streamIds) && event.streamIds.some((id: string) => isHiddenFrom(req.context.access, id)))) {
       return next(errors.unknownResource('event', req.params.id));
     }
-    // same exclusions as events.get
+    // same exclusions as events.get; an id a caller can compute answers as a
+    // missing event (a 403 would tell that it exists)
     if (!(await canReadEvent(req.context.access, event))) {
-      return next(errors.forbidden());
+      return next(isComputableEventId(req.params.id) ? errors.unknownResource('event', req.params.id) : errors.forbidden());
     }
     const attachment = event.attachments
       ? event.attachments.find((att: AttachmentLike) => att.id === req.params.fileId)

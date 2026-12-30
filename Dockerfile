@@ -12,11 +12,12 @@
 # native modules need below.
 # Node 24.19.0 to 24.21.x abort the process when better-sqlite3 statements are
 # garbage-collected (nodejs/node#65446); the 24.22.1 runtime does not, whichever
-# headers the addons were built against. Never pin a 24.x below 24.22.3: the
-# Node security release of 2026-11-10 (HTTP/1 and HTTP/2 memory disclosure,
-# remote crash of a TLS server) is fixed from 24.22.3 on.
-# Pinned: node:24.22.3-trixie-slim.
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+# headers the addons were built against. Never pin a 24.x below 24.24.0: the
+# Node security release of 2026-12-07 (HTTP/2 file handle use after free, TLS
+# renegotiation and IPv6 server identity checks, public PEM parsing) is fixed
+# from 24.24.0 on.
+# Pinned: node:24.24.0-trixie-slim.
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
 
 WORKDIR /app
 

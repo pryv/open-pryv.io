@@ -479,6 +479,22 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return why == null ? null : lengthenOnly(key, current, why);
   }
 
+  /**
+   * A key whose row may only keep at least as long as this core's own value
+   * (`lengthenOnlyLocal`): a value its `localCheck` refuses on this core is
+   * refused (409 `platform-config-lengthen-only`, `data.local`: this core's
+   * value). Another core, with other files, does not load such a row.
+   */
+  function shortensLocal (key: string, def: KeyDef, value: unknown) {
+    if (def.lengthenOnlyLocal !== true || def.localCheck == null) return null;
+    const why = def.localCheck(config, value);
+    if (why == null) return null;
+    return new APIError('platform-config-lengthen-only',
+      `The value of "${key}" in the platform store may only keep at least as long as this core's own value: ${why}. ` +
+      'To keep them shorter, or to start removing them, change the line in the cores\' files.',
+      { httpStatus: 409, data: { key, local: config.getLocal(configPath(key)) ?? null } });
+  }
+
   /** Whether the scope load takes the row (same check as business/src/platformConfig). */
   function entryLoadable (key: string, entry: Entry): boolean {
     return keyDef(key) != null && rowLoadable(key, entry.value);
@@ -626,7 +642,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const lockedOut = await lockoutRefusal(context.adminSubject, changes) ?? trustedAppsRefusal(context.adminSubject, changes) ??
       secondFactorRefusal(context.adminSubject, changes);
     if (lockedOut != null) return lockedOut;
-    const shortens = await lengthenOnlyCheck(key, params.value);
+    const shortens = await lengthenOnlyCheck(key, params.value) ?? shortensLocal(key, def, params.value);
     if (shortens != null) return shortens;
     const inUse = await hostingsInUseCheck(changes);
     if (inUse.refusal != null) return inUse.refusal;

@@ -209,6 +209,12 @@ async function handleAccept (params: {
     return { ok: false, reason: 'cmc-handler-missing-capability-url' };
   }
   const accessName = (triggerEvent.content as { accessName?: string })?.accessName;
+  // A name of the form the plugin derives for a relationship's accesses is
+  // refused when the trigger is written; a trigger stored before that rule
+  // (or changed since) mints nothing under it either.
+  if (C.isDerivedAccessName(accessName)) {
+    return { ok: false, reason: CmcErrorIds.RESERVED_ACCESS_NAME };
+  }
 
   // An account cannot consent to itself. The capability access lives on the
   // requester's account, so a capability token that is one of our own

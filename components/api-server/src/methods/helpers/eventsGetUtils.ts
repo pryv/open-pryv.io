@@ -30,12 +30,14 @@ const accountStreams = require('business/src/system-streams/index.ts');
 // regions (the shared-secrets namespace, the emails container) never answer a
 // wildcard read, and each keeps its per-access rule.
 const hiddenRegions = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+const { isComputableStreamId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const cmc = require('cmc');
 const integrity = require('business/src/integrity/index.ts').default;
 const { getLogger, ready } = require('@pryv/boiler');
 
 type AccessLike = {
   canGetEventsOnStream: (streamId: string, storeId: string | undefined) => Promise<boolean> | boolean;
+  canListStream: (streamId: string) => Promise<boolean> | boolean;
   getStoresPermissions: (storeId: string | undefined) => Array<{ streamId: string }>;
   getForcedStreamsGetEventsStreamIds: (storeId: string | undefined) => string[];
   getForbiddenGetEventsStreamIds: (storeId: string | undefined) => string[];
@@ -375,7 +377,16 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       return;
     }
     if (!(await context.access.canGetEventsOnStream(cleanStreamId, storeId))) {
-      unAuthorizedStreamIds.push(cleanStreamId);
+      // A stream id a caller can compute (a CMC channel, named after a
+      // counterparty) that this access cannot list either is answered as an
+      // absent one: a refusal would tell that it exists. An access that lists
+      // it (`create-only`) knows it exists and keeps the refusal.
+      if (storeId === storeDataUtils.LocalStoreId && isComputableStreamId(cleanStreamId) &&
+          !(await context.access.canListStream(cleanStreamId))) {
+        unAccessibleStreamIds.push(cleanStreamId);
+      } else {
+        unAuthorizedStreamIds.push(cleanStreamId);
+      }
     }
   }
   const additionalStoreQueries: StreamQueryItem[] = [];

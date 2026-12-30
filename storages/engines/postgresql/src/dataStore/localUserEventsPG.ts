@@ -678,6 +678,58 @@ const USER_EVENTS_IMPL = {
     return out;
   },
 
+  /**
+   * Of `userIds`, those holding a deletion record deleted before `before`
+   * (pryv seconds): at most 1,000 accounts per statement, each answered by
+   * its first entry in the partial index on (user_id, deleted).
+   */
+  async _usersWithDeletionsBefore (this: Store, userIds: string[], before: number): Promise<string[]> {
+    const out: string[] = [];
+    for (let i = 0; i < userIds.length; i += 1000) {
+      const res = await this.db.query(
+        `SELECT u.id FROM unnest($1::text[]) AS u(id) WHERE EXISTS (SELECT 1 FROM ${this.t.events} e ` +
+        'WHERE e.user_id = u.id AND e.head_id IS NULL AND e.deleted IS NOT NULL AND e.deleted < $2)',
+        [userIds.slice(i, i + 1000), before]);
+      for (const row of res.rows) out.push(row.id as string);
+    }
+    return out;
+  },
+
+  /**
+   * Removes the account's oldest deletion records deleted before `before`
+   * (pryv seconds), at most `limit`, with their version rows and the files a
+   * record still has attached (`keep-everything` keeps them), in one
+   * transaction. The records are locked first (`FOR UPDATE`): a writer of the
+   * same rows (a restore replacing the account's events) waits, so no file of
+   * a row that turned live again is removed. The files go before the rows: a
+   * record whose files could not be removed is left (the call throws, the
+   * transaction rolls back), never a file without its record's row gone.
+   * @returns the deletion records and version rows removed
+   */
+  async _removeDeletionsBefore (this: Store, userId: string, before: number, limit: number): Promise<{ records: number; versions: number }> {
+    return await this.db.withTransaction(async (client) => {
+      const res = await client.query(
+        `SELECT id, attachments FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NOT NULL AND deleted < $2 ` +
+        'ORDER BY deleted ASC, id ASC LIMIT $3 FOR UPDATE',
+        [userId, before, limit]);
+      if (res.rows.length === 0) return { records: 0, versions: 0 };
+      const ids: string[] = [];
+      for (const row of res.rows) {
+        if (Array.isArray(row.attachments) && row.attachments.length > 0) await this.eventsFileStorage.removeAllForEvent(userId, row.id as string);
+        ids.push(row.id as string);
+      }
+      const records = await client.query(
+        `DELETE FROM ${this.t.events} WHERE user_id = $1 AND id = ANY($2::text[]) AND head_id IS NULL AND deleted IS NOT NULL AND deleted < $3 RETURNING id`,
+        [userId, ids, before]);
+      const gone = records.rows.map((row) => row.id as string);
+      if (gone.length === 0) return { records: 0, versions: 0 };
+      const versions = await client.query(`DELETE FROM ${this.t.events} WHERE user_id = $1 AND head_id = ANY($2::text[])`, [userId, gone]);
+      // A deletion removes the record's links already; none is left behind.
+      await client.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1 AND event_id = ANY($2::text[])`, [userId, gone]);
+      return { records: gone.length, versions: versions.rowCount ?? 0 };
+    });
+  },
+
   /** Field sizes of the live events, against `caps` (the `jsonb` text form, attachments counted). */
   async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
     const measures = {

@@ -140,13 +140,14 @@ if (cluster.isPrimary) {
     const error = (msg) => logger.error(msg);
 
     // engines.node is advisory only (npm does not enforce it), so a native host
-    // held on an older Node would run on silently. Below 24.22.3 the runtime
-    // lacks the Node.js security fixes of 2026-11-10 (HTTP memory disclosure,
-    // remote crash of a TLS server) and 24.19 to 24.21 abort on SQLite statement GC.
-    const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split('.').map(Number);
-    if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 && nodePatch < 3)))) {
-      warn(`Node.js ${process.version} is below 24.22.3, the minimum this release supports ` +
-        '(security fixes of 2026-11-10): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
+    // held on an older Node would run on silently. Below 24.24.0 the runtime
+    // lacks the Node.js security fixes of 2026-12-07 (HTTP/2 file handle reads,
+    // TLS renegotiation and server identity checks) and 24.19 to 24.21 abort on
+    // SQLite statement GC.
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+    if (nodeMajor < 24 || (nodeMajor === 24 && nodeMinor < 24)) {
+      warn(`Node.js ${process.version} is below 24.24.0, the minimum this release supports ` +
+        '(security fixes of 2026-12-07): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
     }
 
     // Start rqlited when rqlite is the platform engine: master.js owns the lifecycle.

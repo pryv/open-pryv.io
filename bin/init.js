@@ -1415,6 +1415,18 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   maxAliasesPerAccount: 1000
 # #   childClip: 'off'
 
+# # versioning.deletionRecords.retentionDays: days a deleted event is kept as
+# # a deletion record (events.get with modifiedSince and includeDeletions) before
+# # a pass removes it, with the event's earlier versions, once a day (at most
+# # 36500). A client syncing with a modifiedSince older than that misses those
+# # deletions and must read its data again in full. Whole days. A row of the
+# # platform store only keeps the records at least as long as this value (it
+# # may lengthen it or turn the purge off): turning it on is this line.
+# # 0 (default) = kept until the account is deleted.
+# # versioning:
+# #   deletionRecords:
+# #     retentionDays: 0
+
 # # auth.usernameChangeLimit — how many times an account may change its
 # # username (default 2; 0 disables it). Every former username stays held by
 # # the account as an alias, so accesses issued under it keep working.

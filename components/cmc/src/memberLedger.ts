@@ -114,7 +114,7 @@ type LedgerDeps = { mall: LedgerMall; logger?: CmcLogger; now?: () => number };
 const PAGE_SIZE = 1_000;
 
 // Not a shape events.create accepts from a client (cuid-shaped ids only).
-const PAIR_ID_PREFIX = 'cmcml_';
+const PAIR_ID_PREFIX = C.MEMBER_LEDGER_ID_PREFIX;
 
 function nowSeconds (deps: LedgerDeps): number {
   return (deps.now ?? (() => Date.now() / 1000))();

@@ -56,6 +56,59 @@ index when it estimates a condition, so an `eq` was estimated at 0.5 % of the ta
   `SQL_ASCII` database), `[CQIV1-3]` (create and update through the API, both engines). The conformance fixtures
   moved to `storages/test/fixtures/content-query-fixtures.js`.
 
+### Test: two concurrent consents of one launch (`[OLNC9]`)
+
+The test accepted only `launch-used` as the losing consent's reason. When the winning consent's grant is written
+before the loser composes its screen again at `/oauth2/authorize/accept`, the loser is refused one check earlier with
+`consent-out-of-date` (its `shownDigest` is stale); both refusals write nothing. The test now accepts either reason
+and also checks the launch is burnt; the outcome asserted (one 200, one 400, one session) is unchanged. No server
+change.
+
+### Node.js 24.24.0 (CI and image)
+
+- Every CI job (`actions/setup-node`) and the Docker base image (`node:24-trixie-slim`, digest of
+  `node:24.24.0-trixie-slim`) move from Node 24.22.3 to 24.24.0 together; the boot warning (`bin/master.js`)
+  and the `bin/check-config.js` warning now fire below 24.24.0. The image scan no longer reports any of the 16
+  Node findings of 24.22.3, among them the four High ones (CVE-2026-143941, CVE-2026-143942, CVE-2026-143943,
+  CVE-2026-143948).
+
+### Dependency: node-forge 1.5.0
+
+`node-forge` 1.4.4 to 1.5.0 (direct dependency and through `acme-client`): GHSA-9qhm-wq3j-j774 (high, `forge.http`
+host name check ignores subjectAltName), GHSA-8vcw-c7rf-mfwq and GHSA-cr65-7wx4-q5vw (low, X.509 name constraints).
+None is reachable here: the core uses node-forge only to create the self-signed placeholder certificate
+(`forge.pki`), never `forge.http` nor name-constraint checks. Bumped so the image carries no known advisory.
+
+### Event deletion records retention (`versioning.deletionRecords.retentionDays`)
+
+- `business/src/events/deletionRecordsPurge.ts` (new): `purgeEventDeletionRecords` (accounts asked about 1,000 at a
+  time, records removed 500 per call, at most 100,000 per pass), `readEventDeletionRetentionDays`,
+  `eventDeletionRetentionProblems` (boot check `checkEventDeletionRecordsRetention` in `config-validation.js`).
+- `api-server/src/methods/helpers/eventDeletionsPurge.ts` (new): `purgeEventDeletionRecordsPass`, last in the chain of
+  passes after each sweep pass (`autoDeletionSweep.ts`, under `runMaintenance`), at most once a day per process (in
+  memory), the accounts from `cmcLoopUserIds` (erasures left out).
+- Local data store, optional (feature-detected): `listUsersWithDeletionsBefore(userIds, before)` and
+  `removeDeletionsBefore(userId, before, limit)`, through `Mall.usersWithLocalDeletionsBefore` and
+  `Mall.removeLocalDeletionsBefore` (null when the store lacks them). PostgreSQL: one `EXISTS` per account on the
+  partial index `idx_event_deleted`, then the records `DELETE ... RETURNING` and their version rows in one
+  transaction. SQLite: one read per account file (none created for an account without one), the removal in one
+  immediate transaction; the access / action terms table is not refilled (the user events store never reads it).
+  The attached files of a record go before its rows. No schema change, no migration.
+- Platform config: `versioning.deletionRecords.retentionDays` (`DATA`, `INT(0, 36500)`, guarded, `localCheck`
+  `eventDeletionRecordsRetentionCheck` + `lengthenOnlyLocal`), in the gitops lockdown profile's read-only keys.
+  `KeyDef.lengthenOnlyLocal` now also applies to a platform key: `systemPlatformConfig` set (and its dry run) refuses
+  a value the writing core's `localCheck` refuses (409 `platform-config-lengthen-only`, `data.local`), and
+  `bin/platform-config.js` reports it as a problem of `set` / `import` / `revert` (refused unless `--force`). The
+  access and event retention checks share `keptAtLeastLocally` in `schema.ts`.
+- The removal is locked on PostgreSQL (`SELECT ... FOR UPDATE` in the transaction, the files removed under the
+  lock); on SQLite each record is read again right before its files are removed, and a stored `attachments` that is
+  not JSON counts as attached. The pass's daily gate is cleared when the pass throws.
+- CMC `relationshipRecord.ts` `findRecord`: every id `0..MAX_SUFFIX` is read; the first holding a live record of the
+  counterparty wins, the first free id is returned only when none does (a deletion record removed at a lower id no
+  longer hides the record at a higher one). `[RLRCE]`.
+- Tests: `[EDP1]`-`[EDP10]` (both engines; `[EDP9]` SQLite only), `[EDR1]`-`[EDR6]`, `[PDX8B]`, `[RLRCE]`,
+  `[PCD1]`/`[PCD2]` updated.
+
 ### Background passes: no longer a walk over every account (issue 186)
 
 Measured on a core of 36,727 accounts: each auto-deletion sweep pass ran about 73,000 statements (two per account)
