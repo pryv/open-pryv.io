@@ -6,6 +6,7 @@
  */
 import { createHmac } from 'node:crypto';
 import { weakSecretReason } from '../secretValues.ts';
+import { decodeAtRestKey } from '../acme/atRestKeys.ts';
 
 /**
  * The fingerprints of the platform-wide secrets a core holds in its files
@@ -16,7 +17,8 @@ import { weakSecretReason } from '../secretValues.ts';
  *
  * A fingerprint is the first 8 hex characters of
  * `HMAC-SHA-256(secret, "pryv-secret-fingerprint:" + key)`: keyed by the
- * secret itself, so equal secrets give equal fingerprints. Whoever reads one
+ * secret itself (the decoded key bytes for a setting read as an encoded key,
+ * `DECODED_KEYS`), so equal secrets give equal fingerprints. Whoever reads one
  * can test a guess of the secret offline, so a fingerprint is published
  * only for a secret the production rule accepts (`weakSecretReason` with
  * `production: true`: at least 16 characters, not a placeholder nor a value
@@ -39,8 +41,21 @@ export const SECRET_FINGERPRINT_KEYS: readonly string[] = Object.freeze([
 const LABEL = 'pryv-secret-fingerprint:';
 const LENGTH = 8;
 
+/**
+ * The settings read as a key encoded in the configured string (base64 of 32
+ * bytes): their fingerprint is keyed by the decoded bytes, so two spellings
+ * of one key (base64 and base64url, with or without padding) give one
+ * fingerprint, and two cores holding the same key agree. A value that does
+ * not decode is fingerprinted as written.
+ */
+const DECODED_KEYS: Readonly<Record<string, (value: string) => Buffer | null>> = Object.freeze({
+  'letsEncrypt.atRestKey': decodeAtRestKey,
+  'letsEncrypt.atRestKeyPrevious': decodeAtRestKey
+});
+
 export function secretFingerprint (secret: string, key: string): string {
-  return createHmac('sha256', secret).update(LABEL + key).digest('hex').slice(0, LENGTH);
+  const bytes = DECODED_KEYS[key]?.(secret) ?? secret;
+  return createHmac('sha256', bytes).update(LABEL + key).digest('hex').slice(0, LENGTH);
 }
 
 /** Whether a fingerprint of `value` may be published: a non-empty string the production secret rule accepts. */

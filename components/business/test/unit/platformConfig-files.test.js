@@ -123,4 +123,21 @@ describe('[PLCF] files report and secret fingerprints', function () {
     for (const key of ['auth.adminAccessKey', 'auth.filesReadTokenSecret', 'platform.piiHmacKey', 'letsEncrypt.atRestKey', 'cluster.peerKey',
       'accountErasure.ledger.hmacKey', 'storages.engines.rqlite.auth.password']) assert.ok(SECRET_FINGERPRINT_KEYS.includes(key), key);
   });
+
+  it('[PLCF5] an at-rest key is fingerprinted on its decoded bytes: base64 and base64url spellings of one key agree, another key differs', () => {
+    const key = Buffer.from('fbfffe3ffbbf00ff10fffefd0001fbfffe3ffbbf00ff10fffefd0001aabbccdd', 'hex');
+    const base64 = key.toString('base64');
+    const base64url = key.toString('base64url');
+    assert.notEqual(base64, base64url, 'two spellings');
+    for (const setting of ['letsEncrypt.atRestKey', 'letsEncrypt.atRestKeyPrevious']) {
+      assert.equal(secretFingerprint(base64, setting), secretFingerprint(base64url, setting), setting);
+      assert.equal(secretFingerprint(base64, setting), createHmac('sha256', key).update('pryv-secret-fingerprint:' + setting).digest('hex').slice(0, 8));
+      assert.notEqual(secretFingerprint(base64, setting), secretFingerprint(Buffer.alloc(32, 7).toString('base64'), setting));
+    }
+    assert.notEqual(secretFingerprint(base64, 'letsEncrypt.atRestKey'), secretFingerprint(base64, 'letsEncrypt.atRestKeyPrevious'), 'one per setting');
+    // a setting used as written keeps its string as the key
+    assert.equal(secretFingerprint(base64, 'auth.adminAccessKey'), createHmac('sha256', base64).update('pryv-secret-fingerprint:auth.adminAccessKey').digest('hex').slice(0, 8));
+    const fps = secretFingerprints(readerOf({ letsEncrypt: { atRestKey: base64url } }));
+    assert.equal(fps['letsEncrypt.atRestKey'], secretFingerprint(base64, 'letsEncrypt.atRestKey'));
+  });
 });

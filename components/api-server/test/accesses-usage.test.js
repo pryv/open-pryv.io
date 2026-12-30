@@ -292,6 +292,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.observability.headersForced',
       // a core taken out of the cluster by the bootstrap tool on the CA holder
       'admin.cli.cores.removed',
+      // former certificates revoked at the CA by the shell tool after an exposure (no access calls it)
+      'admin.cli.certificates.revoke',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',
       // the OpenID Connect signing keys of the platform: the rotation acts, over /system and by the shell tool

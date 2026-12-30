@@ -1,0 +1,164 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { X509Certificate, createPrivateKey, createPublicKey } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
+import { splitCertChain, hostnameToDirName } from './certUtils.ts';
+
+/**
+ * The former certificates of the platform, as copied aside after an exposure
+ * of their private keys (`fullchain.pem` + `privkey.pem`, one folder per
+ * hostname as under `letsEncrypt.tlsDir`), and whether one may be revoked:
+ * never the certificate stored as live for its hostname, never one served
+ * from this core's disk, never one whose hostname has no live certificate
+ * yet (the new issuance has not happened: revoking would revoke what the
+ * cores serve). Reads only; never prints a key.
+ */
+
+const CHAIN_FILE = 'fullchain.pem';
+const KEY_FILE = 'privkey.pem';
+
+type X509 = X509Certificate;
+
+export type FormerCertificate = {
+  /** The folder it was read from. */
+  dir: string;
+  certPem: string;
+  keyPem: string;
+  /** Serial number, hex, upper case (as `X509Certificate.serialNumber`). */
+  serial: string;
+  /** Its DNS names (subject alternative names, and the common name). */
+  names: string[];
+  /** Not after, Unix ms. */
+  notAfter: number;
+};
+
+export type RevocationVerdict = { action: 'revoke' } | { action: 'expired' } | { action: 'refuse'; reason: string };
+
+function leafOf (pem: string): X509 {
+  return new X509Certificate(splitCertChain(pem).leafPem);
+}
+
+function namesOf (cert: X509): string[] {
+  const names = new Set<string>();
+  for (const part of (cert.subjectAltName ?? '').split(',')) {
+    const entry = part.trim();
+    if (entry.startsWith('DNS:')) names.add(entry.slice(4));
+  }
+  for (const line of (cert.subject ?? '').split('\n')) {
+    if (line.startsWith('CN=')) names.add(line.slice(3));
+  }
+  return [...names].sort();
+}
+
+function spki (key: KeyObject): Buffer {
+  return key.export({ type: 'spki', format: 'der' });
+}
+
+/** The certificate of `folder` (its `fullchain.pem` and `privkey.pem`), or why it cannot be used. */
+function readOne (folder: string): FormerCertificate | string {
+  const keyPath = path.join(folder, KEY_FILE);
+  if (!fs.existsSync(keyPath)) return `${folder}: ${CHAIN_FILE} without ${KEY_FILE} (the revocation is signed with the certificate's own key)`;
+  let cert: X509;
+  let certPem: string;
+  try {
+    certPem = fs.readFileSync(path.join(folder, CHAIN_FILE), 'utf8');
+    cert = leafOf(certPem);
+  } catch (err) {
+    return `${folder}: ${CHAIN_FILE} is not a PEM certificate (${err instanceof Error ? err.message : String(err)})`;
+  }
+  let keyPem: string;
+  try {
+    keyPem = fs.readFileSync(keyPath, 'utf8');
+    if (!spki(createPublicKey(createPrivateKey(keyPem))).equals(spki(cert.publicKey))) {
+      return `${folder}: ${KEY_FILE} is not the key of the certificate in ${CHAIN_FILE}`;
+    }
+  } catch (err) {
+    return `${folder}: ${KEY_FILE} is not a private key this tool reads (${err instanceof Error ? err.message : String(err)})`;
+  }
+  return { dir: folder, certPem, keyPem, serial: cert.serialNumber, names: namesOf(cert), notAfter: Date.parse(cert.validTo) };
+}
+
+/**
+ * The certificates set aside in `dir`: its own `fullchain.pem` (with
+ * `privkey.pem` beside it), else those of its subfolders, one level down.
+ * `problems`: a folder whose files cannot be used, or nothing found.
+ */
+export function readFormerCertificates (dir: string): { certificates: FormerCertificate[]; problems: string[] } {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { certificates: [], problems: [`${dir}: not a folder`] };
+  const folders = fs.existsSync(path.join(dir, CHAIN_FILE))
+    ? [dir]
+    : fs.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, CHAIN_FILE)))
+      .map((e) => path.join(dir, e.name))
+      .sort();
+  if (folders.length === 0) return { certificates: [], problems: [`${dir}: no ${CHAIN_FILE} in it nor in its subfolders`] };
+  const certificates: FormerCertificate[] = [];
+  const problems: string[] = [];
+  for (const folder of folders) {
+    const read = readOne(folder);
+    if (typeof read === 'string') problems.push(read);
+    else certificates.push(read);
+  }
+  return { certificates, problems };
+}
+
+/** Whether two certificates are the same one: same DER, or same serial from the same issuer. */
+function sameCertificate (a: X509, b: X509): boolean {
+  return a.raw.equals(b.raw) || (a.serialNumber === b.serialNumber && a.issuer === b.issuer);
+}
+
+/**
+ * The certificate this core serves for `hostname` from its disk (the
+ * `fullchain.pem` of its folder under `tlsDir`), or null when there is none.
+ */
+export function servedCertificate (tlsDir: string, hostname: string): { path: string; certPem: string } | null {
+  const file = path.join(tlsDir, hostnameToDirName(hostname), CHAIN_FILE);
+  try {
+    return { path: file, certPem: fs.readFileSync(file, 'utf8') };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `former` may be revoked, against the certificates of the platform
+ * store (`live`: each hostname's certificate) and those this core serves
+ * from its disk (`served`). Refused: one that is live or served, one whose
+ * names have no live certificate (none issued since, or a name the platform
+ * no longer has), and one compared with a live certificate that cannot be
+ * read. An expired one is not revoked (nothing left to revoke).
+ */
+export function revocationVerdict (former: FormerCertificate, live: Array<{ hostname: string; certPem: string }>, served: Array<{ path: string; certPem: string }>, nowMs: number = Date.now()): RevocationVerdict {
+  const cert = leafOf(former.certPem);
+  const covering = live.filter((l) => former.names.includes(l.hostname));
+  if (covering.length === 0) {
+    return { action: 'refuse', reason: `no certificate of the platform store is for ${former.names.join(', ')}: the new certificate is not issued yet (revoking this one would revoke what the cores serve), or the name is no longer the platform's (revoke it with an ACME client of your own)` };
+  }
+  for (const l of live) {
+    let stored: X509;
+    try {
+      stored = leafOf(l.certPem);
+    } catch {
+      if (covering.includes(l)) return { action: 'refuse', reason: `the stored certificate of ${l.hostname} (tls-cert/${l.hostname}) cannot be read: this one cannot be told apart from it` };
+      continue;
+    }
+    if (sameCertificate(cert, stored)) {
+      return { action: 'refuse', reason: `it is the certificate stored as live for ${l.hostname} (tls-cert/${l.hostname}): only a former certificate is revoked` };
+    }
+  }
+  for (const s of served) {
+    try {
+      if (sameCertificate(cert, leafOf(s.certPem))) return { action: 'refuse', reason: `this core still serves it (${s.path}): revoke it once every core serves the new certificate` };
+    } catch {
+      // a file this core cannot parse is not served either
+    }
+  }
+  if (former.notAfter < nowMs) return { action: 'expired' };
+  return { action: 'revoke' };
+}

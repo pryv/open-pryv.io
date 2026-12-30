@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Let's Encrypt: revocation, account deactivation, narrower drops
+
+- `AcmeClient.deactivateAccount` (account URL, `status: deactivated`, a CA answer naming a deactivated account read
+  as done before) and `AcmeClient.revokeCertificate` (signed with the certificate key in JWK form through
+  acme-client's request helper `api.apiResourceRequest`, since its `revokeCertificate()` signs with an account; reason
+  1, `keyCompromise`; `alreadyRevoked` read as done before).
+- `acme/formerCertificates.ts`: reading the folder set aside (`readFormerCertificates`, key checked against the
+  certificate), `servedCertificate`, and `revocationVerdict` (refuses the live certificate of a hostname, one served
+  from this core's disk, one with no live certificate for its names, one compared with an unreadable stored one).
+- `CertRenewer.ts`: `storedAcmeAccounts` (the distinct accounts of the account row, opened under the configured keys,
+  each with its directory); `atRestRowsReport` carries `accountUrl`; `atRestFix` names `drop --hostname` /
+  `--account-only`. `AcmeOrchestrator.directoryUrlFromConfig` (shared by `build` and the tool).
+- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings keyed by their decoded bytes).
+- Audit: `admin.cli.certificates.revoke` and `admin.cli.certificates.deactivate` in `adminOps.CLI_ACTS`.
+- Tests: the mock ACME server moved to `components/business/test/support/mockAcmeCa.js` (shared), with account
+  deactivation, revocation (by the certificate key or the ordering account, `alreadyRevoked`) and `issueDirect`;
+  `[ACMK4]`, `[ACMK5]` (acme-client against it), `[PLCF5]` (fingerprint on decoded bytes), `[CRTC7]` to `[CRTC9]`
+  (`drop --hostname`, `--account-only`, `status`), `[CRTV1]` to `[CRTV5]` (`retire` against the mock server, from a
+  child process).
+
 ### Dependency (development): minimatch 11.0.31
 
 The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, the lint plugins) move from 11.0.10

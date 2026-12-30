@@ -81,14 +81,15 @@ function openEnvelope (encoded: string, context: string, current: KeyPair, previ
   return null;
 }
 
-/** What the operator does about a row of `kind` (`certificate`, `ACME account`) that opens under neither at-rest key. */
-function atRestFix (kind: string): string {
+/** What the operator does about the row `row` of `kind` (`certificate`, `ACME account`) that opens under neither at-rest key. */
+function atRestFix (kind: string, row: string): string {
+  const hostname = row.startsWith('tls-cert/') ? row.slice('tls-cert/'.length) : null;
   return 'set letsEncrypt.atRestKeyPrevious to the key it was sealed under (the former letsEncrypt.atRestKey), the same on every ' +
     'core, and restart; if that key is lost or was exposed, remove the row with `node bin/certificates.js drop --yes' +
     (kind === 'certificate'
-      ? '` (with --account too when `node bin/certificates.js status` shows the ACME account row under neither key)'
-      : ' --account`') +
-    ' so that the certRenewer core issues afresh';
+      ? ` --hostname '${hostname}'\` (and the ACME account row with \`drop --yes --account-only\` too when \`node bin/certificates.js status\` ` +
+        'shows it under neither key) so that the certRenewer core issues afresh'
+      : ' --account-only` (the certificate rows are kept) so that the certRenewer core registers a new account at its next issuance');
 }
 
 /**
@@ -105,7 +106,7 @@ class AtRestKeyError extends Error {
     this.name = 'AtRestKeyError';
     this.row = row;
     this.kind = kind;
-    this.fix = atRestFix(kind);
+    this.fix = atRestFix(kind, row);
   }
 }
 
@@ -239,7 +240,7 @@ class CertRenewer {
       (kind === 'certificate'
         ? 'Its certificate is not written to disk on this core' + (this.#writer ? ', and not renewed,' : '') + ' while it stays.'
         : 'No certificate is issued while it stays.') +
-      ' Fix: ' + atRestFix(kind) + '. Nothing is removed automatically.');
+      ' Fix: ' + atRestFix(kind, row) + '. Nothing is removed automatically.');
     throw new AtRestKeyError(kind, row);
   }
 
@@ -642,16 +643,17 @@ class CertRenewer {
 }
 
 type RowState = 'current' | 'previous' | 'neither' | 'unreadable';
-export type AtRestRowReport = { row: string; part: string; state: RowState; detail?: string };
+export type AtRestRowReport = { row: string; part: string; state: RowState; detail?: string; accountUrl?: string };
 
 /**
  * Under which key each envelope of the certificate rows and the ACME account
  * row opens: `current` (`letsEncrypt.atRestKey`), `previous`
  * (`letsEncrypt.atRestKeyPrevious`), `neither`, or `unreadable` (not an
- * envelope this release reads; `detail` says why). Reads only; never a value.
+ * envelope this release reads; `detail` says why). Reads only; never a key.
  * `part`: `account` (the top-level account of an earlier release),
  * `directory <url>` (the account of an ACME directory) or `key` (a
- * certificate's private key).
+ * certificate's private key); an account part carries its `accountUrl`
+ * (the account URI a CAA record pins, RFC 8657).
  */
 async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'> & { listCertificates (): Promise<Array<{ hostname: string }>> }, { atRestKey, atRestKeyPrevious = null }: { atRestKey: Buffer; atRestKeyPrevious?: Buffer | null }): Promise<AtRestRowReport[]> {
   const current = keyPairOf(atRestKey);
@@ -667,16 +669,55 @@ async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'
   };
   const out: AtRestRowReport[] = [];
   const account = await platformDB.getAcmeAccount();
+  const urlOf = (entry: { accountUrl?: unknown } | null | undefined) => typeof entry?.accountUrl === 'string' && entry.accountUrl !== '' ? { accountUrl: entry.accountUrl } : {};
   if (account != null) {
-    if (account.accountKey) out.push({ row: ACME_ACCOUNT_ROW, part: 'account', ...stateOf(account.accountKey, ACCOUNT_CONTEXT) });
+    if (account.accountKey) out.push({ row: ACME_ACCOUNT_ROW, part: 'account', ...stateOf(account.accountKey, ACCOUNT_CONTEXT), ...urlOf(account) });
     for (const [url, entry] of Object.entries(account.directories ?? {})) {
-      out.push({ row: ACME_ACCOUNT_ROW, part: 'directory ' + url, ...stateOf(entry?.accountKey, directoryContext(url)) });
+      out.push({ row: ACME_ACCOUNT_ROW, part: 'directory ' + url, ...stateOf(entry?.accountKey, directoryContext(url)), ...urlOf(entry) });
     }
   }
   for (const { hostname } of await platformDB.listCertificates()) {
     const cert = await platformDB.getCertificate(hostname);
     if (cert == null) continue;
     out.push({ row: certificateRow(hostname), part: 'key', ...stateOf(cert.keyPem, certContext(hostname)) });
+  }
+  return out;
+}
+
+/** An ACME account of the account row, opened (`account`) or not (`problem`: why). */
+export type StoredAcmeAccount = { part: string; directoryUrl: string | null; accountUrl: string; account: AccountEntry | null; problem: string | null };
+
+/**
+ * The distinct ACME accounts of the account row, each with the directory it
+ * belongs to, opened under the configured keys: an entry per directory, and
+ * the top-level account of an earlier release unless an entry holds it (its
+ * directory judged as the renewer does, against `directoryUrl`, the
+ * directory in use). An account whose key opens under neither key, or whose
+ * directory cannot be told, comes with a `problem` and no key. Reads only.
+ */
+async function storedAcmeAccounts (platformDB: Pick<PlatformDB, 'getAcmeAccount'>, { atRestKey, atRestKeyPrevious = null, directoryUrl }: { atRestKey: Buffer; atRestKeyPrevious?: Buffer | null; directoryUrl: string }): Promise<StoredAcmeAccount[]> {
+  const row = await platformDB.getAcmeAccount();
+  if (row == null) return [];
+  const current = keyPairOf(atRestKey);
+  const previous = atRestKeyPrevious != null && !atRestKeyPrevious.equals(atRestKey) ? keyPairOf(atRestKeyPrevious) : null;
+  const open = (part: string, directory: string | null, entry: AccountEntry, context: string): StoredAcmeAccount => {
+    const base = { part, directoryUrl: directory, accountUrl: entry.accountUrl };
+    if (directory == null) return { ...base, account: null, problem: 'its ACME directory cannot be told from its URL' };
+    let opened: { plaintext: Buffer } | null;
+    try {
+      opened = typeof entry.accountKey === 'string' && entry.accountKey !== '' ? openEnvelope(entry.accountKey, context, current, previous) : null;
+    } catch (err) {
+      return { ...base, account: null, problem: 'unreadable: ' + (err instanceof Error ? err.message : String(err)) };
+    }
+    if (opened == null) return { ...base, account: null, problem: 'its key opens neither under letsEncrypt.atRestKey nor under letsEncrypt.atRestKeyPrevious' };
+    return { ...base, account: { accountKey: opened.plaintext.toString('utf8'), accountUrl: entry.accountUrl, email: entry.email }, problem: null };
+  };
+  const out: StoredAcmeAccount[] = [];
+  for (const [url, entry] of Object.entries(row.directories ?? {})) {
+    if (entry?.accountUrl) out.push(open('directory ' + url, url, entry, directoryContext(url)));
+  }
+  if (row.accountKey && row.accountUrl && !out.some((a) => a.accountUrl === row.accountUrl)) {
+    out.push(open('account', legacyAccountDirectory(row.accountUrl, directoryUrl), row, ACCOUNT_CONTEXT));
   }
   return out;
 }
@@ -761,4 +802,4 @@ function acmeChallengeName (_identifierValue: string): string {
   return '_acme-challenge';
 }
 
-export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport };
+export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport, storedAcmeAccounts };

@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Let's Encrypt: after an exposure of the keys, revocation and account deactivation
+
+Operators: the exposure procedure of `letsEncrypt.atRestKey` ("After an exposure" in SINGLE-TO-MULTIPLE.md) no
+longer needs an ACME client of your own.
+
+- New: `node bin/certificates.js retire --account [--yes]` deactivates every ACME account of the platform store's
+  account row at its directory (RFC 8555, section 7.3.6): the CA then refuses every request signed with its key.
+  Run it before `drop --account` removes the only stored copy of that key, while the at-rest key in effect opens it
+  (or with `--config` pointing to a configuration that holds the key it is sealed under). The certificates it
+  issued stay valid, and the `certRenewer` core cannot issue with a deactivated account: remove the account row
+  afterwards.
+- New: `node bin/certificates.js retire --certificates <folder> [--yes]` revokes the former certificates copied aside
+  (`fullchain.pem` + `privkey.pem`, in the folder or one subfolder per hostname as under `letsEncrypt.tlsDir`),
+  reason `keyCompromise`, each request signed with the certificate's own private key (no ACME account needed), at
+  the ACME directory in use. Run it last, once every core serves the new certificate. It refuses, and does
+  nothing at all, when a certificate of the folder is the one stored as live for its hostname, one this core serves
+  from its disk, or one whose names have no certificate row yet (the new issuance has not happened), and when a
+  folder's files cannot be used; an expired certificate is left out.
+- Both: without `--yes` they print what they would do (account URLs; serials, names, end of validity) and do nothing
+  (exit code 2). Each act is printed and recorded in the core's platform trail (new audit method ids
+  `admin.cli.certificates.revoke`, `admin.cli.certificates.deactivate`: serials, names, account URLs, outcomes,
+  never a key); the tool is refused before any act when it cannot write that record. A refusal of the CA is reported
+  and the other acts done (exit code 1); a second run reports what is already revoked or deactivated. Exit code 3
+  when the acts are done but the record could not be written.
+- New: `drop --yes --hostname <name>` removes one certificate row, and `drop --yes --account-only` the ACME account
+  row alone (the certificate rows are kept, so every core keeps serving while a new account is registered at the
+  next issuance). The fix logged for a row that opens under neither key now names these forms.
+- `bin/certificates.js status` also prints the URL of each stored ACME account (the account URI a CAA record pins;
+  `accountUrl` on the account rows in `--json`) and the fingerprint of `letsEncrypt.atRestKey` and
+  `letsEncrypt.atRestKeyPrevious` (`fingerprints` in `--json`).
+- Changed: the fingerprint of `letsEncrypt.atRestKey` and `letsEncrypt.atRestKeyPrevious` (`secretFingerprints` of
+  `GET /system/admin/cores`, the portal's drift view, `status`) is computed on the decoded key bytes, so two spellings
+  of one key (base64 and base64url, with or without padding) show the same value. **Upgrade note:** until every core
+  runs this release, a core of an earlier release shows another fingerprint for the same key.
+- Docs: SINGLE-TO-MULTIPLE.md "After an exposure" uses the new commands (deactivate the account before the rows are
+  removed, revoke last), and a new section "Pinning issuance to the platform's ACME account (CAA `accounturi`)"
+  (RFC 8657): the records, and what to change when the account changes (the first issuance with a new account fails
+  on the former pin but registers the account).
+
 ### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
 
 - Changed: each path declared in `storages.contentIndexes` now gets indexes led by the account, plus planner

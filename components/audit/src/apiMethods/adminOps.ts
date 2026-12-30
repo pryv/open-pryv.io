@@ -46,6 +46,13 @@
  * `admin.cli.certificates.delete`: the certificate rows (and with --account
  * the ACME account row) removed with `bin/certificates.js drop`, for a fresh
  * issuance: the row keys and their hostnames (public), never a key.
+ * `admin.cli.certificates.revoke`: a run of `bin/certificates.js retire
+ * --certificates` (former certificates revoked at the CA: per certificate
+ * its serial, names, end of validity and outcome; the reason and the ACME
+ * directory), never a key.
+ * `admin.cli.certificates.deactivate`: a run of `bin/certificates.js retire
+ * --account` (ACME accounts deactivated at the CA: per account its directory,
+ * account URL and outcome), never a key.
  * `admin.cli.cores.removed`: a run of `bin/bootstrap.js remove-core` on the
  * CA holder (the core id; what each step did: the time of the deny, the
  * tokens revoked and closed, the Raft and platform-row outcome; the end and
@@ -62,7 +69,9 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.keyRoot.change',
   'admin.cli.keys.envelopesRekeyed',
   'admin.cli.observability.headersForced',
-  'admin.cli.certificates.delete'
+  'admin.cli.certificates.delete',
+  'admin.cli.certificates.revoke',
+  'admin.cli.certificates.deactivate'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',
