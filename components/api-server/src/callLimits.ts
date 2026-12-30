@@ -26,6 +26,9 @@
  */
 
 import { getLogger } from '@pryv/boiler';
+import { loneSurrogates } from 'utils';
+import type { InputProblem } from 'utils/src/loneSurrogates.ts';
+const { inputProblem, loneSurrogateMessage } = loneSurrogates;
 const logger = getLogger('api:call-limits');
 
 const CALL_LIMIT_DEFAULTS = Object.freeze({
@@ -141,43 +144,33 @@ function inflightCount (key: string): number {
   return inflight.get(key) ?? 0;
 }
 
-function isPlainObject (value: unknown): value is Record<string, unknown> {
-  if (value == null || typeof value !== 'object') return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
+type ShapeLimits = { maxDepth: number; maxObjectKeys: number };
 
 /**
  * The first way `value` exceeds the shape limits, or null. Walks plain objects
  * and arrays only (buffers and other objects are left alone), without
  * recursion, so the check itself cannot run out of stack.
  */
-function jsonShapeProblem (value: unknown, limits: { maxDepth: number; maxObjectKeys: number }): string | null {
-  const { maxDepth, maxObjectKeys } = limits;
-  if (maxDepth <= 0 && maxObjectKeys <= 0) return null;
-  const stack: Array<{ node: unknown; depth: number }> = [{ node: value, depth: 1 }];
-  while (stack.length > 0) {
-    const { node, depth } = stack.pop()!;
-    let children: unknown[];
-    if (Array.isArray(node)) {
-      children = node;
-    } else if (isPlainObject(node)) {
-      const keys = Object.keys(node);
-      if (maxObjectKeys > 0 && keys.length > maxObjectKeys) {
-        return `an object in the parameters has more than ${maxObjectKeys} keys`;
-      }
-      children = keys.map((k) => node[k]);
-    } else {
-      continue;
-    }
-    if (maxDepth > 0 && depth > maxDepth) {
-      return `the parameters are nested more than ${maxDepth} levels deep`;
-    }
-    for (const child of children) {
-      if (child != null && typeof child === 'object') stack.push({ node: child, depth: depth + 1 });
-    }
-  }
+function jsonShapeProblem (value: unknown, limits: ShapeLimits): string | null {
+  return shapeMessage(inputProblem(value, { maxDepth: limits.maxDepth, maxObjectKeys: limits.maxObjectKeys }), limits);
+}
+
+function shapeMessage (problem: InputProblem | null, limits: ShapeLimits): string | null {
+  if (problem?.kind === 'keys') return `an object in the parameters has more than ${limits.maxObjectKeys} keys`;
+  if (problem?.kind === 'depth') return `the parameters are nested more than ${limits.maxDepth} levels deep`;
   return null;
+}
+
+/**
+ * The message a method call's parameters are refused with, or null: the shape
+ * limits above, and a lone UTF-16 surrogate in any string or object key
+ * (always on). One walk for both.
+ */
+function callParamsProblem (value: unknown, limits: ShapeLimits): string | null {
+  const problem = inputProblem(value, { maxDepth: limits.maxDepth, maxObjectKeys: limits.maxObjectKeys, loneSurrogates: true });
+  if (problem == null) return null;
+  if (problem.kind === 'loneSurrogate') return loneSurrogateMessage(problem.path);
+  return `Invalid parameters: ${shapeMessage(problem, limits)}.`;
 }
 
 /**
@@ -222,5 +215,5 @@ function applyResponseIdleTimeout (server: { setTimeout: (ms: number) => unknown
   if (ms > 0) server.setTimeout(ms);
 }
 
-export { CALL_LIMIT_DEFAULTS, readCallLimits, acquireCallSlot, acquireCallSlotWaiting, inflightCount, jsonShapeProblem, RESPONSE_IDLE_TIMEOUT_DEFAULT_MS, readResponseIdleTimeoutMs, applyResponseIdleTimeout, AUDIT_READS_PER_ACCESS_DEFAULT, AUDIT_READ_WAIT_DEFAULT_MS, readAuditReadLimit, readAuditReadWaitMs };
+export { CALL_LIMIT_DEFAULTS, readCallLimits, acquireCallSlot, acquireCallSlotWaiting, inflightCount, jsonShapeProblem, callParamsProblem, RESPONSE_IDLE_TIMEOUT_DEFAULT_MS, readResponseIdleTimeoutMs, applyResponseIdleTimeout, AUDIT_READS_PER_ACCESS_DEFAULT, AUDIT_READ_WAIT_DEFAULT_MS, readAuditReadLimit, readAuditReadWaitMs };
 export type { CallLimits };

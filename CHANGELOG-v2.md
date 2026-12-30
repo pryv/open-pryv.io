@@ -2,14 +2,22 @@
 
 ## Unreleased
 
-### `events.get`: a lone surrogate in a `content` / `clientData` condition answers 400
+### A lone UTF-16 surrogate in the parameters of any call answers 400
 
-- A string value of a `content` or `clientData` condition (`eq`, `neq`, `in`, `prefix`) that holds a lone UTF-16
-  surrogate (a `\ud800` to `\udfff` escape not part of a valid pair, for example `"\ud800"`) is refused with
-  `400 invalid-parameters-format`. On PostgreSQL an `in` with such a value answered `500`, and on both engines
-  the other operators compared a replacement character instead (`neq` matched every event). Notification
-  scopes carrying such a condition are refused the same way. Values with valid surrogate pairs (emoji) are
-  unchanged.
+- A method call whose parameters hold a lone UTF-16 surrogate (a `\ud800` to `\udfff` JSON escape that is not
+  part of a valid pair, for example `"\ud800"`) in any string or object key, at any depth, is refused with
+  `400 invalid-parameters-format` before the method runs, whatever the transport: HTTP JSON bodies and query
+  strings, multipart event fields, batch calls (the whole batch is refused) and socket.io, `subscribe` included.
+  The message names where the surrogate is, for example `clientData.a`. HF series bodies are refused the same
+  way.
+- Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
+  access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
+  was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.
+- `events.get`: a `content` or `clientData` condition sent as a JSON string (a query string, or a stringified
+  value in a batch call) whose `eq`, `neq`, `in` or `prefix` value holds one is refused the same way. On
+  PostgreSQL an `in` with such a value answered `500`, and on both engines the other operators compared a
+  replacement character instead (`neq` matched every event).
+- Values with valid surrogate pairs (emoji) are unchanged.
 
 ### Security: Node.js 24.24.0
 

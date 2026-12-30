@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import type { ConfigLike } from '@pryv/boiler';
-import type { Application as ExpressApp, Request, Response } from 'express';
+import type { Application as ExpressApp, Request, Response, NextFunction } from 'express';
 import type { Server as HttpServer } from 'node:http';
 const require = createRequire(import.meta.url);
 
@@ -19,6 +19,8 @@ const { configureTrustedProxies, expressTrustProxy } = require('middleware/src/c
 const errorsMiddleware = require('./middleware/errors.ts').default;
 const controllerFactory = require('./web/controller.ts').default;
 const getAuth = require('middleware/src/getAuth.ts').default;
+const errorsFactory = require('errors').factory;
+const { loneSurrogatePath, loneSurrogateMessage } = require('utils').loneSurrogates;
 const KEY_IP = 'http:ip';
 const KEY_PORT = 'http:hfsPort';
 const { getConfig, getLogger } = require('@pryv/boiler');
@@ -137,6 +139,9 @@ class Server {
     const maxSizeMb = Number(config.get('uploads:maxSizeMb'));
     app.use(express.json({ limit: (Number.isFinite(maxSizeMb) && maxSizeMb > 0 ? maxSizeMb : 50) + 'mb' }));
     app.use(middleware.override);
+    // The series bodies do not go through the API server's call dispatcher:
+    // the same input check it applies to every method call.
+    app.use(refuseLoneSurrogates);
     app.all('/*', getAuth);
     this.defineApplication(app);
     app.use(middleware.notFound);
@@ -155,6 +160,13 @@ class Server {
     app.get('/:user_name/events/:event_id/series', c.querySeriesData);
   }
 }
+/** 400 invalid-parameters-format for a body or query holding a lone UTF-16 surrogate. */
+function refuseLoneSurrogates (req: Request, _res: Response, next: NextFunction) {
+  const path = loneSurrogatePath(req.body) ?? loneSurrogatePath(req.query);
+  if (path != null) return next(errorsFactory.invalidParametersFormat(loneSurrogateMessage(path)));
+  next();
+}
+
 /** GET /system/status - Answers the caller with a status of the application.
  * This call should eventually permit health checks for this subsystem.
  */

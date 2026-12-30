@@ -76,17 +76,17 @@ describe('[QSUR] events.get conditions with lone surrogates', function () {
   });
 
   it('[QSUR3] a lone surrogate in a batch call condition is refused', async function () {
+    // native arrays: the batch's own parameters hold the surrogate
     const res = await coreRequest.post('/' + username).set('Authorization', token)
-      .send([
-        { method: 'events.get', params: { clientData: [{ path: 'tag', in: ['a\udc00'] }] } },
-        { method: 'events.get', params: { content: [{ path: '$', in: ['a\ud800'] }] } }
-      ]);
-    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-    for (const result of res.body.results) {
-      assert.ok(result.error != null, JSON.stringify(result));
-      assert.strictEqual(result.error.id, 'invalid-parameters-format', JSON.stringify(result));
-      assert.match(result.error.message, /lone UTF-16 surrogate/);
-    }
+      .send([{ method: 'events.get', params: { clientData: [{ path: 'tag', in: ['a\udc00'] }] } }]);
+    assertRefused(res, 'batch, native');
+    // stringified conditions, as in a query string: refused by the call itself
+    const stringified = await coreRequest.post('/' + username).set('Authorization', token)
+      .send([{ method: 'events.get', params: { content: JSON.stringify([{ path: '$', in: ['a\ud800'] }]) } }]);
+    assert.strictEqual(stringified.status, 200, JSON.stringify(stringified.body));
+    const result = stringified.body.results[0];
+    assert.strictEqual(result.error?.id, 'invalid-parameters-format', JSON.stringify(result));
+    assert.match(result.error.message, /lone UTF-16 surrogate/);
   });
 
   it('[QSUR4] a value with a well-formed surrogate pair still finds the event', async function () {
