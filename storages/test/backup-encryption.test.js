@@ -130,6 +130,21 @@ describe('[BENC] backup encryption', () => {
       assert.throws(() => dec.decryptBuffer(cipherBytes));
     });
 
+    it('[GCMT4] a frame whose 16-byte tag is truncated to 12 bytes is refused', () => {
+      const enc = createBackupEncryptor({ passphrase: 'pw' });
+      const dec = createBackupDecryptor(enc.envelope, { passphrase: 'pw' });
+      const plain = Buffer.from('secret payload');
+      const cipherBytes = enc.encryptBuffer(plain);
+      const { headerEnd, frames } = framesOf(cipherBytes);
+      assert.strictEqual(frames.length, 1);
+      const payload = cipherBytes.subarray(frames[0].start + 4, frames[0].end);
+      assert.strictEqual(payload.length, plain.length + 16, 'ciphertext | 16-byte tag');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(payload.length - 4, 0);
+      const truncated = Buffer.concat([cipherBytes.subarray(0, headerEnd), len, payload.subarray(0, payload.length - 4)]);
+      assert.throws(() => dec.decryptBuffer(truncated));
+    });
+
     const RUN = { runId: 'full', chainId: 'ab'.repeat(16) };
 
     it('[BKAD1] format 2: the header names the file, its run and chain; every file ends with one final frame (an empty file too)', async () => {

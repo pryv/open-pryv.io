@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### AES-256-GCM: the tag length is pinned on every cipher
+
+Every `createCipheriv` / `createDecipheriv('aes-256-gcm', ...)` in the server now passes `authTagLength: 16`. The
+join grant (`JoinGrant.ts`) and the OAuth2 launch state (`launchState.ts`) were the two without it; their tag was
+already held to 16 bytes, by the `tag` field's shape for the grant and by a fixed slice for the launch state, so a
+shorter tag never reached the decipher. With the option, a later edit that drops that check still cannot make Node
+accept a truncated tag. The bootstrap bundle, the at-rest envelopes, the backup frames and the bundled decrypt
+script already passed it. No format changes: every tag written was and is 16 bytes. Tests `[GCMT1]` to `[GCMT4]`
+(a tag cut to 12 bytes is refused: join grant, launch state, bundle, backup frame).
+
 ### Let's Encrypt: revocation, account deactivation, narrower drops
 
 - `AcmeClient.deactivateAccount` (account URL, `status: deactivated`, a CA answer naming a deactivated account read

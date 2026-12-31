@@ -185,4 +185,17 @@ describe('[JOINGR] join request MAC and sealed grant', () => {
     const { sealKey } = JoinGrant.deriveTokenKeys(tokenId, secret);
     assert.throws(() => JoinGrant.sealGrant(GRANT, { joinerEphPub: Buffer.alloc(32).toString('base64url'), sealKey, requestHash: 'a'.repeat(64) }));
   });
+
+  it('[GCMT1] the tag is 16 bytes; the same tag truncated to 12 bytes (a valid shorter GCM tag) is refused', () => {
+    const { token, tokenId, secret } = JoinGrant.newJoinToken();
+    const joiner = JoinGrant.createJoinRequest({ token, coreId: 'core-b', csrPem: CSR_PEM, now: NOW });
+    const { sealKey } = JoinGrant.deriveTokenKeys(tokenId, secret);
+    const sealed = JoinGrant.sealGrant(GRANT, { joinerEphPub: joiner.request.ephPub, sealKey, requestHash: joiner.requestHash });
+    const tag = Buffer.from(sealed.tag, 'base64url');
+    assert.equal(tag.length, 16);
+    for (const len of [12, 8, 4]) {
+      const truncated = { ...sealed, tag: tag.subarray(0, len).toString('base64url') };
+      assert.throws(() => JoinGrant.openGrant(truncated, joiner), /not a sealed join grant|does not open/, len + ' bytes');
+    }
+  });
 });
