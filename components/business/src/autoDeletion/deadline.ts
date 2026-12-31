@@ -152,6 +152,7 @@ export function evaluate (input: EvaluateInput): Evaluation {
   // A refusal of the reminders counts for the deadline they named (a new one starts over).
   if (sameDeadline && prev.reminders.refused != null) next.reminders.refused = prev.reminders.refused;
   if (firstNoticeAt != null) next.firstNoticeAt = firstNoticeAt;
+  if (prev?.transfer != null && !restart) next.transfer = prev.transfer;
   if (prev?.blocked != null && !ENGINE_BLOCKS.includes(prev.blocked.reason) && !restart) next.blocked = prev.blocked;
 
   if (policy.mode === 'inactivity' && input.inactivityMeasurable === false) {

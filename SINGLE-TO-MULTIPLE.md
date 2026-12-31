@@ -152,7 +152,7 @@ The CLI:
 
 Send the bundle file and the passphrase **on different channels** (e.g. file via `scp`, passphrase via password manager / Signal / sealed envelope). The bundle is encrypted with AES-256-GCM keyed off the passphrase via scrypt. It holds no secret and no key, but until its token is used, revoked or expired, whoever holds both halves and reaches `core-a`'s join route can join in `core-b`'s place and receive the platform secrets (the real join then normally fails loudly; it can succeed if the same person also controls the path to `core-a`, e.g. a proxy ending TLS in front of it, and relays the answer). Delete both copies once the new core has joined. If either may have been read by someone else before the join, run `bin/bootstrap.js revoke-token core-b` on `core-a`: the bundle is then worth nothing (issue a new one).
 
-The join gives the new core the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`; see "The key root" in [INSTALL.md](INSTALL.md)) and `auth.keyRootPrevious` when the issuing core has them. A bundle of version 6 or below (issued by an earlier release) does not carry the pinned keys: copy them into the new core's configuration before its first start (`node bin/keys.js status` on the new core then shows them as `pinned`).
+The join gives the new core the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`; see "The key root" in [INSTALL.md](INSTALL.md)) and `auth.keyRootPrevious` when the issuing core has them. A bundle of version 6 or below (issued by an earlier release) does not carry the pinned keys: copy them into the new core's configuration before its first start (`node bin/keys.js status` on the new core then shows them as `pinned`).
 
 ### 5. Boot the new core in `--bootstrap` mode
 
@@ -253,7 +253,7 @@ per-user OAuth address). These are per-core names, so they are not in the snapsh
 - **Bundles are AES-256-GCM encrypted** with a passphrase derived via scrypt. Tampering breaks GCM auth at decrypt time.
 - **Credentials on the rqlite HTTP API.** With `storages.engines.rqlite.auth.password` set (the same on every core), each core sends HTTP basic credentials to its platform database and its `rqlited` refuses a request (`/readyz` excepted) or a joining node without them. A follower forwards a request, with its credentials, to the leader, which checks them: the password must be identical everywhere. A core added with a bundle receives the password (and `enforce`) from the issuing core, so its `rqlited` presents it from its first boot.
 - **Signed core-to-core calls.** With `cluster.peerKey` set (the same on every core) and `cluster.peerAuth: signed`, the calls between cores (delegation invite and account creation, the external-id holder check) carry a signature bound to the destination, the route, the body and the time instead of the admin key (replayable for 60 s against the same core), and the forwarded registration is signed with the same key over the sender, the client address, the body and the time (not bound to the destination or the route); with `signed-only` the admin key is refused on those routes and on the forward. A core added with a bundle receives `peerKey` and `peerAuth` from the issuing core. Installs created by `bin/init.js` have both settings on; an existing platform turns them on with the rolling restarts of "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md), and does not add a core while doing so.
-- **A bundle (version 8) is a request ticket, not a credential.** It carries the join URL, the cluster CA certificate (public), the new core's identity and the token: no platform secret, no node key. The new core generates its key where it runs; the existing core signs its certificate request and sends the platform secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `letsEncrypt.atRestKeyPrevious`, `platform.piiHmacKey`, `storages.engines.rqlite.auth`, `cluster.peerKey`, `accountErasure.ledger.hmacKey`, `auth.keyRoot`, `auth.keyRootPrevious`, `services.mfa.methods.totp.secretsKey` and `account.autoDeletion.transfer.identitySecretsKey`, each when set) in the answer, encrypted to the new core's keys. Once its token is used, revoked or expired, a bundle is worth nothing. Before that, its two halves together let one host join: keep them on separate channels and delete both after the join. A joined core holds every platform secret: a core that leaves untrusted still means rotation (see [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)). A bundle of the earlier form (version 7 or below, issued by an earlier release) carries the secrets and a node certificate + key valid for a year itself: it stays a credential whatever happens to its token.
+- **A bundle (version 8) is a request ticket, not a credential.** It carries the join URL, the cluster CA certificate (public), the new core's identity and the token: no platform secret, no node key. The new core generates its key where it runs; the existing core signs its certificate request and sends the platform secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `letsEncrypt.atRestKeyPrevious`, `platform.piiHmacKey`, `storages.engines.rqlite.auth`, `cluster.peerKey`, `accountErasure.ledger.hmacKey`, `auth.keyRoot`, `auth.keyRootPrevious`, `services.mfa.methods.totp.secretsKey`, each when set) in the answer, encrypted to the new core's keys. Once its token is used, revoked or expired, a bundle is worth nothing. Before that, its two halves together let one host join: keep them on separate channels and delete both after the join. A joined core holds every platform secret: a core that leaves untrusted still means rotation (see [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed)). A bundle of the earlier form (version 7 or below, issued by an earlier release) carries the secrets and a node certificate + key valid for a year itself: it stays a credential whatever happens to its token.
 - **The join and ack routes bypass admin-key auth.** They are gated by the join token instead (the new core holds no admin key before it joins). Once joined, every subsequent admin call uses the standard `auth.adminAccessKey`.
 - **Short-lived node certificates, no revocation list.** rqlite has no revocation list: a node certificate stays valid until it expires or the cluster CA changes. Certificates of this release live `cluster.ca.nodeCertDays` (30 days by default) and each core renews its own (see [Node certificates: lifetime, renewal and reissue](#node-certificates-lifetime-renewal-and-reissue)); `remove-core` stops a core's renewals. A certificate issued by an earlier release (in a bundle of version 7 or below) stays valid for its year unless the CA changes. Restrict the Raft port to the known peer IPs in your firewall.
 - **The Raft port (default 4002) is no longer required to be VPN-protected** between cores by default. Plain TCP between cores is rejected by `verifyClient: true`.
@@ -456,36 +456,24 @@ root, for the pinned purposes). The root stays; the stored data no longer depend
 1. **Tokens and session ids**: set `auth.accessTokensKey` (may differ per core), then on each core, core stopped, run
    `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
 2. **TOTP secrets**: without losing an enrolment, with `node bin/keys.js rekey-envelopes` ("Moving the TOTP secrets
-   and transfer identities to keys of their own" in [INSTALL.md](INSTALL.md)): `prepare` writes a new
-   `services.mfa.methods.totp.secretsKey` and the former key in `secretsKeyPrevious`; copy both into every core,
-   restart, `rekey-envelopes run` on every core, then remove `secretsKeyPrevious` once `rekey-envelopes status` shows
-   every core done. Only when the former key must not be used at all any more: set the new `secretsKey` alone and
-   record the loss on each core with `node bin/keys.js rekey-envelopes forget --purpose totp --yes` (a core refuses to
-   start on a changed TOTP key otherwise): the enrolled secrets no longer open, those users sign in with their recovery
-   codes and enrol again. Either way, a user whose secret was already read with the former key keeps a usable
-   authenticator until they enrol again.
-3. **Account-transfer identities and links**: the same way, without losing an identity nor a link: `prepare` (with
-   steps 2 and 3 together, or `--purposes transfer-identity`) writes a new
-   `account.autoDeletion.transfer.identitySecretsKey` (also when it holds a pin: it replaces it) and the former key in
-   `identitySecretsKeyPrevious`; copy both into every core, restart, `rekey-envelopes run` on every core. Meanwhile
-   the claim and decline links already mailed still verify, and each core's auto-deletion sweep mails every open
-   transfer's beneficiary once more with links under the new key; remove `identitySecretsKeyPrevious` once
-   `rekey-envelopes status` shows every core done and no transfer waiting for its links. Only when the former key must
-   not be used at all any more: set the new `identitySecretsKey` alone and record the loss on each core with `node
-   bin/keys.js rekey-envelopes forget --purpose transfer-identity --yes`: stored names and dates of birth read as
-   absent, and claim and decline links already mailed stop working until the next re-send.
-4. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
+   to a key of their own" in [INSTALL.md](INSTALL.md)): `prepare` writes a new `services.mfa.methods.totp.secretsKey`
+   and the former key in `secretsKeyPrevious`; copy both into every core, restart, `rekey-envelopes run` on every core,
+   then remove `secretsKeyPrevious` once `rekey-envelopes status` shows every core done. Only when the former key must
+   not be used at all any more: set the new `secretsKey` alone and record the loss on each core with `node bin/keys.js
+   rekey-envelopes forget --purpose totp --yes` (a core refuses to start on a changed TOTP key otherwise): the enrolled
+   secrets no longer open, those users sign in with their recovery codes and enrol again. Either way, a user whose
+   secret was already read with the former key keeps a usable authenticator until they enrol again.
+3. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
    by an id or a name (see "The erasure ledger key" in [INSTALL.md](INSTALL.md)).
-5. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
+4. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
    (`bin/observability.js set-header`).
 
 What stays on the root: the hashed keys of the per-address budgets, email challenges and verification codes, and the
 SMS destination counters. They are pseudonyms of addresses and phone numbers, short-lived, holding no secret.
 
 `node bin/keys.js status` shows, per purpose, which key is in use once this is done. `bin/keys.js pin` is not a remedy
-here: it freezes TOTP, identity and ledger keys at the keys the root derives today, so a pinned key is as known as the
-root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets and the transfer identities,
-`bin/keys.js rekey-envelopes` is.
+here: it freezes TOTP and ledger keys at the keys the root derives today, so a pinned key is as known as the
+root (see "The key root" in [INSTALL.md](INSTALL.md)). For the TOTP secrets, `bin/keys.js rekey-envelopes` is.
 
 ## Rotating `letsEncrypt.atRestKey`
 
@@ -665,7 +653,7 @@ issued; and once the pin names a new account, a former one cannot issue either, 
 
 A version 8 bundle whose token was not used is worth nothing once `revoke-token` revoked it (or once it expired): revoke it and issue a new one; nothing below applies. Follow this section when a bundle of the earlier form (version 7 or below, issued by an earlier release) and its passphrase may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), when a version 8 bundle's token was used by a host that is not yours (the real join then fails: the token was already used), or when a joined core is decommissioned because it is no longer trusted (take it out with [`remove-core`](#removing-a-core-remove-core) first). Assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate every platform secret:
 
-1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a joined core holds and a bundle of the earlier form carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
+1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a joined core holds and a bundle of the earlier form carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP key (`services.mfa.methods.totp.secretsKey`) when it is set: it is exposed with it, pinned or not; replace it as in that section, step 2.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: follow "After an exposure" in [Rotating `letsEncrypt.atRestKey`](#rotating-letsencryptatrestkey): copy the former certificate files aside, deactivate the former ACME account (`node bin/certificates.js retire --account` lists it, `retire --account <URL> --yes` deactivates it; until it reports it deactivated, do not remove its row), set a new key without `letsEncrypt.atRestKeyPrevious`, issue the certificates and the ACME account afresh (`node bin/certificates.js drop --yes --account` and a forced renewal), then revoke the former certificates once every core serves the new ones (`node bin/certificates.js retire --certificates <folder> --yes`). Their private keys were readable with the old key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
@@ -845,7 +833,7 @@ Then merge `1.2.3.4` into the `lsc.mc.example.com` record (read it first, append
 
 ### A.4 Hand-write `override-config.yml` on the new core
 
-Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `auth.keyRoot`, `auth.keyRootPrevious`, `accountErasure.ledger.hmacKey`, the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`), `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
+Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `auth.keyRoot`, `auth.keyRootPrevious`, `accountErasure.ledger.hmacKey`, the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`), `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
 
 ```yaml
 core:

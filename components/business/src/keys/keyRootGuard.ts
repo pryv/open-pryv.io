@@ -196,8 +196,7 @@ export const KEY_ROOT_CHANGED_FROM_THIS_ROOT = 'This platform changed its key ro
 /** The warning of an `auth.keyRootPrevious` that the platform row does not record. */
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records (the change of ' +
   'root is finished, or the value is wrong): no platform secret row, telemetry header nor boot cache is read under it ' +
-  'any more (a boot cache signed under it, read before the store at the start, is dropped at the key-root check); remove it once `node bin/keys.js change-root status` shows no account transfer waiting for its links ' +
-  'mailed again (while it is set, the links made under it are still accepted).';
+  'any more (a boot cache signed under it, read before the store at the start, is dropped at the key-root check); remove it.';
 
 /** The log line of a core still under the former root while a change is declared. */
 export const KEY_ROOT_CHANGE_FROM_INFO = 'a change of the key root is declared; this core still runs under the previous root.';
@@ -676,8 +675,7 @@ export function parseTransferLinksRow (value: unknown): TransferLinksRow | null 
  * Whether the transfer links mailed under another link key are to be mailed
  * again on this core: a change of the key root is declared, or one is
  * finished while this configuration still holds `auth.keyRootPrevious` (links
- * made under the former root still verify, until it is removed), or a re-key
- * of the identities is under way (see `transferLinksRenewal`). Never while
+ * made under the former root still verify, until it is removed). Never while
  * this root is not the platform's.
  */
 export async function transferLinksToRenew (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<boolean> {
@@ -685,30 +683,18 @@ export async function transferLinksToRenew (kv: Pick<KeyRootKv, 'getPlatformKv' 
 }
 
 /**
- * `renewal`: `renew` as `transferLinksToRenew`, and also while this
- * configuration holds `account.autoDeletion.transfer.identitySecretsKeyPrevious`
- * (a re-key of the identities moves the link key derived from them, whatever
- * the state of the root); `released` once a change is finished and this
- * configuration no longer holds `auth.keyRootPrevious` (this core has nothing
- * to mail again any more); `ended` on a platform that never changed its root,
- * with no re-key of the identities open (a row this core's sweep left during
- * an earlier re-key of the identities is released, see
- * `releaseTransferLinksRow`); else null. `changedAt`: when the last change was
- * finished (ms), or null.
+ * `renewal`: `renew` as `transferLinksToRenew`; `released` once a change is
+ * finished and this configuration no longer holds `auth.keyRootPrevious`
+ * (this core has nothing to mail again any more); else null. `changedAt`:
+ * when the last change was finished (ms), or null.
  */
-export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<{ renewal: 'renew' | 'released' | 'ended' | null; changedAt: number | null }> {
+export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<{ renewal: 'renew' | 'released' | null; changedAt: number | null }> {
   const { status, row } = await verifyKeyRootRow(kv, config, {});
   const changedAt = changedOf(row)?.at ?? null;
   if (status.state !== 'match') return { renewal: null, changedAt };
-  if (status.change != null || identityKeyPreviousSet(config)) return { renewal: 'renew', changedAt };
-  if (status.changedFrom == null) return { renewal: 'ended', changedAt };
+  if (status.change != null) return { renewal: 'renew', changedAt };
+  if (status.changedFrom == null) return { renewal: null, changedAt };
   return { renewal: readKeyRootPrevious(config) != null ? 'renew' : 'released', changedAt };
-}
-
-/** Whether this configuration holds the former identity key of a re-key (`bin/keys.js rekey-envelopes`). */
-function identityKeyPreviousSet (config: ConfigReader): boolean {
-  const previous = config.get('account:autoDeletion:transfer:identitySecretsKeyPrevious');
-  return typeof previous === 'string' && previous.length > 0;
 }
 
 /** Writes this core's transfer-links row (plain write: one sweep per core writes it). */
@@ -736,17 +722,12 @@ export async function writeTransferLinksRow (kv: Pick<KeyRootKv, 'setPlatformKv'
  * is since that change (a `released` row of an earlier change is written
  * again). What its last count still found waiting is carried (`left`,
  * `unprocessed`), never dropped. Returns the row written, or null (one write,
- * then a read per pass). `onlyAfterReport`: written only over a report of a
- * pass that mailed links again (the end of a re-key of the identities on a
- * platform that never changed its root: no row is added on a core that never
- * reported).
+ * then a read per pass).
  */
-export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number, changedAt: number,
-  opts: { onlyAfterReport?: boolean } = {}): Promise<TransferLinksRow | null> {
+export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number, changedAt: number): Promise<TransferLinksRow | null> {
   if (typeof kv.setPlatformKv !== 'function') return null;
   const last = parseTransferLinksRow(await kv.getPlatformKv(transferLinksRowKey(coreId)));
   if (last?.released === true && last.at > changedAt) return null;
-  if (opts.onlyAfterReport === true && (last == null || last.released === true)) return null;
   const counted = last != null && last.released !== true ? last : null;
   const report: TransferLinksReport = {
     waiting: 0,
@@ -938,7 +919,7 @@ export async function declareKeyRootChange (opts: {
   for (const p of changePinProblems(config, (root as { ikm: string }).ikm)) {
     // A purpose is ready when pinned, or when it holds a key of its own (its stored envelopes moved there first).
     const ownKey = ownKeySettings.includes(p.setting)
-      ? ', or move its stored data to a key of its own first (`node bin/keys.js rekey-envelopes`, see "Moving the TOTP secrets and transfer identities to keys of their own")'
+      ? ', or move its stored data to a key of its own first (`node bin/keys.js rekey-envelopes`, see "Moving the TOTP secrets to a key of their own")'
       : '';
     problems.push(p.problem === 'not-dedicated'
       ? `${p.setting} is not set: pin it first (\`node bin/keys.js pin\` with the current configuration, before the change)${ownKey}, on every core.`

@@ -15,9 +15,6 @@
  *    accounts with no policy are never written, idle passes write nothing.
  *  - a transfer beneficiary's **identity** (name, date of birth): an account
  *    field holding an encrypted envelope, erased with every version.
- *  - the **transfer record**: a second key-value row, the life of one transfer
- *    (beneficiary told, claim window, claim), apart from the schedule so a
- *    change of schedule never loses it. Kept once closed, as the record.
  */
 
 import { deriveKey, encryptJson, decryptJson, KEY_BYTES } from '../acme/AtRestEncryption.ts';
@@ -27,85 +24,11 @@ export const IDENTITY_FIELD = 'autoDeletionTransferIdentity';
 /** `:_` prefixed: never the id of a configured data store. */
 export const BOOKKEEPING_STORE_ID = ':_autoDeletion';
 const BOOKKEEPING_KEY = 'state';
-const TRANSFER_KEY = 'transfer';
-const FAILED_CLAIMS_KEY = 'transferFailedClaims';
 export const IDENTITY_KEY_PURPOSE = 'account-auto-deletion-identity-v1';
-export const LINK_KEY_PURPOSE = 'account-transfer-link-v1';
-/** The setting of the identity key in effect, and of the former key during a re-key (`bin/keys.js rekey-envelopes`). */
-export const IDENTITY_KEY_SETTING = 'account.autoDeletion.transfer.identitySecretsKey';
-export const IDENTITY_KEY_PREVIOUS_SETTING = 'account.autoDeletion.transfer.identitySecretsKeyPrevious';
 const DAY_SECONDS = 24 * 60 * 60;
 
 export type Mode = 'never' | 'date' | 'inactivity';
 export type Action = 'delete' | 'transfer';
-
-/** What the holder chose for a transfer (name and date of birth are kept apart, encrypted). */
-export type TransferSetting = {
-  email: string;
-  notifyBeneficiary: 'atSetup' | 'atTrigger';
-  fallback: 'delete' | 'keep';
-  /** A name or a date of birth was given (they are in the identity field). */
-  identityGiven?: boolean;
-};
-
-/**
- * The life of one transfer. Links (decline, claim) are derived from a salt and
- * the core's key, never stored: re-sent links are the same, and a database dump
- * holds none.
- *  - `named`: the beneficiary was told at setup (or is to be: `namedAt` unset);
- *  - `open`: the claim window is open;
- *  - `claimed`: bound to the first account that claimed it, the delegation
- *    invite is out;
- *  - closed: `completed` (the claimant controls the account), `declined`,
- *    `cancelled` (owner change, or account use before a claim), `lapsed`
- *    (window ended, `keep`), `fallback-delete` (window ended, account erased).
- */
-export type TransferStatus = 'named' | 'open' | 'claimed' | 'completed' | 'declined' | 'cancelled' | 'lapsed' | 'fallback-delete';
-
-export type TransferRecord = {
-  email: string;
-  status: TransferStatus;
-  createdAt: number;
-  declineSalt?: string;
-  namedAt?: number;
-  openedAt?: number;
-  /** End of the claim window. */
-  endsAt?: number;
-  claimSalt?: string;
-  /** Send times of the claim mail (the first, then the re-sends). */
-  claimMailsSent?: number[];
-  /**
-   * Id of the link key the last claim mail was made with (`linkKeyId`, never
-   * the key); absent on records written before it was kept.
-   */
-  claimMailKeyId?: string;
-  /** Id of the link key the notice at setup was made with (`linkKeyId`). */
-  namedKeyId?: string;
-  /**
-   * The beneficiary's mail sent once more after a change of the key root
-   * (`linkRenewalDue`): to the link key `keyId`, marked at `at` before the
-   * send, `doneAt` once sent (or the mail is switched off). Not a claim
-   * mail: the re-sends of day 30 and 60 and the window are not moved.
-   */
-  linkRenewal?: { keyId: string; at: number; doneAt?: number };
-  /** The owner was told the window opened. */
-  ownerToldAt?: number;
-  claimedBy?: { username: string; hostSlug?: string; relId?: string; at: number };
-  closedAt?: number;
-  /** Why it closed, when not obvious from the status (e.g. `owner-activity`). */
-  closedReason?: string;
-};
-
-/**
- * Claims with a wrong link, for the owner's view and the logs, in their own
- * row (an anonymous caller's write must never touch the transfer record). They
- * refuse nothing: a valid link always proceeds. Counted for the claim link of
- * `claimSalt` (a new transfer starts at zero).
- */
-export type FailedClaims = { claimSalt: string; count: number; lastAt: number };
-
-export const OPEN_TRANSFER: readonly TransferStatus[] = Object.freeze(['named', 'open', 'claimed']);
-export const isOpenTransfer = (r: TransferRecord | null | undefined): r is TransferRecord => r != null && OPEN_TRANSFER.includes(r.status);
 
 export type Setting = {
   mode: Mode;
@@ -113,7 +36,7 @@ export type Setting = {
   date?: number;
   inactivityDays?: number;
   action: Action;
-  transfer?: TransferSetting;
+  transfer?: { email: string; notifyBeneficiary: 'atSetup' | 'atTrigger'; fallback: 'delete' | 'keep' };
   acknowledgedNoReminders?: boolean;
   updatedAt: number;
 };
@@ -144,6 +67,7 @@ export type Bookkeeping = {
   };
   /** `notifiedAt`: the holder was mailed about this block (once); `guard`: the deletion guard that refused. */
   blocked?: { reason: string; at: number; notifiedAt?: number; guard?: string };
+  transfer?: Record<string, unknown>;
   /**
    * The account is suspended (locked) since `at`, erased at `eraseAt` (fixed
    * at the suspension: a later change of the grace never moves it) unless
@@ -165,7 +89,7 @@ type KeyValue = {
 };
 
 /** What the sweep reads of many accounts at once to decide which to look at (`loadHints`). */
-export type AccountHint = { setting: Setting | null; bookkeeping: Bookkeeping | null; hasTransfer: boolean };
+export type AccountHint = { setting: Setting | null; bookkeeping: Bookkeeping | null };
 
 export type AccountStorage = {
   getAccountField (userId: string, field: string): Promise<unknown>;
@@ -179,9 +103,7 @@ export type AccountStorage = {
 /**
  * The identity envelope of `fromUserId` re-bound to `toUserId`, for a
  * restore under another user id: the envelope is bound to its account id.
- * Throws when it does not decrypt under `fromUserId`. The restore no longer
- * calls it (it also moves an identity from the previous key, with a round
- * trip check, see `RestoreOrchestrator`); kept for tests of the binding.
+ * Throws when it does not decrypt under `fromUserId`.
  */
 export function rebindIdentityEnvelope (envelope: string, key: Buffer, fromUserId: string, toUserId: string): string {
   return encryptJson(decryptJson(envelope, key, identityContext(fromUserId)), key, identityContext(toUserId));
@@ -209,40 +131,6 @@ export function resolveIdentityKey (secretsKey: string | null | undefined, rootI
 }
 
 /**
- * `account.autoDeletion.transfer.identitySecretsKeyPrevious` (base64, 32
- * bytes), the key the identities were sealed under before the key in effect,
- * read while a re-key moves them (`bin/keys.js rekey-envelopes`); null when
- * not set. Throws when it decodes to another length. Never used for a write.
- */
-export function resolveIdentityKeyPrevious (previous: string | null | undefined): Buffer | null {
-  if (typeof previous !== 'string' || previous.length === 0) return null;
-  const buf = Buffer.from(previous, 'base64');
-  if (buf.length !== KEY_BYTES) {
-    throw new Error(`${IDENTITY_KEY_PREVIOUS_SETTING} must decode to ${KEY_BYTES} bytes (base64), got ${buf.length}`);
-  }
-  return buf;
-}
-
-/** The context an identity envelope of `userId` is sealed with (its account id, authenticated). */
-export function identityContext (userId: string): string {
-  return 'transfer-identity:' + userId;
-}
-
-/**
- * Key the transfer links are derived from: from the same source as the
- * identity key, for another purpose. Null when no source is available.
- */
-export function resolveLinkKey (secretsKey: string | null | undefined, rootIkm: unknown): Buffer | null {
-  if (typeof secretsKey === 'string' && secretsKey.length > 0) {
-    return deriveKey(Buffer.from(secretsKey, 'base64'), LINK_KEY_PURPOSE);
-  }
-  if (typeof rootIkm === 'string' && rootIkm.length > 0) {
-    return deriveKey(rootIkm, LINK_KEY_PURPOSE);
-  }
-  return null;
-}
-
-/**
  * Whether going from `prev` to `next` is worth a write. The activity times
  * and the exact deadlines move with every use of the account; they are only
  * worth writing with something else, or when a deadline moves to another
@@ -254,8 +142,8 @@ export function isMaterialChange (prev: Bookkeeping | null, next: Bookkeeping | 
   return materialKey(prev) !== materialKey(next);
 }
 
-/** Whether two stored values (settings, transfer records) are the same, key order aside: a database may reorder the keys. */
-export function sameState (a: Setting | TransferRecord | null, b: Setting | TransferRecord | null): boolean {
+/** Whether two stored settings are the same, key order aside: a database may reorder the keys. */
+export function sameState (a: Setting | null, b: Setting | null): boolean {
   return stableJson(a) === stableJson(b);
 }
 
@@ -285,6 +173,11 @@ export function withoutSuspension<T extends { storeId?: unknown; store_id?: unkn
   return { ...entry, value: rest };
 }
 
+/** The account an identity envelope is bound to (authenticated with it): it does not decrypt as another account's. */
+function identityContext (userId: string): string {
+  return 'transfer-identity:' + userId;
+}
+
 export function createAutoDeletionState (storage: AccountStorage) {
   const kv = storage.getKeyValueDataForStore(BOOKKEEPING_STORE_ID);
   return {
@@ -302,9 +195,9 @@ export function createAutoDeletionState (storage: AccountStorage) {
     },
 
     /**
-     * The setting, the schedule row and whether a transfer record exists, of
-     * each of `userIds`, in a few reads over all of them (an account with none
-     * of the three is left out). Null when the storage cannot read them so
+     * The setting and the schedule row of each of `userIds`, in a few reads
+     * over all of them (an account with neither is left out). Null when the
+     * storage cannot read them so
      * (each account is then read on its own, as before). A snapshot: what acts
      * on an account reads it again.
      */
@@ -317,8 +210,7 @@ export function createAutoDeletionState (storage: AccountStorage) {
         const row = rows.get(userId);
         out.set(userId, {
           setting: (settings.get(userId) as Setting | null | undefined) ?? null,
-          bookkeeping: (row?.[BOOKKEEPING_KEY] as Bookkeeping | null | undefined) ?? null,
-          hasTransfer: row?.[TRANSFER_KEY] != null
+          bookkeeping: (row?.[BOOKKEEPING_KEY] as Bookkeeping | null | undefined) ?? null
         });
       }
       return out;
@@ -331,25 +223,10 @@ export function createAutoDeletionState (storage: AccountStorage) {
       return true;
     },
 
-    /**
-     * The identity, opened with the first of `keys` that opens it (the key in
-     * effect, then the previous one while a re-key moves them); throws the
-     * error of the last key when none opens it.
-     */
-    async getIdentity (userId: string, keys: Buffer | ReadonlyArray<Buffer | null | undefined>): Promise<Identity | null> {
+    async getIdentity (userId: string, key: Buffer): Promise<Identity | null> {
       const envelope = await storage.getAccountField(userId, IDENTITY_FIELD);
       if (typeof envelope !== 'string' || envelope.length === 0) return null;
-      const list = Buffer.isBuffer(keys) ? [keys] : keys;
-      let last: unknown = null;
-      for (const key of list) {
-        if (key == null) continue;
-        try {
-          return decryptJson(envelope, key, identityContext(userId)) as Identity;
-        } catch (err) {
-          last = err;
-        }
-      }
-      throw last ?? new Error('AtRestEncryption.decrypt: no key to open the identity with');
+      return decryptJson(envelope, key, identityContext(userId)) as Identity;
     },
 
     /** Replaces the identity; the previous one is erased, not kept as a version. */
@@ -361,28 +238,6 @@ export function createAutoDeletionState (storage: AccountStorage) {
     /** Removes the identity and every earlier version of it. */
     async eraseIdentity (userId: string): Promise<void> {
       await storage.deleteAccountField(userId, IDENTITY_FIELD);
-    },
-
-    async getTransfer (userId: string): Promise<TransferRecord | null> {
-      return (await kv.get(userId, TRANSFER_KEY) as TransferRecord | null | undefined) ?? null;
-    },
-
-    /** null removes the record. */
-    async saveTransfer (userId: string, record: TransferRecord | null): Promise<void> {
-      await kv.set(userId, TRANSFER_KEY, record);
-    },
-
-    /** The wrong-link count of the transfer whose claim link has `claimSalt`, or null. */
-    async getFailedClaims (userId: string, claimSalt: string | undefined): Promise<FailedClaims | null> {
-      const v = await kv.get(userId, FAILED_CLAIMS_KEY) as FailedClaims | null | undefined;
-      return v != null && claimSalt != null && v.claimSalt === claimSalt ? v : null;
-    },
-
-    async countFailedClaim (userId: string, claimSalt: string, at: number): Promise<FailedClaims> {
-      const prev = await this.getFailedClaims(userId, claimSalt);
-      const next: FailedClaims = { claimSalt, count: (prev?.count ?? 0) + 1, lastAt: at };
-      await kv.set(userId, FAILED_CLAIMS_KEY, next);
-      return next;
     }
   };
 }

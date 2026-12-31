@@ -17,8 +17,7 @@ const {
 const { keyRootAtBoot, verifyKeyRoot, parseCheckRow, KEY_ROOT_CHECK_ROW } = require('../../src/keys/keyRootGuard.ts');
 const { deriveKey, encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
 const { resolveTokenProtection, createTokenProtection } = require('../../src/accesses/tokenProtection.ts');
-const { resolveIdentityKey, resolveLinkKey } = require('../../src/autoDeletion/state.ts');
-const { deriveLinkToken, linkTokenMatches } = require('../../src/autoDeletion/transfer.ts');
+const { resolveIdentityKey } = require('../../src/autoDeletion/state.ts');
 const { ledgerKey, userIdHash, usernameHash, writeErasureRecord, readErasureRecord } = require('../../src/erasureLedger/index.ts');
 const { setupChecks } = require('../../src/admin/setupChecks.ts');
 const { peerAuthConfigProblems, peerCallAuthorization, verifyPeerCall } = require('../../src/auth/peerSignature.ts');
@@ -34,7 +33,7 @@ const OTHER_ROOT = 'another-key-root-0123456789abcdef01234';
 /** Every purpose label derived from the root (unchanged by the key root). */
 const LABELS = [
   'access-token-hash-v1', 'access-token-enc-v1', 'session-id-hash-v1', 'session-id-enc-v1', 'access-integrity-enc-v1',
-  'outbound-credential-enc-v1', 'store-key-hash-v1', 'account-auto-deletion-identity-v1', 'account-transfer-link-v1',
+  'outbound-credential-enc-v1', 'store-key-hash-v1', 'account-auto-deletion-identity-v1',
   'erasure-ledger-v1', 'mfa-totp-secrets-v1', 'observability-otlp-headers', 'mfa-sms-destination-v1',
   'platform-config-cache-v1:core-a'
 ];
@@ -148,11 +147,8 @@ describe('[KRT] keys/keyRoot', () => {
     const withTokensKey = resolveTokenProtection(configOf({ 'auth:accessTokensKey': dedicated, 'auth:keyRoot': OTHER_ROOT }));
     assert.equal(withTokensKey.kid, createTokenProtection(Buffer.from(dedicated, 'base64')).kid, 'auth.accessTokensKey wins');
 
-    // transfer identity and links
     assert.deepEqual(resolveIdentityKey(null, readKeyRoot(upgraded).ikm), resolveIdentityKey(null, ROOT));
-    assert.deepEqual(resolveLinkKey(null, readKeyRoot(upgraded).ikm), resolveLinkKey(null, ROOT));
     assert.deepEqual(resolveIdentityKey(dedicated, ROOT), Buffer.from(dedicated, 'base64'), 'identitySecretsKey wins');
-    assert.deepEqual(resolveLinkKey(dedicated, ROOT), deriveKey(Buffer.from(dedicated, 'base64'), 'account-transfer-link-v1'));
 
     // erasure ledger: same keyId and hashes; the explicit key wins
     assert.equal(ledgerKey(upgraded).keyId, ledgerKey(legacy).keyId);
@@ -246,8 +242,6 @@ describe('[KRT] keys/keyRoot', () => {
     const identityKey = resolveIdentityKey(null, readKeyRoot(written).ikm);
     const envelope = encryptJson({ name: 'Bea' }, identityKey, 'auto-deletion-identity:u1');
     assert.deepEqual(decryptJson(envelope, resolveIdentityKey(null, readKeyRoot(earlier).ikm), 'auto-deletion-identity:u1'), { name: 'Bea' });
-    const link = deriveLinkToken(resolveLinkKey(null, readKeyRoot(written).ikm), 'claim', 'u1', 'salt');
-    assert.ok(linkTokenMatches(resolveLinkKey(null, readKeyRoot(earlier).ikm), 'claim', 'u1', 'salt', link));
   });
 });
 

@@ -138,12 +138,6 @@ type InvitePayload = {
   delegateUsername: string;
   capabilityUrl?: string;
   expiresAt?: number;
-  /**
-   * Set by the server for an invite sent on the owner's behalf
-   * (`account-transfer`: outside the pending-invite limits). Never stored on
-   * the mirror.
-   */
-  purpose?: string;
 };
 
 // ============================================================ B-side: request
@@ -183,16 +177,12 @@ async function requestAttach (deps: RequestAttachDeps, params: {
 
   // At most `maxPendingInvitesSent` live requests (a soft bound under
   // concurrency, as for the invites received), checked before anything is
-  // written or delivered. Requests sent for an account transfer are outside
-  // it, and do not count.
-  if (params.purpose !== C.PURPOSE_ACCOUNT_TRANSFER) {
-    const cap = deps.maxPendingInvitesSent ?? C.DEFAULT_MAX_PENDING_INVITES_SENT;
-    const live = sent.filter((a) => !swept.has(String(a.id)) && !store.isExpiredInvite(a, at) &&
-      (a.content as AnchorContent).purpose !== C.PURPOSE_ACCOUNT_TRANSFER).length;
-    if (live >= cap || sent.length >= C.READ_PAGE) {
-      throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
-        'This account has too many pending delegation requests: cancel some first', 429, { side: 'sent', limit: cap });
-    }
+  // written or delivered.
+  const cap = deps.maxPendingInvitesSent ?? C.DEFAULT_MAX_PENDING_INVITES_SENT;
+  const live = sent.filter((a) => !swept.has(String(a.id)) && !store.isExpiredInvite(a, at)).length;
+  if (live >= cap || sent.length >= C.READ_PAGE) {
+    throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
+      'This account has too many pending delegation requests: cancel some first', 429, { side: 'sent', limit: cap });
   }
 
   // Duplicate rejection: an existing invite OR active relationship to the same
@@ -261,7 +251,6 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     capabilityUrl,
     expiresAt,
   };
-  if (anchorContent.purpose != null) invitePayload.purpose = anchorContent.purpose;
 
   let delivered: PeerResult;
   try {
@@ -343,18 +332,12 @@ async function handleSystemInvite (deps: SystemInviteDeps, payload: InvitePayloa
   // At most `maxPendingInvitesReceived` live invites, and never a full read
   // (its count is unknown). Counted then written, without a lock: invites
   // arriving at the same moment may each pass, so the limit can be passed by
-  // those in flight, and the next one is refused. An invite sent for an
-  // account transfer is outside it (the full-read refusal included): the
-  // payload's `purpose` is trusted because only this server's own transfer
-  // flow sets it and the payload arrives from this core or over the
-  // core-to-core credential; no client value reaches it.
-  if (payload.purpose !== C.PURPOSE_ACCOUNT_TRANSFER) {
-    const cap = deps.maxPendingInvitesReceived ?? C.DEFAULT_MAX_PENDING_INVITES_RECEIVED;
-    const live = pending.filter((m) => !store.isExpiredInvite(m, at)).length;
-    if (live >= cap || pending.length >= C.READ_PAGE) {
-      throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
-        'This account has too many pending delegation invites', 429);
-    }
+  // those in flight, and the next one is refused.
+  const cap = deps.maxPendingInvitesReceived ?? C.DEFAULT_MAX_PENDING_INVITES_RECEIVED;
+  const live = pending.filter((m) => !store.isExpiredInvite(m, at)).length;
+  if (live >= cap || pending.length >= C.READ_PAGE) {
+    throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
+      'This account has too many pending delegation invites', 429);
   }
 
   // The expiry the requesting core asks, never more than the longest an
@@ -928,14 +911,10 @@ async function listByStatus (kind: store.RecordKind, mall: MallLike, userId: str
   return { events, truncated };
 }
 
-/**
- * `now` (unix seconds): expired invites are left out, except one sent for an
- * account transfer (the owner sees the pending transfer; its lifecycle
- * belongs to the transfer flow).
- */
+/** `now` (unix seconds): expired invites are left out. */
 async function listDelegates (mall: MallLike, bUserId: string, now: number = Math.floor(Date.now() / 1000)): Promise<{ delegates: Array<Record<string, unknown>>; truncated: boolean }> {
   const { events, truncated } = await listByStatus('anchor', mall, bUserId);
-  const anchors = events.filter((a) => (a.content as AnchorContent).purpose === C.PURPOSE_ACCOUNT_TRANSFER || !store.isExpiredInvite(a, now));
+  const anchors = events.filter((a) => !store.isExpiredInvite(a, now));
   const delegates = anchors.map((a) => {
     const c = a.content as AnchorContent;
     return {
