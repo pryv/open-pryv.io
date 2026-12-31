@@ -101,6 +101,14 @@
   "engines": {
     "node": ">=24.24.0 <25.0.0"
   },
+  "allowScripts": {
+    "github:perki/backloop.dev-node": true,
+    "bcrypt": true,
+    "better-sqlite3": true,
+    "fs-xattr": true,
+    "unrs-resolver": true,
+    "unix-dgram": true
+  },
   "overrides": {
     "minimatch@3.1.5": {
       "brace-expansion": "^1.1.18"
@@ -131,13 +139,5 @@
     "ws": "^8.23.4",
     "glob@<15.0.14": "^15.0.20",
     "minimatch@>=7.0.0 <11.0.10": "^11.0.10"
-  },
-  "allowScripts": {
-    "github:perki/backloop.dev-node": true,
-    "bcrypt": true,
-    "better-sqlite3": true,
-    "fs-xattr": true,
-    "unrs-resolver": true,
-    "unix-dgram": true
   }
 }
