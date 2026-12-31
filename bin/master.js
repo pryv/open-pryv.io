@@ -1178,8 +1178,14 @@ if (cluster.isPrimary) {
     });
     cluster.on('message', async (worker, msg) => {
       if (!msg || msg.type !== 'acme:force-renew') return;
-      const answer = forceRenewJob.start(acmeSwitch.current(), msg.hostname || undefined);
-      if (answer.ok) await forceRenewJob.recorded();
+      let answer;
+      try {
+        answer = forceRenewJob.start(acmeSwitch.current(), msg.hostname || undefined);
+        if (answer.ok) await forceRenewJob.recorded();
+      } catch (err) {
+        log('[acme] force-renew request failed: ' + (err?.message ?? String(err)));
+        answer = { ok: false, error: 'the forced renewal could not be started (see the certRenewer core log)' };
+      }
       try { worker.send({ type: 'acme:force-renew:reply', requestId: msg.requestId, ...answer }); } catch (_) {}
     });
 

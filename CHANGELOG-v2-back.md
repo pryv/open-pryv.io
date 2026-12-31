@@ -22,6 +22,11 @@
   order through one queue that never rejects (a failed write is logged); `recorded()` lets the IPC answer wait
   for the start row (3 s at most); `interrupted()` writes `error: "interrupted"` (the shutdown waits 1 s at most).
   The stuck bound of the job and the stale bound of the row are the same constant.
+- `boundedError` cuts the first line to 2000 characters before its replacements (the URL and e-mail patterns are
+  not linear on a long run without spaces: a store or proxy body of 1 MB in a message), and reduces absolute paths
+  to `<path>/` and their last part. The read takes the row as a foreign one: `core` kept only at 1 to 64 printable
+  ASCII characters (also at the write), `running: true` without `startedAt` is not a state (null). The master's
+  `acme:force-renew` listener catches a throw of `start` and answers `ok: false`.
 
 ### Let's Encrypt: revocation, account deactivation, narrower drops
 

@@ -181,6 +181,33 @@ describe('[FRNJ] forced renewal in the background', () => {
     await job.whenIdle();
   });
 
+  it('[FRNJ11] the end row lands after a slow start row, never before it; an end after the shutdown is written over interrupted', async () => {
+    const written = [];
+    let releaseFirst;
+    let first = true;
+    const store = {
+      write: async (s) => {
+        if (first) { first = false; await new Promise((resolve) => { releaseFirst = resolve; }); }
+        written.push(s.running ? 'start' : (s.error ?? 'ok'));
+      }
+    };
+    const job = createForceRenewJob({ log: () => {}, now: () => 1, store });
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    orch.gates[0].resolve({});
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [], 'the end waits for the start write');
+    releaseFirst();
+    await job.whenIdle();
+    assert.deepEqual(written, ['start', 'ok']);
+    const second = gatedOrchestrator();
+    job.start(second);
+    await job.interrupted(50);
+    second.gates[0].resolve({});
+    await job.whenIdle();
+    assert.deepEqual(written.slice(2), ['start', 'interrupted', 'ok'], 'the late outcome is the last row');
+  });
+
   it('[FRNJ5] with the real orchestrator: its certificate name decides the refusal, and the issuance runs after the answer', async () => {
     const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
     const renews = [];

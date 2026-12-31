@@ -11,26 +11,30 @@
   (`[acme] force-renew of <name> done: ...` or `... failed: ...`), and `GET /system/admin/certs` tells it in
   `renewal` (below) and shows the new `issuedAt` / `expiresAt` once the certificate is stored. A client that read
   the dates from the answer polls `GET /system/admin/certs` until `renewal.startedAt` is the `startedAt` of its
-  answer and `renewal.running` is false, then reads `renewal.ok`. A request while a forced renewal runs joins it (`202`,
+  answer and `renewal.running` is false, then reads `renewal.ok` (`error: "stale"` is not an outcome, see below).
+  A core of an earlier release has no `renewal` key. A request while a forced renewal runs joins it (`202`,
   `alreadyRunning: true`, the same `startedAt`) rather than ordering again. What is known before the start
   stays a `400` (`invalid-operation`): no Let's Encrypt orchestrator on the core, not the `certRenewer` core, a
   `hostname` other than the platform's certificate name; a `hostname` that is not a string stays
   `invalid-parameters-format`. An ACME failure (validation, rate limit) is no longer an answer of the route: it
-  is in the log. A request while a forced renewal started more than 20 minutes ago still runs is a `400`
+  is in `renewal.error` and, in full, in the certRenewer core's log. A request while a forced renewal started more than 20 minutes ago still runs is a `400`
   (`invalid-operation`, "has not ended; ... restart that core if it is stuck") rather than a join: nothing bounds
   an issuance stuck at the CA. The platform trail records the request (`result`: `status: 202`, `startedAt`,
   `alreadyRunning`), not the outcome of the issuance. A forced renewal requested while a scheduled issuance runs
   waits for it, then orders: `startedAt` is the time of the request. A shutdown of the core during a forced
-  renewal logs it as interrupted; it is not resumed after the restart.
+  renewal logs it as interrupted and writes `renewal.error: "interrupted"`; it is not resumed after the restart.
 - **`GET /system/admin/certs` gains `renewal`** (additive, `certs` unchanged): the state of the last or current
   FORCED renewal, `{ running, startedAt, endedAt, ok, error, core }` (times in ms, `core` the certRenewer core's
   id), the same on every core (one row of the platform store). `null` when no forced renewal ever ran (the key is
   always there). Running: `running: true`, `endedAt`, `ok`, `error` null. Done: `running: false`, `ok: true`,
   `error: null`. Failed: `ok: false`, `error` a short message (one line, at most 200 printable characters, URLs
-  reduced to their host, no e-mail address nor long token). Interrupted by a shutdown of the core: `ok: false`,
-  `error: "interrupted"`. A row still running 20 minutes after `startedAt` (the core went away without its
-  shutdown, or the issuance is stuck) reads as `running: false`, `ok: false`, `endedAt: null`,
-  `error: "stale"`. The scheduled renewals do not write it. The `202` answer is sent once the start is written
+  reduced to their host, absolute paths to their last part, no e-mail address nor long token; render it as text,
+  it may hold `<`, `>` and `"`). Interrupted by a shutdown of the core: `ok: false`, `error: "interrupted"`.
+  `error: "stale"` (`running: false`, `ok: false`, `endedAt: null`) means that NO END WAS WRITTEN within 20
+  minutes of `startedAt`: the core went away without its shutdown, the issuance is stuck, or it is only slow. It
+  is not a final state: the row still turns into the outcome if the issuance ends later. A client shows it as
+  unknown (see the certRenewer core's log), keeps the certificate dates as the truth, and may keep polling.
+  `core` is at most 64 printable characters (else `null`). The scheduled renewals do not write `renewal`. The `202` answer is sent once the start is written
   (at most 3 s later).
 
 ### Let's Encrypt: after an exposure of the keys, revocation and account deactivation

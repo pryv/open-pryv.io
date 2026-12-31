@@ -44,12 +44,36 @@ describe('[FRST] forced renewal state row', () => {
     assert.equal(boundedError({ some: 'object' }), 'unknown error');
     assert.equal(boundedError(new Error('')), 'unknown error');
     assert.equal(boundedError('plain string'), 'plain string');
+    // An absolute path keeps its last part only (a host install's tlsDir names the OS user).
+    assert.equal(boundedError(new Error("EACCES: permission denied, open '/home/someone/pryv/var-pryv/tls/privkey.pem'")),
+      "EACCES: permission denied, open '<path>/privkey.pem'");
+    assert.equal(boundedError('acme-v02.api.letsencrypt.org/acme/acct/123 and 1/2'), 'acme-v02.api.letsencrypt.org/acme/acct/123 and 1/2', 'a URL without its scheme, a fraction: as they are');
+  });
+
+  it('[FRST5] a first line of 1 MB (a store or proxy body put into a message) is cut before the replacements: bounded, and at once', () => {
+    for (const line of ['a'.repeat(1_000_000), 'a@'.repeat(500_000), 'x:/'.repeat(350_000), 'é'.repeat(1_000_000)]) {
+      const t0 = Date.now();
+      const out = boundedError(new Error(line + '\nstack'));
+      assert.ok(Date.now() - t0 < 500, `bounded time (${Date.now() - t0} ms)`);
+      assert.ok(out.length <= MAX_ERROR_LENGTH, `bounded length (${out.length})`);
+    }
+  });
+
+  it('[FRST6] a raw row (not written through writeForcedRenewal) is bounded at the read: error, core', async () => {
+    const kv = fakeKv();
+    kv.rows.set(FORCED_RENEWAL_ROW, JSON.stringify({ ...base, running: false, endedAt: T0 + 1, ok: false, error: 'see https://ca.example/acme/acct/1\n    at stack (/app/x.js:1:1)', core: 'c'.repeat(65) }));
+    assert.deepEqual(await readForcedRenewal(kv, { now: T0 + 2 }), { ...base, running: false, endedAt: T0 + 1, ok: false, error: 'see <ca.example>', core: null });
+    kv.rows.set(FORCED_RENEWAL_ROW, JSON.stringify({ ...base, core: 'core\u0007a' }));
+    assert.equal((await readForcedRenewal(kv, { now: T0 + 2 })).core, null, 'not printable: null');
+    kv.rows.set(FORCED_RENEWAL_ROW, JSON.stringify({ ...base, core: 'c'.repeat(64) }));
+    assert.equal((await readForcedRenewal(kv, { now: T0 + 2 })).core, 'c'.repeat(64), '64 kept');
   });
 
   it('[FRST2] absent row: null (no forced renewal ever ran); a row that is not a state: null too', async () => {
     const kv = fakeKv();
     assert.equal(await readForcedRenewal(kv, { now: T0 }), null);
-    for (const raw of ['not json', '[]', 'null', JSON.stringify({ ...base, running: 'yes' }), JSON.stringify({ ...base, ok: 1 }), JSON.stringify({ ...base, core: 7 })]) {
+    for (const raw of ['not json', '[]', 'null', JSON.stringify({ ...base, running: 'yes' }), JSON.stringify({ ...base, ok: 1 }), JSON.stringify({ ...base, core: 7 }),
+      JSON.stringify({ ...base, startedAt: null })]) {
       assert.equal(parse(raw), null, raw);
     }
     assert.equal(await readForcedRenewal({}, { now: T0 }), null, 'a store without the key-value methods');
