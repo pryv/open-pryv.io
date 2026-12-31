@@ -30,4 +30,4 @@ Acceptance tests covering the API methods use the HTTP API (that was implemented
 
 # License
 
-[BSD-3-Clause](LICENSE)
+[BSD-3-Clause](https://github.com/pryv/open-pryv.io/blob/master/LICENSE)

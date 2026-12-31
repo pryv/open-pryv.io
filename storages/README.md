@@ -125,4 +125,4 @@ Engines request host capabilities via `requiredInternals` in their manifest. Reg
 
 # License
 
-[BSD-3-Clause](LICENSE)
+[BSD-3-Clause](https://github.com/pryv/open-pryv.io/blob/master/LICENSE)

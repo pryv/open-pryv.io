@@ -64,7 +64,7 @@ files:
       startBlock: "\n\n# License\n\n"
       linePrefix: ""
       endBlock: ""
-      license: "[{SPDX}](LICENSE)"
+      license: "[{SPDX}](https://github.com/pryv/open-pryv.io/blob/master/LICENSE)"
 
 ignore:
 - .git
