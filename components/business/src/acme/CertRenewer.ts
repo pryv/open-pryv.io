@@ -741,19 +741,24 @@ async function storedAcmeAccounts (platformDB: Pick<PlatformDB, 'getAcmeAccount'
 
 /**
  * Minimal DNS writer backed by PlatformDB's setDnsRecord / deleteDnsRecord
- * (multi-core with embedded DNS). After setDnsRecord, waits `waitMs`
- * (default 30 s) for the record to propagate before LE's geo-distributed
- * resolvers query it; an early test measured about 15 s needed.
+ * (multi-core with embedded DNS). After setDnsRecord, waits for the record
+ * to propagate before LE's geo-distributed resolvers query it: with
+ * `waitForPropagation` (see `dnsPropagation.ts`), until every nameserver of
+ * the zone answers it; otherwise `waitMs` (default 30 s; an early test
+ * measured about 15 s needed).
  */
 class PlatformDBDnsWriter {
   #platformDB: PlatformDB;
   #dnsServer: DnsServerLike | null;
   #waitMs: number;
-  constructor ({ platformDB, dnsServer = null, waitMs = 30000 }: { platformDB?: PlatformDB; dnsServer?: DnsServerLike | null; waitMs?: number }) {
+  #waitForPropagation: ((name: string, value: string) => Promise<unknown>) | null;
+  #queue: Promise<void> = Promise.resolve();
+  constructor ({ platformDB, dnsServer = null, waitMs = 30000, waitForPropagation = null }: { platformDB?: PlatformDB; dnsServer?: DnsServerLike | null; waitMs?: number; waitForPropagation?: ((name: string, value: string) => Promise<unknown>) | null }) {
     if (platformDB == null) throw new Error('PlatformDBDnsWriter: platformDB is required');
     this.#platformDB = platformDB;
     this.#dnsServer = dnsServer;
     this.#waitMs = waitMs;
+    this.#waitForPropagation = waitForPropagation;
   }
 
   /**
@@ -766,16 +771,26 @@ class PlatformDBDnsWriter {
    * we notify LE to validate. Without it, the record is only visible
    * after the next periodic refresh (default 30s), often causing LE to
    * time out on "No TXT records found".
+   *
+   * The challenges of one order are created at the same time (one per
+   * name): the read and the write of the record run one at a time, so that
+   * neither value is lost; the waits run side by side.
    */
   async create (name: string, value: string) {
-    const existing = await this.#platformDB.getDnsRecord(name);
-    const priorTxt = (existing && Array.isArray(existing.txt)) ? existing.txt : [];
-    const merged = priorTxt.includes(value) ? priorTxt : [...priorTxt, value];
-    await this.#platformDB.setDnsRecord(name, { ...(existing || {}), txt: merged });
-    if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
-      await this.#dnsServer.refreshFromPlatform();
+    await this.#oneAtATime(async () => {
+      const existing = await this.#platformDB.getDnsRecord(name);
+      const priorTxt = (existing && Array.isArray(existing.txt)) ? existing.txt : [];
+      const merged = priorTxt.includes(value) ? priorTxt : [...priorTxt, value];
+      await this.#platformDB.setDnsRecord(name, { ...(existing || {}), txt: merged });
+      if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
+        await this.#dnsServer.refreshFromPlatform();
+      }
+    });
+    if (this.#waitForPropagation != null) {
+      await this.#waitForPropagation(name, value);
+    } else if (this.#waitMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, this.#waitMs));
     }
-    if (this.#waitMs > 0) await new Promise(resolve => setTimeout(resolve, this.#waitMs));
   }
 
   /**
@@ -783,17 +798,29 @@ class PlatformDBDnsWriter {
    * left. Refreshes the DNS server like create(), without the wait.
    */
   async remove (name: string, value: string) {
-    const existing = await this.#platformDB.getDnsRecord(name);
-    if (!existing) return;
-    const txt = (existing.txt || []).filter((v: string) => v !== value);
-    if (txt.length === 0) {
-      await this.#platformDB.deleteDnsRecord(name);
-    } else {
-      await this.#platformDB.setDnsRecord(name, { ...existing, txt });
-    }
-    if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
-      await this.#dnsServer.refreshFromPlatform();
-    }
+    await this.#oneAtATime(async () => {
+      const existing = await this.#platformDB.getDnsRecord(name);
+      if (!existing) return;
+      const txt = (existing.txt || []).filter((v: string) => v !== value);
+      if (txt.length === 0) {
+        await this.#platformDB.deleteDnsRecord(name);
+      } else {
+        await this.#platformDB.setDnsRecord(name, { ...existing, txt });
+      }
+      if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
+        await this.#dnsServer.refreshFromPlatform();
+      }
+    });
+  }
+
+  /**
+   * Runs `work` after the read-and-write in progress on this writer, whatever
+   * its outcome: the queue never rejects (its failure goes to its own caller).
+   */
+  #oneAtATime (work: () => Promise<void>): Promise<void> {
+    const run = this.#queue.then(work);
+    this.#queue = run.catch(() => {});
+    return run;
   }
 }
 
