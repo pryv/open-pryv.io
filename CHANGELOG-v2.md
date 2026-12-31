@@ -2,30 +2,119 @@
 
 ## Unreleased
 
+### Let's Encrypt: after an exposure of the keys, revocation and account deactivation
+
+Operators: the exposure procedure of `letsEncrypt.atRestKey` ("After an exposure" in SINGLE-TO-MULTIPLE.md) no
+longer needs an ACME client of your own.
+
+- New: `node bin/certificates.js retire --account` lists the ACME accounts of the platform store's account row (URL
+  and directory); `retire --account <url> [--account <url>...] --yes` deactivates the accounts named, each at its
+  directory (RFC 8555, section 7.3.6): the CA then refuses every request signed with its key, for good. A bare
+  `--account` with `--yes` is refused, and so is a URL that is not in the row, so that a later run cannot deactivate
+  the account registered since. Run it before `drop --account` removes the only stored copy of that key, while the
+  at-rest key in effect opens it (or with `--config` pointing to a configuration that holds the key it is sealed
+  under), and go on only once it reports every account deactivated. The certificates it issued stay valid, and the
+  `certRenewer` core cannot issue with a deactivated account: remove the account row afterwards.
+- New: `node bin/certificates.js retire --certificates <folder> [--yes]` revokes the former certificates copied aside
+  (`fullchain.pem` + `privkey.pem`, in the folder or one subfolder per hostname as under `letsEncrypt.tlsDir`),
+  reason `keyCompromise`, each request signed with the certificate's own private key (no ACME account needed), at
+  the ACME directory in use. Run it last, once every core serves the new certificate. It refuses, and does
+  nothing at all, when a certificate of the folder is the one stored as live for its hostname, one this core serves
+  (any `fullchain.pem` under `letsEncrypt.tlsDir`, read from the server's root when relative, and
+  `http.ssl.certFile`; a configured file that exists but cannot be read refuses too), one whose stored hostname has
+  no served file on this core, or one whose names have no
+  certificate row yet (the new issuance has not happened), and when a folder's files cannot be used; an expired
+  certificate, and an entry of the folder without `fullchain.pem`, are left out and listed.
+- Both: without `--yes` they print what they would do (account URLs; serials, names, end of validity) and do nothing
+  (exit code 2). Each act is printed and recorded in the core's platform trail (new audit method ids
+  `admin.cli.certificates.revoke`, `admin.cli.certificates.deactivate`: serials, names, account URLs, outcomes,
+  never a key); the tool is refused before any act when it cannot write that record. A refusal of the CA is reported
+  and the other acts done (exit code 1); a second run reports what is already revoked or deactivated, with the CA's
+  text (printed and recorded). Exit code 3 when the record could not be written (it wins over 1).
+- New: `drop --yes --hostname <name>` removes one certificate row, and `drop --yes --account-only` the ACME account
+  row alone (the certificate rows are kept, so every core keeps serving while a new account is registered at the
+  next issuance). The fix logged for a row that opens under neither key now names these forms.
+- `bin/certificates.js status` also prints the URL of each stored ACME account (the account URI a CAA record pins;
+  `accountUrl` on the account rows in `--json`) and the fingerprint of `letsEncrypt.atRestKey` and
+  `letsEncrypt.atRestKeyPrevious` (`fingerprints` in `--json`).
+- Changed: the fingerprint of `letsEncrypt.atRestKey` and `letsEncrypt.atRestKeyPrevious` (`secretFingerprints` of
+  `GET /system/admin/cores`, the portal's drift view, `status`) is computed on the decoded key bytes, so two spellings
+  of one key (base64 and base64url, with or without padding) show the same value. **Upgrade note:** until every core
+  runs this release, a core of an earlier release shows another fingerprint for the same key.
+- Changed: the CAA guard of DNS writes (`dns-caa-blocks-certificates`, `POST /system/admin/dns/records` and
+  `/reg/records`) judges ACME account pins (RFC 8657 `accounturi`): a `letsencrypt.org` record allows the renewal
+  only when it pins no account or pins the stored account of the directory in use (a record with an empty
+  `accounturi`, or with more than one, allows no account); a set none of whose records
+  allows it (for `issue`, or for `issuewild`) answers 409 as before, its message and `data` naming the pinned URLs
+  (`pinned`) and the stored one (`accounts`), and `acknowledge: ["caa-blocks-certificates"]` still passes it. While
+  no account is stored for that directory (before the first issuance, after `drop --account`), the CA name alone is
+  judged, as before, so the account-change procedure (the first issuance with the new account registers it) keeps
+  working.
+- Changed: the fingerprint of `accountErasure.ledger.hmacKey` (`secretFingerprints`) is computed on the bytes the
+  ledger decodes (base64 of 32 bytes, with or without padding, surrounding spaces ignored); a value that does not
+  decode is fingerprinted as written. **Upgrade note:** until every core runs this release, a core of an earlier
+  release shows another fingerprint for the same key.
+- Docs: SINGLE-TO-MULTIPLE.md "After an exposure" uses the new commands (deactivate the account before the rows are
+  removed, revoke last), and a new section "Pinning issuance to the platform's ACME account (CAA `accounturi`)"
+  (RFC 8657): the records, and what to change when the account changes (the first issuance with a new account fails
+  on the former pin but registers the account).
+
+### Certificates: DNS-01 waits for every nameserver of the zone
+
+- After writing the challenge record, the `certRenewer` core waits until **every** authoritative nameserver of
+  `dns.domain` (its NS set, each nameserver asked directly) answers the challenge value before the CA is told to
+  validate, at most 3 minutes, instead of a fixed 30 seconds. A CA that validated from a nameserver (another core)
+  whose DNS server had not yet read the record failed the first attempt. An issuance (and a forced renewal) can
+  take up to about 3 minutes longer when a nameserver lags. New log lines on the `certRenewer` core:
+  `DNS-01: waiting until ... answers the challenge on each nameserver of <zone> (...)`, then `... answers the
+  challenge on every nameserver of <zone> (after Ns)`, or `... still does not answer the challenge after Ns on
+  <nameserver> (<addresses>): the CA is told to validate anyway`, in which case the issuance goes on. When the NS
+  set cannot be read, the fixed 30 seconds apply as before. No configuration key.
+- The two challenge values of an order (the wildcard and the apex) are written to the record one after the other,
+  so that neither is lost when they are created at the same time.
+
+### Multi-core: the node certificate renewal retries transient failures for a few minutes
+
+- A renewal of a core's node certificate (its Raft TLS identity) that fails because the platform store or the CA
+  holder does not answer (rqlite `HTTP 503: leader not found`, no answer, a timeout, the CA holder or its gateway
+  answering 503, 502 or 504), as when a core starts while the rqlite leader or the CA holder restarts, is now tried
+  again after 30 s, 1, 2, 4 and 8 minutes (about 15 minutes in all), then at the usual 12-hour run. Before, the next
+  attempt came only with the 12-hour run, so a leader restarting at boot cost a whole renewal cycle. Each attempt
+  logs one line, at the level of the other renewal failures (info outside the warning window), naming when it is
+  tried again. A refusal by the CA holder (400, 401, 403, a ledger refusal), a CA holder of an earlier release
+  (404), its certificate refused by this core, an unusable answer or a local file problem is not retried before the
+  12-hour run, as before. No configuration change.
+
 ### Install wizard: the config file holds the floor, the other settings are set in the portal
 
-- **BREAKING (scripted installs):** `bin/init.js` (`pryvio/open-pryv.io init`) with an administration portal now
-  writes the config file's floor by default (`--files=floor`, answer key `files`): what the core needs before the
-  platform store answers (topology, listen ports, TLS, storages, secrets, cluster credentials, logs, the portal's
-  hosted site) and the values its first boot requires (`service.name`, `home`, `support`, `terms`, `eventTypes`,
-  `serial`, `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `auth.trustedApps`). It no longer writes
-  `access.defaultAuthUrl`, `oauth.consentUrl`, `service.account`, `service.assets.definitions`,
-  `http.trustedProxies`, `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail
-  service, and does not ask for them: they are set in the portal after setup (Platform configuration), where a
-  row of the platform store applies on every core. An answer given for one of them (file, environment, profile)
-  is still written; an empty value is no answer. `access.defaultAuthUrl` and `service.account` have no answer key
-  (derived from the auth UI address): in floor mode they come from the portal, or `--files=full` writes them.
-  Until they are set, `/reg/access` answers `authUrl: null` and `GET /oauth2/authorize`
-  answers `500`, as on any core without them. The profiles `production-dnsless` and `production-subdomains`
-  change accordingly; `dev` and `ci` keep the full file. To keep the previous file, pass `--files=full` (or the
-  answer key `files: full`; an answer key next to `--files` must say the same). The full file is imposed, and
-  `floor` refused, without a portal (`portal.mode: none`) and with a lockdown profile under which the portal
-  cannot write one of the settings left to it (the key read-only, or its capability, `config` or `oauthClients`,
-  not editable: `gitops`). An existing config file is never rewritten (init refuses unless `--force`).
-- The wizard asks for the portal before the settings of the platform store, and, in an interactive run, what the
-  file holds (`floor` by default). Its next steps end with "Continue in the portal": the portal address and the
-  settings left to it, with the values the answers suggest (for example `oauth.consentUrl` from the auth UI
-  address).
+- `bin/init.js` (`pryvio/open-pryv.io init`) can write the config file's floor (`--files=floor`, answer key
+  `files: floor`, env `PRYV_INIT_FILES`): what the core needs before the platform store answers (topology, listen
+  ports, TLS, storages, secrets, cluster credentials, logs, the portal's hosted site) and the values its first boot
+  requires (`service.name`, `home`, `support`, `terms`, `eventTypes`, `serial`, `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`, `auth.trustedApps`). The floor does not write `access.defaultAuthUrl`,
+  `oauth.consentUrl`, `service.account`, `service.assets.definitions`, `http.trustedProxies`, `cluster.apiWorkers`,
+  `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail service, and does not ask for them: they are set in
+  the portal after setup (Platform configuration), where a row of the platform store applies on every core. An
+  answer given for one of them (file, environment, profile) is still written; an empty value is no answer.
+  `access.defaultAuthUrl` and `service.account` have no answer key (derived from the auth UI address): with the
+  floor they come from the portal. Until they are set, `/reg/access` answers `authUrl: null` and
+  `GET /oauth2/authorize` answers `500`, as on any core without them.
+- **Scripted installs keep the complete file:** a `--non-interactive` run that gives no `files` answer (no
+  `--files`, no `files` key in the answers file, the environment or the profile) writes every setting, as before;
+  only an explicit `files: floor` writes the floor. An interactive run asks what the file holds, `floor` by
+  default when a portal is written. `files: full` (or `--files=full`) asks for the complete file explicitly; an
+  answer key next to `--files` must say the same, a profile's value gives way to `--files`.
+- **BREAKING (profiles `production-dnsless` and `production-subdomains`):** both now set `files: floor`, so
+  `init --profile=production-dnsless` or `--profile=production-subdomains` (with or without `--non-interactive`)
+  writes the floor instead of the complete file. To keep the complete file with these profiles, add `--files=full`
+  (or `files: full` in the answers file, or `PRYV_INIT_FILES=full`). `dev` and `ci` keep the full file.
+- The full file is imposed, and an explicit `floor` refused, without a portal (`portal.mode: none`) and with a
+  lockdown profile under which the portal cannot write one of the settings left to it (the key read-only, or its
+  capability, `config` or `oauthClients`, not editable: `gitops`); a profile's `files: floor` then gives way to
+  the full file. An existing config file is never rewritten (init refuses unless `--force`).
+- The wizard asks for the portal before the settings of the platform store. With the floor, its next steps end
+  with "Continue in the portal": the portal address and the settings left to it, with the values the answers
+  suggest (for example `oauth.consentUrl` from the auth UI address).
 - `GET /system/setup/checks`: new check `sign-in-pages`: `warn` when `access.defaultAuthUrl` or
   `oauth.consentUrl` is not set, `info` when only `service.account` is not, `ok` when all three are (a platform
   store row counts). An empty `oauth.consentUrl` is only `info` while no OAuth app is registered and client
@@ -39,6 +128,21 @@
   (`platform.configStore.localOnly`); under `platform.configStore.ignore: true` they apply as written. A missing
   `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
   hold it, and stays a warning on a core that ignores the store or pins the key.
+
+### `bin/bootstrap.js new-core` refuses a platform store without the values a joining core boots with
+
+- `new-core` now refuses to issue a bundle, before it mints a join token or writes anything, when the platform store
+  holds no row for a value the joining core's first boot requires: `service.name`, `home`, `support`, `terms`,
+  `eventTypes`, `auth.trustedApps`, and the pages of the mails that are on (`auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`), as the boot checks require them. The bundle and the join carry none of these
+  values and the install wizard writes nothing on a joining host, so such a core failed its first boot
+  ("Configuration is invalid") after its join, its single-use token spent. A row counts as the boot counts it (a
+  value the schema accepts and the boot check does not call missing). The message names the missing keys and how
+  to seed them from the first core's files: the portal's "Take over from the files" (Platform configuration), or
+  `node bin/platform-config.js seed` on that core. A store that cannot be read is refused too.
+  `--allow-unseeded-store` issues the bundle anyway, with a warning, for a new core whose own
+  `override-config.yml` sets these values. Not checked on a core that ignores the platform store
+  (`platform.configStore.ignore`). `reissue-cert` is unchanged: a core that already joined has its configuration.
 
 ### `POST /reg/access`: the `poll` URL has one slash before `access/`
 
@@ -407,6 +511,13 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   core where it was removed; **`auth.keyRootPrevious` can be
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
+
+### Portal: platform portal 0.18.0
+
+- The default platform portal is 0.18.0 (https://pryv.github.io/app-web-platform-portal/0.18.0/): the after-setup
+  checklist walks what a config file written as the floor leaves to the portal (sign-in pages, take over from the
+  files, identity, mail, this core, certificates, portal), from the setup checks of the core (`sign-in-pages` of
+  this release included), and the configuration key descriptions of this release. Contract 1, unchanged.
 
 ## 2.0.0-rc.114 - 2026-12-29
 

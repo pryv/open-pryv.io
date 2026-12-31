@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+### Let's Encrypt: revocation, account deactivation, narrower drops
+
+- `AcmeClient.deactivateAccount` (account URL, `status: deactivated`, a CA answer naming a deactivated account read
+  as done before) and `AcmeClient.revokeCertificate` (signed with the certificate key in JWK form through
+  acme-client's request helper `api.apiResourceRequest`, since its `revokeCertificate()` signs with an account; reason
+  1, `keyCompromise`; `alreadyRevoked` read as done before).
+- `acme/formerCertificates.ts`: reading the folder set aside (`readFormerCertificates`, key checked against the
+  certificate, `leftOut` entries), `servedFiles` (every `fullchain.pem` under `tlsDir`, and `http.ssl.certFile`),
+  `servedFileOf`, and `revocationVerdict` (expired first; refuses the live certificate of a hostname, one served,
+  one with no live certificate for its names, one compared with an unreadable stored one, one whose covering
+  hostname has no served file). `AcmeClient` returns the CA's text (`detail`) with an "already" answer; the
+  deactivated match is `status "deactivated"` / `has been deactivated` only.
+- `CertRenewer.ts`: `storedAcmeAccounts` (the distinct accounts of the account row, opened under the configured keys,
+  each with its directory); `atRestRowsReport` carries `accountUrl`; `atRestFix` names `drop --hostname` /
+  `--account-only`. `AcmeOrchestrator.directoryUrlFromConfig` (shared by `build` and the tool).
+- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings and `accountErasure.ledger.hmacKey`, through
+  `explicitKeyBytes`, keyed by their decoded bytes).
+- `dnsRecords.ts`: `caaAccountUris`, `caaBlocksLetsEncrypt(caa, accountUrls)` (null: not known, the CA name alone),
+  the stored account read from the account row's public part only when the set pins one (`storedAccountUrlsOf` in
+  `CertRenewer.ts`, the renewer's choice of entry; a read failure is logged and judged as not known). Tests
+  `[CAAP1]`-`[CAAP3]` (unit), `[DNSZ19]` (the routes, the account-change procedure), `[PLCF6]`.
+- Audit: `admin.cli.certificates.revoke` and `admin.cli.certificates.deactivate` in `adminOps.CLI_ACTS`.
+- Tests: the mock ACME server moved to `components/business/test/support/mockAcmeCa.js` (shared), with account
+  deactivation, revocation (by the certificate key or the ordering account, `alreadyRevoked`) and `issueDirect`;
+  `[ACMK4]`, `[ACMK5]` (acme-client against it), `[ACFC1]` to `[ACFC6]` (the verdict and the folder walk),
+  `[PLCF5]` (fingerprint on decoded bytes), `[DNCA1]` (the CAA `accounturi` recipe passes the record validation),
+  `[CRTC7]` to `[CRTC9]` (`drop --hostname`, `--account-only`, `status`), `[CRTV1]` to `[CRTV7]` (`retire` against
+  the mock server, from a child process).
+
+### Certificates: DNS-01 propagation wait on every nameserver
+
+- `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone
+  and each nameserver's addresses through the system resolver, then asks each nameserver directly for the TXT
+  value every 5 s, until each one answers it (one address per nameserver suffices) or 3 minutes; never throws.
+  The lookup is injectable (`systemLookup`, tested against UDP nameservers on 127.0.0.1). `PlatformDBDnsWriter`
+  takes an optional `waitForPropagation` that replaces its fixed `waitMs`; `AcmeOrchestrator.build` passes the
+  waiter for `dns.domain` (none without it).
+- `PlatformDBDnsWriter.create` / `remove` read and write the challenge record one at a time: acme-client creates
+  the challenges of an order (the wildcard and the apex, same `_acme-challenge` record) at the same time, and two
+  interleaved read-then-write could keep one value only; a lost value would now hold the wait to its end.
+
+### Docs: README license footers link the repository's LICENSE
+
+`just license` wrote `[BSD-3-Clause](LICENSE)` in every README footer, a link that points nowhere in a directory
+without its own `LICENSE` (it also rewrote a correct `../../LICENSE`). The footer now links the repository's
+`LICENSE` by its full URL (`.licenser.yml`), applied to the READMEs; `package.json` keeps the key order the tool
+sorts to, so a later run changes nothing.
+
 ### Dependency (development): glob 15.0.20
 
 The development tools' copies of `glob` (through `mocha`, `c8` / `test-exclude` and `source-licenser` / `globby`)
@@ -13,8 +61,9 @@ tree, and the CI shards.
 
 ### Install wizard floor: how `bin/init.js` decides what to write
 
-- `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files`, then an interactive choice, else
-  `floor`; `full` imposed through `forcedAnswer` when no portal is written or the lockdown profile refuses a
+- `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files` (file, env, then profile; a profile
+  value gives way to `--files` and to an imposed `full`), then an interactive choice (`floor` by default), else
+  `full` (`--non-interactive` with no answer); `full` imposed through `forcedAnswer` when no portal is written or the lockdown profile refuses a
   platform row of one of `PORTAL_PLATFORM_KEYS` (`platformKeyLockedBy`, `admin/lockdown.ts`: the key read-only,
   or the capability `config` or the key's own not editable, as the platform configuration routes check it).
   `askStored` skips a prompt for a setting of the platform store in floor mode (the default value, or the answer
@@ -30,7 +79,9 @@ tree, and the CI shards.
   `BOOT_REQUIRED_KEYS` and `platform.configStore` (`localSwitch.ts`), without reading the store.
 - Tests: `[INWF1]` to `[INWF6]` (init floor, full, given answers, imposed full, the interactive choice, the
   subdomains floor through check-config), `[CKSB1]`, `[CKSB2]` (check-config listing and notes), `[ADSIG]`,
-  `[ADSIP]` (the setup checks), `[LK1A]` (`platformKeyLockedBy`); `[INWZ6]`, `[INWZA]` run with `--files=full`.
+  `[ADSIP]` (the setup checks), `[LK1A]` (`platformKeyLockedBy`), `[INWF7]` (the non-interactive default
+  `full`, an explicit floor, the production profiles, an answers file without `portal.mode` and `files`);
+  `[INWZ6]`, `[INWZA]` run with `--files=full`.
 
 ### Dependencies: ws 8.23.4, js-yaml 4.3.3 and 3.15.3
 
@@ -339,6 +390,12 @@ change.
   (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
+
+### Portal default version 0.18.0
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.18.0 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow, and the portal address of the `[CKSB1]` and `[ADSIP]`
+  test inputs.
 
 ## 2.0.0-rc.114 - 2026-12-29
 

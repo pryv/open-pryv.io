@@ -112,6 +112,16 @@ interface NewCoreOpts {
    * that one. Null: not compared (this core has no Raft TLS).
    */
   trustedCaFile?: string | null;
+  /**
+   * The values a joining core requires at its first boot that the platform
+   * store does not give (`platformConfig/joinRequirements.ts`
+   * `unseededBootKeys`), read before a token is minted: a missing one
+   * refuses, as a store that cannot be read does, unless
+   * `allowUnseededStore`. Not given: not checked.
+   */
+  unseededBootKeys?: () => Promise<{ ignored: boolean; missing: string[] }>;
+  /** Issue the bundle although `unseededBootKeys` names a value or fails: the result's `unseededWarning` says what. */
+  allowUnseededStore?: boolean;
 }
 
 interface InitCaHolderOpts {
@@ -154,8 +164,10 @@ const OVERRIDE_HEADER_SUFFIX =
  * (`issuingCaProblem`: no CA in `caDir`, or not the CA this core's rqlited
  * trusts; the CA is created by `init-ca-holder` only), platform secrets the
  * joining core would refuse, a core id that already has a core-info row
- * unless `replace` is set, and a new core id that an account holds as its
- * name. `replace` revokes the earlier unused tokens for that id (not given
+ * unless `replace` is set, a new core id that an account holds as its
+ * name, and a platform store without a value a joining core requires at its
+ * first boot, or that cannot be read (`unseededBootKeys`, unless
+ * `allowUnseededStore`). `replace` revokes the earlier unused tokens for that id (not given
  * back on a rollback). Run as root, hands the CA directory to the server's
  * user (`handCaToServerUser`): its join route signs with it.
  *
@@ -193,7 +205,8 @@ async function newCore (opts: NewCoreOpts) {
   const {
     platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase,
     secrets, rqlite, coreId, ip, url = null, hosting = null, outPath, ttlMs,
-    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null, keepAccounts = false
+    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null, keepAccounts = false,
+    unseededBootKeys, allowUnseededStore = false
   } = opts;
   if (ttlMs != null && !(Number.isInteger(ttlMs) && ttlMs > 0)) {
     throw new Error('new-core: ttlMs must be a positive integer');
@@ -247,6 +260,9 @@ async function newCore (opts: NewCoreOpts) {
       'a new core under this id would receive their requests without their data. Choose another core id; or, when the new ' +
       'core holds their data (the same host, or a restore of it), pass --keep-accounts.');
   }
+  // The joining core's first boot takes its required values from the store's
+  // rows: without them it fails after its join, its token spent.
+  const unseededWarning = await unseededStoreProblem(unseededBootKeys, allowUnseededStore);
   const snapshot = previousInfo == null
     ? null
     : { info: previousInfo, record: await rows.getDnsRecord(coreId), lsc: await rows.getDnsRecord(LSC_SUBDOMAIN) };
@@ -293,7 +309,8 @@ async function newCore (opts: NewCoreOpts) {
       expiresAt: minted.expiresAt,
       joinUrl,
       caHandedTo,
-      removedAt
+      removedAt,
+      unseededWarning
     };
   } catch (err) {
     if (registered) {
@@ -308,6 +325,35 @@ async function newCore (opts: NewCoreOpts) {
     try { tokenStore.revokeJoin(minted.tokenId); } catch (_) { /* same */ }
     throw err;
   }
+}
+
+/**
+ * What `new-core` says of a platform store that lacks a value a joining core
+ * requires at its first boot (`unseededBootKeys`), or of a store it could not
+ * read: thrown unless `allow`, else returned (printed as a warning). Null when
+ * nothing is missing, or when nothing is checked.
+ */
+async function unseededStoreProblem (read: NewCoreOpts['unseededBootKeys'], allow: boolean): Promise<string | null> {
+  if (read == null) return null;
+  let problem: string | null;
+  try {
+    const { missing } = await read();
+    problem = missing.length === 0
+      ? null
+      : `the platform store holds no value for ${missing.join(', ')}, which a joining core requires at its first boot: ` +
+        'its bundle and its join carry none, so its boot would fail ("Configuration is invalid") once its join token is spent. ' +
+        'Seed them from this core\'s files first: in the administration portal, Platform configuration, "Take over from the ' +
+        'files"; or on this core, `node bin/platform-config.js seed`. See the prerequisites in SINGLE-TO-MULTIPLE.md.';
+  } catch (err) {
+    problem = 'the platform store could not be read to check the values a joining core requires at its first boot (' +
+      (err instanceof Error ? err.message : String(err)) + ').';
+  }
+  if (problem == null) return null;
+  if (!allow) {
+    throw new Error('new-core: ' + problem + ' To issue the bundle anyway (the new core\'s own override-config.yml sets ' +
+      'these values), pass --allow-unseeded-store.');
+  }
+  return problem;
 }
 
 /** Lifetime of a reissue token: the core it is for is down already, its operator at hand. */

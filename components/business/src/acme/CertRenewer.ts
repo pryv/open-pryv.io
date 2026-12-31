@@ -81,14 +81,15 @@ function openEnvelope (encoded: string, context: string, current: KeyPair, previ
   return null;
 }
 
-/** What the operator does about a row of `kind` (`certificate`, `ACME account`) that opens under neither at-rest key. */
-function atRestFix (kind: string): string {
+/** What the operator does about the row `row` of `kind` (`certificate`, `ACME account`) that opens under neither at-rest key. */
+function atRestFix (kind: string, row: string): string {
+  const hostname = row.startsWith('tls-cert/') ? row.slice('tls-cert/'.length) : null;
   return 'set letsEncrypt.atRestKeyPrevious to the key it was sealed under (the former letsEncrypt.atRestKey), the same on every ' +
     'core, and restart; if that key is lost or was exposed, remove the row with `node bin/certificates.js drop --yes' +
     (kind === 'certificate'
-      ? '` (with --account too when `node bin/certificates.js status` shows the ACME account row under neither key)'
-      : ' --account`') +
-    ' so that the certRenewer core issues afresh';
+      ? ` --hostname '${hostname}'\` (and the ACME account row with \`drop --yes --account-only\` too when \`node bin/certificates.js status\` ` +
+        'shows it under neither key) so that the certRenewer core issues afresh'
+      : ' --account-only` (the certificate rows are kept) so that the certRenewer core registers a new account at its next issuance');
 }
 
 /**
@@ -105,7 +106,7 @@ class AtRestKeyError extends Error {
     this.name = 'AtRestKeyError';
     this.row = row;
     this.kind = kind;
-    this.fix = atRestFix(kind);
+    this.fix = atRestFix(kind, row);
   }
 }
 
@@ -239,7 +240,7 @@ class CertRenewer {
       (kind === 'certificate'
         ? 'Its certificate is not written to disk on this core' + (this.#writer ? ', and not renewed,' : '') + ' while it stays.'
         : 'No certificate is issued while it stays.') +
-      ' Fix: ' + atRestFix(kind) + '. Nothing is removed automatically.');
+      ' Fix: ' + atRestFix(kind, row) + '. Nothing is removed automatically.');
     throw new AtRestKeyError(kind, row);
   }
 
@@ -642,16 +643,17 @@ class CertRenewer {
 }
 
 type RowState = 'current' | 'previous' | 'neither' | 'unreadable';
-export type AtRestRowReport = { row: string; part: string; state: RowState; detail?: string };
+export type AtRestRowReport = { row: string; part: string; state: RowState; detail?: string; accountUrl?: string };
 
 /**
  * Under which key each envelope of the certificate rows and the ACME account
  * row opens: `current` (`letsEncrypt.atRestKey`), `previous`
  * (`letsEncrypt.atRestKeyPrevious`), `neither`, or `unreadable` (not an
- * envelope this release reads; `detail` says why). Reads only; never a value.
+ * envelope this release reads; `detail` says why). Reads only; never a key.
  * `part`: `account` (the top-level account of an earlier release),
  * `directory <url>` (the account of an ACME directory) or `key` (a
- * certificate's private key).
+ * certificate's private key); an account part carries its `accountUrl`
+ * (the account URI a CAA record pins, RFC 8657).
  */
 async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'> & { listCertificates (): Promise<Array<{ hostname: string }>> }, { atRestKey, atRestKeyPrevious = null }: { atRestKey: Buffer; atRestKeyPrevious?: Buffer | null }): Promise<AtRestRowReport[]> {
   const current = keyPairOf(atRestKey);
@@ -667,10 +669,11 @@ async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'
   };
   const out: AtRestRowReport[] = [];
   const account = await platformDB.getAcmeAccount();
+  const urlOf = (entry: { accountUrl?: unknown } | null | undefined) => typeof entry?.accountUrl === 'string' && entry.accountUrl !== '' ? { accountUrl: entry.accountUrl } : {};
   if (account != null) {
-    if (account.accountKey) out.push({ row: ACME_ACCOUNT_ROW, part: 'account', ...stateOf(account.accountKey, ACCOUNT_CONTEXT) });
+    if (account.accountKey) out.push({ row: ACME_ACCOUNT_ROW, part: 'account', ...stateOf(account.accountKey, ACCOUNT_CONTEXT), ...urlOf(account) });
     for (const [url, entry] of Object.entries(account.directories ?? {})) {
-      out.push({ row: ACME_ACCOUNT_ROW, part: 'directory ' + url, ...stateOf(entry?.accountKey, directoryContext(url)) });
+      out.push({ row: ACME_ACCOUNT_ROW, part: 'directory ' + url, ...stateOf(entry?.accountKey, directoryContext(url)), ...urlOf(entry) });
     }
   }
   for (const { hostname } of await platformDB.listCertificates()) {
@@ -682,20 +685,80 @@ async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'
 }
 
 /**
+ * The URL of the stored ACME account of `directoryUrl` (the directory in
+ * use), as the renewer picks it: the directory's own entry, else the
+ * top-level account of an earlier release when it was created on that
+ * directory and no entry holds it yet. Empty when the row has none (no
+ * account registered yet for that directory). Reads the row's public part
+ * only (no key opened).
+ */
+function storedAccountUrlsOf (row: AccountRow | null, directoryUrl: string): string[] {
+  if (row == null) return [];
+  const own = row.directories?.[directoryUrl];
+  if (typeof own?.accountUrl === 'string' && own.accountUrl !== '') return [own.accountUrl];
+  if (typeof row.accountUrl !== 'string' || row.accountUrl === '' || !row.accountKey) return [];
+  const migrated = Object.values(row.directories ?? {}).some((e) => e?.accountUrl === row.accountUrl);
+  return !migrated && legacyAccountDirectory(row.accountUrl, directoryUrl) === directoryUrl ? [row.accountUrl] : [];
+}
+
+/** An ACME account of the account row, opened (`account`) or not (`problem`: why). */
+export type StoredAcmeAccount = { part: string; directoryUrl: string | null; accountUrl: string; account: AccountEntry | null; problem: string | null };
+
+/**
+ * The distinct ACME accounts of the account row, each with the directory it
+ * belongs to, opened under the configured keys: an entry per directory, and
+ * the top-level account of an earlier release unless an entry holds it (its
+ * directory judged as the renewer does, against `directoryUrl`, the
+ * directory in use). An account whose key opens under neither key, or whose
+ * directory cannot be told, comes with a `problem` and no key. Reads only.
+ */
+async function storedAcmeAccounts (platformDB: Pick<PlatformDB, 'getAcmeAccount'>, { atRestKey, atRestKeyPrevious = null, directoryUrl }: { atRestKey: Buffer; atRestKeyPrevious?: Buffer | null; directoryUrl: string }): Promise<StoredAcmeAccount[]> {
+  const row = await platformDB.getAcmeAccount();
+  if (row == null) return [];
+  const current = keyPairOf(atRestKey);
+  const previous = atRestKeyPrevious != null && !atRestKeyPrevious.equals(atRestKey) ? keyPairOf(atRestKeyPrevious) : null;
+  const open = (part: string, directory: string | null, entry: AccountEntry, context: string): StoredAcmeAccount => {
+    const base = { part, directoryUrl: directory, accountUrl: entry.accountUrl };
+    if (directory == null) return { ...base, account: null, problem: 'its ACME directory cannot be told from its URL' };
+    let opened: { plaintext: Buffer } | null;
+    try {
+      opened = typeof entry.accountKey === 'string' && entry.accountKey !== '' ? openEnvelope(entry.accountKey, context, current, previous) : null;
+    } catch (err) {
+      return { ...base, account: null, problem: 'unreadable: ' + (err instanceof Error ? err.message : String(err)) };
+    }
+    if (opened == null) return { ...base, account: null, problem: 'its key opens neither under letsEncrypt.atRestKey nor under letsEncrypt.atRestKeyPrevious' };
+    return { ...base, account: { accountKey: opened.plaintext.toString('utf8'), accountUrl: entry.accountUrl, email: entry.email }, problem: null };
+  };
+  const out: StoredAcmeAccount[] = [];
+  for (const [url, entry] of Object.entries(row.directories ?? {})) {
+    if (entry?.accountUrl) out.push(open('directory ' + url, url, entry, directoryContext(url)));
+  }
+  if (row.accountKey && row.accountUrl && !out.some((a) => a.accountUrl === row.accountUrl)) {
+    out.push(open('account', legacyAccountDirectory(row.accountUrl, directoryUrl), row, ACCOUNT_CONTEXT));
+  }
+  return out;
+}
+
+/**
  * Minimal DNS writer backed by PlatformDB's setDnsRecord / deleteDnsRecord
- * (multi-core with embedded DNS). After setDnsRecord, waits `waitMs`
- * (default 30 s) for the record to propagate before LE's geo-distributed
- * resolvers query it; an early test measured about 15 s needed.
+ * (multi-core with embedded DNS). After setDnsRecord, waits for the record
+ * to propagate before LE's geo-distributed resolvers query it: with
+ * `waitForPropagation` (see `dnsPropagation.ts`), until every nameserver of
+ * the zone answers it; otherwise `waitMs` (default 30 s; an early test
+ * measured about 15 s needed).
  */
 class PlatformDBDnsWriter {
   #platformDB: PlatformDB;
   #dnsServer: DnsServerLike | null;
   #waitMs: number;
-  constructor ({ platformDB, dnsServer = null, waitMs = 30000 }: { platformDB?: PlatformDB; dnsServer?: DnsServerLike | null; waitMs?: number }) {
+  #waitForPropagation: ((name: string, value: string) => Promise<unknown>) | null;
+  #queue: Promise<void> = Promise.resolve();
+  constructor ({ platformDB, dnsServer = null, waitMs = 30000, waitForPropagation = null }: { platformDB?: PlatformDB; dnsServer?: DnsServerLike | null; waitMs?: number; waitForPropagation?: ((name: string, value: string) => Promise<unknown>) | null }) {
     if (platformDB == null) throw new Error('PlatformDBDnsWriter: platformDB is required');
     this.#platformDB = platformDB;
     this.#dnsServer = dnsServer;
     this.#waitMs = waitMs;
+    this.#waitForPropagation = waitForPropagation;
   }
 
   /**
@@ -708,16 +771,26 @@ class PlatformDBDnsWriter {
    * we notify LE to validate. Without it, the record is only visible
    * after the next periodic refresh (default 30s), often causing LE to
    * time out on "No TXT records found".
+   *
+   * The challenges of one order are created at the same time (one per
+   * name): the read and the write of the record run one at a time, so that
+   * neither value is lost; the waits run side by side.
    */
   async create (name: string, value: string) {
-    const existing = await this.#platformDB.getDnsRecord(name);
-    const priorTxt = (existing && Array.isArray(existing.txt)) ? existing.txt : [];
-    const merged = priorTxt.includes(value) ? priorTxt : [...priorTxt, value];
-    await this.#platformDB.setDnsRecord(name, { ...(existing || {}), txt: merged });
-    if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
-      await this.#dnsServer.refreshFromPlatform();
+    await this.#oneAtATime(async () => {
+      const existing = await this.#platformDB.getDnsRecord(name);
+      const priorTxt = (existing && Array.isArray(existing.txt)) ? existing.txt : [];
+      const merged = priorTxt.includes(value) ? priorTxt : [...priorTxt, value];
+      await this.#platformDB.setDnsRecord(name, { ...(existing || {}), txt: merged });
+      if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
+        await this.#dnsServer.refreshFromPlatform();
+      }
+    });
+    if (this.#waitForPropagation != null) {
+      await this.#waitForPropagation(name, value);
+    } else if (this.#waitMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, this.#waitMs));
     }
-    if (this.#waitMs > 0) await new Promise(resolve => setTimeout(resolve, this.#waitMs));
   }
 
   /**
@@ -725,17 +798,29 @@ class PlatformDBDnsWriter {
    * left. Refreshes the DNS server like create(), without the wait.
    */
   async remove (name: string, value: string) {
-    const existing = await this.#platformDB.getDnsRecord(name);
-    if (!existing) return;
-    const txt = (existing.txt || []).filter((v: string) => v !== value);
-    if (txt.length === 0) {
-      await this.#platformDB.deleteDnsRecord(name);
-    } else {
-      await this.#platformDB.setDnsRecord(name, { ...existing, txt });
-    }
-    if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
-      await this.#dnsServer.refreshFromPlatform();
-    }
+    await this.#oneAtATime(async () => {
+      const existing = await this.#platformDB.getDnsRecord(name);
+      if (!existing) return;
+      const txt = (existing.txt || []).filter((v: string) => v !== value);
+      if (txt.length === 0) {
+        await this.#platformDB.deleteDnsRecord(name);
+      } else {
+        await this.#platformDB.setDnsRecord(name, { ...existing, txt });
+      }
+      if (this.#dnsServer && typeof this.#dnsServer.refreshFromPlatform === 'function') {
+        await this.#dnsServer.refreshFromPlatform();
+      }
+    });
+  }
+
+  /**
+   * Runs `work` after the read-and-write in progress on this writer, whatever
+   * its outcome: the queue never rejects (its failure goes to its own caller).
+   */
+  #oneAtATime (work: () => Promise<void>): Promise<void> {
+    const run = this.#queue.then(work);
+    this.#queue = run.catch(() => {});
+    return run;
   }
 }
 
@@ -761,4 +846,4 @@ function acmeChallengeName (_identifierValue: string): string {
   return '_acme-challenge';
 }
 
-export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport };
+export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport, storedAcmeAccounts, storedAccountUrlsOf };
