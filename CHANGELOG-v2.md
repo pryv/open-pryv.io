@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Certificates: DNS-01 waits for every nameserver of the zone
+
+- After writing the challenge record, the `certRenewer` core waits until **every** authoritative nameserver of
+  `dns.domain` (its NS set, each nameserver asked directly) answers the challenge value before the CA is told to
+  validate, at most 3 minutes, instead of a fixed 30 seconds. A CA that validated from a nameserver (another core)
+  whose DNS server had not yet read the record failed the first attempt. An issuance (and a forced renewal) can
+  take up to about 3 minutes longer when a nameserver lags. New log lines on the `certRenewer` core:
+  `DNS-01: waiting until ... answers the challenge on each nameserver of <zone> (...)`, then `... answers the
+  challenge on every nameserver of <zone> (after Ns)`, or `... still does not answer the challenge after Ns on
+  <nameserver> (<addresses>): the CA is told to validate anyway`, in which case the issuance goes on. When the NS
+  set cannot be read, the fixed 30 seconds apply as before. No configuration key.
+- The two challenge values of an order (the wildcard and the apex) are written to the record one after the other,
+  so that neither is lost when they are created at the same time.
+
 ### Install wizard: the config file holds the floor, the other settings are set in the portal
 
 - `bin/init.js` (`pryvio/open-pryv.io init`) can write the config file's floor (`--files=floor`, answer key

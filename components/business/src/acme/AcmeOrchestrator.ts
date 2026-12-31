@@ -35,6 +35,7 @@ const { CertRenewer, PlatformDBDnsWriter } = require('./CertRenewer.ts');
 const { FileMaterializer, runRotateScript } = require('./FileMaterializer.ts');
 const { deriveHostnames } = require('./deriveHostnames.ts');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('./certUtils.ts');
+const { propagationWaiterFor } = require('./dnsPropagation.ts');
 
 /** A row of the platform store under neither at-rest key (CertRenewer's `AtRestKeyError`, logged once there). */
 type AtRestKeyErrorLike = Error & { row?: string; kind?: string; fix?: string };
@@ -568,7 +569,7 @@ function build (opts: BuildOpts = {} as BuildOpts) {
     log
   });
 
-  const dnsWriter = new PlatformDBDnsWriter({ platformDB, dnsServer });
+  const dnsWriter = new PlatformDBDnsWriter({ platformDB, dnsServer, waitForPropagation: propagationWaiterFor(config, log) });
 
   return new AcmeOrchestrator({
     hostSpec,

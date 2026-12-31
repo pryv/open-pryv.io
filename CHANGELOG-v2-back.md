@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Certificates: DNS-01 propagation wait on every nameserver
+
+- `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone
+  and each nameserver's addresses through the system resolver, then asks each nameserver directly for the TXT
+  value every 5 s, until each one answers it (one address per nameserver suffices) or 3 minutes; never throws.
+  The lookup is injectable (`systemLookup`, tested against UDP nameservers on 127.0.0.1). `PlatformDBDnsWriter`
+  takes an optional `waitForPropagation` that replaces its fixed `waitMs`; `AcmeOrchestrator.build` passes the
+  waiter for `dns.domain` (none without it).
+- `PlatformDBDnsWriter.create` / `remove` read and write the challenge record one at a time: acme-client creates
+  the challenges of an order (the wildcard and the apex, same `_acme-challenge` record) at the same time, and two
+  interleaved read-then-write could keep one value only; a lost value would now hold the wait to its end.
+
 ### Docs: README license footers link the repository's LICENSE
 
 `just license` wrote `[BSD-3-Clause](LICENSE)` in every README footer, a link that points nowhere in a directory
