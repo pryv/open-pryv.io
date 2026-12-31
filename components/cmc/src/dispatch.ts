@@ -746,7 +746,16 @@ async function markFailed (
       // event in `:_cmc:_internal:retries` (unreachable by any API read path), and
       // `processRetryEvent` rebuilds its synthetic trigger from THAT snapshot,
       // never from storage. Order matters: the enqueue precedes this write.
-      await stampTriggerStatus(deps, userId, event.id, { status: 'failed', failure: { reason, detail: detail ?? null } });
+      try {
+        await stampTriggerStatus(deps, userId, event.id, { status: 'failed', failure: { reason, detail: detail ?? null } });
+      } catch (err: unknown) {
+        if (detail == null) throw err;
+        // The detail itself may be what the store refuses (text a peer sent,
+        // that PostgreSQL cannot hold): the trigger is settled without it, so
+        // it never stays without a status.
+        logWriteFailure(deps, 'cmc/dispatch: the failure detail could not be stored; the trigger is marked failed without it', err, { eventId: event.id, reason });
+        await stampTriggerStatus(deps, userId, event.id, { status: 'failed', failure: { reason, detail: null } });
+      }
       try { deps.notifyEventChanged?.(userId, event); } catch (_e) { /* best-effort */ }
     } catch (err: unknown) {
       logWriteFailure(deps, 'cmc/dispatch: failed to mark trigger as failed', err, { eventId: event.id, reason });

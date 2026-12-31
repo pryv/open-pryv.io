@@ -214,9 +214,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       } catch (err) {
         logger.warn('setup checks: the key-root envelopes row is not readable: ' + (err as Error).message);
       }
+      let oauthClients: number | null = null;
+      try {
+        const { listClients } = await import('oauth2/src/clientRegistry.ts');
+        oauthClients = (await listClients(storages.platformDB as unknown as Parameters<typeof listClients>[0])).length;
+      } catch (err) {
+        logger.warn('setup checks: the OAuth apps are not readable: ' + (err as Error).message);
+      }
       const { workerStoreDownSince } = await import('business/src/platformConfig/storeDownStart.ts');
       result.checks = setupChecks({
-        config, certificates, pendingMigrations, keyRootRow, keyRootDetail, envelopesRekeyOpen, storeDownStartSince: workerStoreDownSince(), now: Date.now()
+        config, certificates, pendingMigrations, keyRootRow, keyRootDetail, envelopesRekeyOpen, storeDownStartSince: workerStoreDownSince(), oauthClients, now: Date.now()
       });
     }));
 

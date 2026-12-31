@@ -22,6 +22,7 @@
  */
 
 import { webcrypto } from 'node:crypto';
+import { loneSurrogates } from 'utils';
 import {
   usablePublicJwkSet, importVerifyKey, keyMatchesAlg, verifyParams,
   CLIENT_ASSERTION_ALGS, EC_SIGNATURE_BYTES, type ClientPublicJwk,
@@ -235,6 +236,9 @@ export async function verifyClientAssertion (
 
   const jti = payload.jti;
   if (typeof jti !== 'string' || jti.length === 0 || jti.length > 256) fail('jti missing or out of bounds');
+  // A lone UTF-16 surrogate (a JSON escape) cannot be recorded as used: the
+  // replay store keys on valid Unicode text only.
+  if (loneSurrogates.hasLoneSurrogate(jti)) fail('jti is not valid Unicode text');
 
   const nowSec = Math.floor((opts.now ?? Date.now()) / 1000);
 

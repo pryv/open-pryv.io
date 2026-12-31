@@ -74,6 +74,15 @@ describe('[CQRY] Content-query conditions', () => {
       }
     });
 
+    it('[VL08] rejects a NUL character in string values', () => {
+      for (const v of ['\u0000', 'a\u0000b']) {
+        for (const c of [{ eq: v }, { neq: v }, { in: ['ok', v] }, { prefix: v }]) {
+          assert.throws(() => validateAndNormalizeConditions([{ path: 'a', ...c }], 'clientData'), /must not hold a NUL character/, JSON.stringify(c));
+        }
+      }
+      assert.strictEqual(validateAndNormalizeConditions([{ path: 'a', eq: 'a\u0001b' }], 'clientData').length, 1);
+    });
+
     it('[VL06] enforces limits', () => {
       const many = Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ path: 'a', eq: 1 }));
       assert.throws(() => validateAndNormalizeConditions(many, 'content'), /at most/);

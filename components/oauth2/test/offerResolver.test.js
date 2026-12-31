@@ -107,6 +107,26 @@ describe('[OAUTH-OFR] offer resolution', () => {
     });
   });
 
+  describe('[OAUTH-OFR-TEXT] an offer holding text that cannot be stored', () => {
+    it('[OFR-T1] a lone UTF-16 surrogate or a NUL in the offer → OfferResolveError (invalid_scope at the edge), its id and place named', async () => {
+      for (const [value, what] of [['Dr \ud800', 'a lone UTF-16 surrogate'], ['Dr \u0000', 'a NUL character']]) {
+        clearOfferCache();
+        const fetchFn = offerFetch(baseOffer({ content: { requesterMeta: { displayName: value } } }));
+        await assert.rejects(
+          resolveOffer({ offerName: 'study-T', capabilityUrl: CAP_URL, deps: { fetch: fetchFn } }),
+          (err) => {
+            assert.ok(err instanceof OfferResolveError, String(err));
+            assert.equal(err.cmcErrorId, 'cmc-handler-offer-read-failed');
+            assert.ok(err.message.includes('events[0].content.requesterMeta.displayName holds ' + what), err.message);
+            return true;
+          }
+        );
+      }
+      const ok = await resolveOffer({ offerName: 'study-T2', capabilityUrl: CAP_URL, deps: { fetch: offerFetch(baseOffer({ content: { requesterMeta: { displayName: 'Dr 😀' } } })) } });
+      assert.equal(ok.requesterMeta.displayName, 'Dr 😀');
+    });
+  });
+
   describe('[OAUTH-OFR-DUP] one level per stream', () => {
     it('[OFR-D1] an offer naming one stream twice (any spelling) is refused with a generic description', async () => {
       for (const permissions of [

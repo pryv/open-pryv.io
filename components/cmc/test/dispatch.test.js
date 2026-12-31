@@ -317,6 +317,29 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(r.status, 'failed');
       assert.equal(r.reason, 'cmc-handler-data-grant-create-failed');
     });
+
+    it('[CDFS1] a failure whose detail the store refuses is stamped again without it, so the trigger settles', async () => {
+      const mall = fakeMall();
+      const update = mall.events.update;
+      let refused = 0;
+      mall.events.update = async function (userId, params, ...rest) {
+        // Stands for PostgreSQL refusing text a peer sent (a NUL in jsonb).
+        if (params.content?.failure?.detail != null) { refused++; throw new Error('unsupported Unicode escape sequence'); }
+        return update.call(this, userId, params, ...rest);
+      };
+      const { fetch } = fakeFetch([{ status: 200, body: { events: [] } }]);
+      const r = await dispatch({
+        userId: 'u1',
+        event: { id: 'evt-accept', type: 'consent/accept-cmc', content: { capabilityUrl: 'https://Tok@example.com/' } },
+        deps: makeDeps({ mall, fetch }),
+      });
+      assert.equal(r.status, 'failed');
+      assert.equal(r.reason, 'cmc-capability-empty');
+      assert.equal(refused, 1);
+      const last = mall.calls.eventsUpdated[mall.calls.eventsUpdated.length - 1];
+      assert.equal(last.content.status, 'failed');
+      assert.deepEqual(last.content.failure, { reason: 'cmc-capability-empty', detail: null });
+    });
   });
 
   describe('[CMCDISP-INB] dispatch routes consent/accept-cmc on :_cmc:inbox → handleIncomingAccept', () => {

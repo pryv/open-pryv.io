@@ -3,7 +3,9 @@
 # wildcard certificate (production CA), generated secrets, this core as the
 # cluster CA holder, the published portal on admin.<domain>. Still asked (or given
 # by --config-from / PRYV_INIT_<KEY>): dnsdomain, publicip, db.engine, service.name
-# and the rest.
+# and the rest. The file holds the floor (files: floor, the default with a
+# portal): the other settings are set in the portal after setup; files: full
+# writes them here.
 dnsless: false
 cluster.mode: new
 secrets.autogenerate: true

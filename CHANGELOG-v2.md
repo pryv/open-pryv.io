@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+### Install wizard: the config file holds the floor, the other settings are set in the portal
+
+- **BREAKING (scripted installs):** `bin/init.js` (`pryvio/open-pryv.io init`) with an administration portal now
+  writes the config file's floor by default (`--files=floor`, answer key `files`): what the core needs before the
+  platform store answers (topology, listen ports, TLS, storages, secrets, cluster credentials, logs, the portal's
+  hosted site) and the values its first boot requires (`service.name`, `home`, `support`, `terms`, `eventTypes`,
+  `serial`, `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `auth.trustedApps`). It no longer writes
+  `access.defaultAuthUrl`, `oauth.consentUrl`, `service.account`, `service.assets.definitions`,
+  `http.trustedProxies`, `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail
+  service, and does not ask for them: they are set in the portal after setup (Platform configuration), where a
+  row of the platform store applies on every core. An answer given for one of them (file, environment, profile)
+  is still written; an empty value is no answer. `access.defaultAuthUrl` and `service.account` have no answer key
+  (derived from the auth UI address): in floor mode they come from the portal, or `--files=full` writes them.
+  Until they are set, `/reg/access` answers `authUrl: null` and `GET /oauth2/authorize`
+  answers `500`, as on any core without them. The profiles `production-dnsless` and `production-subdomains`
+  change accordingly; `dev` and `ci` keep the full file. To keep the previous file, pass `--files=full` (or the
+  answer key `files: full`; an answer key next to `--files` must say the same). The full file is imposed, and
+  `floor` refused, without a portal (`portal.mode: none`) and with a lockdown profile under which the portal
+  cannot write one of the settings left to it (the key read-only, or its capability, `config` or `oauthClients`,
+  not editable: `gitops`). An existing config file is never rewritten (init refuses unless `--force`).
+- The wizard asks for the portal before the settings of the platform store, and, in an interactive run, what the
+  file holds (`floor` by default). Its next steps end with "Continue in the portal": the portal address and the
+  settings left to it, with the values the answers suggest (for example `oauth.consentUrl` from the auth UI
+  address).
+- `GET /system/setup/checks`: new check `sign-in-pages`: `warn` when `access.defaultAuthUrl` or
+  `oauth.consentUrl` is not set, `info` when only `service.account` is not, `ok` when all three are (a platform
+  store row counts). An empty `oauth.consentUrl` is only `info` while no OAuth app is registered and client
+  metadata documents are off (an empty consent page also keeps OAuth authorization off). The check `portal` is
+  now `ok` when a portal is configured (it stays `info` without one).
+- `bin/check-config.js`: the lines of keys the platform store holds are listed by name (never their value), by
+  what a row does to them on a running core: replaced on every core (the line is the fallback), required at boot
+  (kept on the first core of a new platform, removable once the row exists), replaced by a row of this core,
+  merged by name (`hostedSites`: a row only adds sites of other names; `adapterRoutes`: a row gives the names and
+  paths, the upstream and limits stay in the files), this core's minimum, or pinned
+  (`platform.configStore.localOnly`); under `platform.configStore.ignore: true` they apply as written. A missing
+  `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
+  hold it, and stays a warning on a core that ignores the store or pins the key.
+
+### `POST /reg/access`: the `poll` URL has one slash before `access/`
+
+- When `service.register` was set without a trailing slash (for example `https://reg.example.com`), the `poll` URL of
+  a new access request lost its separator (`https://reg.example.comaccess/<key>`), and an app following it polled a
+  wrong host. Every base of the `poll` URL (`core.url`, the core URL derived on a multi-core platform without
+  `core.url`, `service.register`) now ends with exactly one slash before `reg/` or `access/`. No change for a
+  platform whose register URL already ends with `/`.
+
 ### `cmc.reachId`: the entry carries `state` and `delegable`
 
 - Added: the `entry` of `cmc.reachId` (`GET /{username}/cmc/reach/id`) now holds `state` (`active` or `ended`)
@@ -25,9 +71,12 @@
   these routes. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749 error, `400 { "error":
   "invalid_request", "error_description": "A parameter holds a lone UTF-16 surrogate, which is not valid Unicode
   text." }`.
-- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused as
-  already used. Such a `jti` was recorded in a way the replay check did not find again, so the same proof or
-  assertion was accepted more than once.
+- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused
+  with the reason `jti is not valid Unicode text` (`invalid_dpop_proof`, `invalid_client`); the replay store
+  refuses such a `jti` too, as a second line. Before, the platform store recorded the `jti` with U+FFFD in place
+  of the surrogate: the same proof or assertion used twice was refused the second time (no replay), but such a
+  `jti` was answered "already used" on its first use when another such `jti` of the same key or client (or one
+  holding U+FFFD at the same place) had been seen within its window.
 - Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
   access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
   was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.
@@ -40,6 +89,39 @@
   PostgreSQL an `in` with such a value answered `500`, and on both engines the other operators compared a
   replacement character instead (`neq` matched every event).
 - Values with valid surrogate pairs (emoji) are unchanged.
+- A NUL character (U+0000, the `\u0000` JSON escape, `%00` in a query string) is refused the same way, everywhere
+  a lone surrogate is: `400 invalid-parameters-format`, `Invalid parameters: <path> holds a NUL character
+  (U+0000), which cannot be stored.` (OAuth2: `invalid_request`, `A parameter holds a NUL character, which cannot
+  be stored.`), and in the `events.get` conditions. Before, on PostgreSQL such a value in event `content`,
+  `clientData` (value or key) or `description`, or a stream name, answered `500`; on SQLite it was stored. A value
+  already stored that way on SQLite is still returned by reads, and sending it back now gets `400`.
+- SSO: a sign-in whose identity provider gives a subject (`sub`) or an `email` holding a lone surrogate or a NUL
+  fails like any other refused sign-in (`#ssoError=sso-failed`): both key a unique-value row.
+
+### CMC: an answer from a peer holding a lone UTF-16 surrogate or a NUL is not used
+
+- Accepting an invite (`consent/accept-cmc`) whose offer, as the requester's server answers it behind the
+  capability URL, holds a lone UTF-16 surrogate or a NUL character anywhere (its origin stream,
+  `requesterMeta.appId` or `displayName`, the offer's id, an offered stream id, `requesterUserId`, any key), or
+  is nested more than 128 levels deep, now fails with `cmc-handler-offer-read-failed`; `failure.detail.message`
+  names the place, for example `events[0].content.requesterMeta.appId holds a lone UTF-16 surrogate, which is
+  not valid Unicode text`. Nothing is created: no data grant, no stream. Like the other unreadable offers, the
+  accept is retried by the retry loop. Refusing such an invite fails the same way. Before, on PostgreSQL the
+  accept failed with `cmc-handler-data-grant-create-failed` when the value reached the grant; on SQLite the data
+  grant could be created with it (for example a permission on such a stream id). An OAuth2 authorization naming
+  a registered offer that holds one answers `invalid_scope`.
+- The answer of a peer to a delivery (an accept, a refusal, a chat or system message, a revocation, the reads
+  and creates of the group-account and reach accesses, the account delegation calls) is read as no body when it
+  holds one, as an answer that does not parse already was: its status still decides the outcome. For example a
+  `4xx` answer to a delivered accept is recorded as `cmc-handler-delivery-rejected` with `detail.body: null`;
+  before, on PostgreSQL that failure could not be recorded on the trigger. The whole answer is judged: one
+  access holding such a value in a peer's `GET accesses` list (possible on a SQLite peer that stored it before
+  its own input check) makes that list unreadable, so group-account and reach mints through that grant answer
+  as unreachable until the value is gone.
+- The requester's check of the access granted to it (`access-info`, `cmc-incoming-accept-grant-unreadable`)
+  treats such an answer as unreadable, and retries.
+- A trigger whose failure detail the store refuses is now marked `failed` with `detail: null` instead of staying
+  without a status.
 
 ### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
 
