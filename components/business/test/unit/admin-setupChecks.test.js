@@ -148,7 +148,7 @@ describe('[ADSC] setup checks', function () {
     assert.equal(run({ 'portal:site': null, 'portal:url': null }).portal.status, 'info');
     const withSite = run({
       'portal:site': 'admin',
-      hostedSites: { admin: { proxy: 'https://pryv.github.io/app-web-platform-portal/0.17.1/' } },
+      hostedSites: { admin: { proxy: 'https://pryv.github.io/app-web-platform-portal/0.18.0/' } },
       'dnsLess:isActive': true,
       'dnsLess:publicUrl': 'https://core.example.invalid'
     }).portal;

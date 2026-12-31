@@ -4,28 +4,34 @@
 
 ### Install wizard: the config file holds the floor, the other settings are set in the portal
 
-- **BREAKING (scripted installs):** `bin/init.js` (`pryvio/open-pryv.io init`) with an administration portal now
-  writes the config file's floor by default (`--files=floor`, answer key `files`): what the core needs before the
-  platform store answers (topology, listen ports, TLS, storages, secrets, cluster credentials, logs, the portal's
-  hosted site) and the values its first boot requires (`service.name`, `home`, `support`, `terms`, `eventTypes`,
-  `serial`, `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `auth.trustedApps`). It no longer writes
-  `access.defaultAuthUrl`, `oauth.consentUrl`, `service.account`, `service.assets.definitions`,
-  `http.trustedProxies`, `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail
-  service, and does not ask for them: they are set in the portal after setup (Platform configuration), where a
-  row of the platform store applies on every core. An answer given for one of them (file, environment, profile)
-  is still written; an empty value is no answer. `access.defaultAuthUrl` and `service.account` have no answer key
-  (derived from the auth UI address): in floor mode they come from the portal, or `--files=full` writes them.
-  Until they are set, `/reg/access` answers `authUrl: null` and `GET /oauth2/authorize`
-  answers `500`, as on any core without them. The profiles `production-dnsless` and `production-subdomains`
-  change accordingly; `dev` and `ci` keep the full file. To keep the previous file, pass `--files=full` (or the
-  answer key `files: full`; an answer key next to `--files` must say the same). The full file is imposed, and
-  `floor` refused, without a portal (`portal.mode: none`) and with a lockdown profile under which the portal
-  cannot write one of the settings left to it (the key read-only, or its capability, `config` or `oauthClients`,
-  not editable: `gitops`). An existing config file is never rewritten (init refuses unless `--force`).
-- The wizard asks for the portal before the settings of the platform store, and, in an interactive run, what the
-  file holds (`floor` by default). Its next steps end with "Continue in the portal": the portal address and the
-  settings left to it, with the values the answers suggest (for example `oauth.consentUrl` from the auth UI
-  address).
+- `bin/init.js` (`pryvio/open-pryv.io init`) can write the config file's floor (`--files=floor`, answer key
+  `files: floor`, env `PRYV_INIT_FILES`): what the core needs before the platform store answers (topology, listen
+  ports, TLS, storages, secrets, cluster credentials, logs, the portal's hosted site) and the values its first boot
+  requires (`service.name`, `home`, `support`, `terms`, `eventTypes`, `serial`, `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`, `auth.trustedApps`). The floor does not write `access.defaultAuthUrl`,
+  `oauth.consentUrl`, `service.account`, `service.assets.definitions`, `http.trustedProxies`, `cluster.apiWorkers`,
+  `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail service, and does not ask for them: they are set in
+  the portal after setup (Platform configuration), where a row of the platform store applies on every core. An
+  answer given for one of them (file, environment, profile) is still written; an empty value is no answer.
+  `access.defaultAuthUrl` and `service.account` have no answer key (derived from the auth UI address): with the
+  floor they come from the portal. Until they are set, `/reg/access` answers `authUrl: null` and
+  `GET /oauth2/authorize` answers `500`, as on any core without them.
+- **Scripted installs keep the complete file:** a `--non-interactive` run that gives no `files` answer (no
+  `--files`, no `files` key in the answers file, the environment or the profile) writes every setting, as before;
+  only an explicit `files: floor` writes the floor. An interactive run asks what the file holds, `floor` by
+  default when a portal is written. `files: full` (or `--files=full`) asks for the complete file explicitly; an
+  answer key next to `--files` must say the same, a profile's value gives way to `--files`.
+- **BREAKING (profiles `production-dnsless` and `production-subdomains`):** both now set `files: floor`, so
+  `init --profile=production-dnsless` or `--profile=production-subdomains` (with or without `--non-interactive`)
+  writes the floor instead of the complete file. To keep the complete file with these profiles, add `--files=full`
+  (or `files: full` in the answers file, or `PRYV_INIT_FILES=full`). `dev` and `ci` keep the full file.
+- The full file is imposed, and an explicit `floor` refused, without a portal (`portal.mode: none`) and with a
+  lockdown profile under which the portal cannot write one of the settings left to it (the key read-only, or its
+  capability, `config` or `oauthClients`, not editable: `gitops`); a profile's `files: floor` then gives way to
+  the full file. An existing config file is never rewritten (init refuses unless `--force`).
+- The wizard asks for the portal before the settings of the platform store. With the floor, its next steps end
+  with "Continue in the portal": the portal address and the settings left to it, with the values the answers
+  suggest (for example `oauth.consentUrl` from the auth UI address).
 - `GET /system/setup/checks`: new check `sign-in-pages`: `warn` when `access.defaultAuthUrl` or
   `oauth.consentUrl` is not set, `info` when only `service.account` is not, `ok` when all three are (a platform
   store row counts). An empty `oauth.consentUrl` is only `info` while no OAuth app is registered and client
@@ -419,6 +425,13 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   core where it was removed; **`auth.keyRootPrevious` can be
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
+
+### Portal: platform portal 0.18.0
+
+- The default platform portal is 0.18.0 (https://pryv.github.io/app-web-platform-portal/0.18.0/): the after-setup
+  checklist walks what a config file written as the floor leaves to the portal (sign-in pages, take over from the
+  files, identity, mail, this core, certificates, portal), from the setup checks of the core (`sign-in-pages` of
+  this release included), and the configuration key descriptions of this release. Contract 1, unchanged.
 
 ## 2.0.0-rc.114 - 2026-12-29
 
