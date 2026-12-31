@@ -7,7 +7,9 @@
 The development tools' copies of `glob` (through `mocha`, `c8` / `test-exclude` and `source-licenser` / `globby`)
 move from 14.0.7 / 14.0.8 to 15.0.20 through the root `overrides`: GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v,
 GHSA-ph72-6qx5-m2gq (moderate) and GHSA-w4g8-mp59-hhc3 (low), ignore patterns bypassed. Nothing ships in the image.
-Checked: the unit suites under mocha, a `just test-cover` run, and `just license` walking the tree.
+`glob` is now a direct development dependency: `scripts/ci-test-shard` requires it, and relied until now on the copy
+npm happened to hoist. Checked: the unit suites under mocha, a `just test-cover` run, `just license` walking the
+tree, and the CI shards.
 
 ### Install wizard floor: how `bin/init.js` decides what to write
 

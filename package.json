@@ -81,6 +81,7 @@
     "cuid": "^2.1.8",
     "date-utils": "latest",
     "fs-extra": "^10.1.0",
+    "glob": "^15.0.20",
     "globals": "^16.0.0",
     "lodash": "^4.17.4",
     "mocha": "^11.7.6",
