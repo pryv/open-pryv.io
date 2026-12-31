@@ -51,6 +51,8 @@ export type SetupChecksInput = {
    * given: it did not, or it is checked.
    */
   storeDownStartSince?: number | null;
+  /** The OAuth apps registered on the platform, null when not readable; not given: not part of the check. */
+  oauthClients?: number | null;
   now: number;
 };
 
@@ -211,14 +213,19 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
     ? 'Closed: only the first administrator\'s account can be created, from this setup.'
     : 'Open: anyone can register before setup is finished.');
   const portal = portalUrl(config);
-  add('portal', 'info', 'Administration portal', portal != null
+  add('portal', portal != null ? 'ok' : 'info', 'Administration portal', portal != null
     ? `Configured at ${portal} (${cfg.portal.site != null ? `hosted site '${cfg.portal.site}'` : 'outside the platform, portal.url'}).`
     : 'No portal configured (portal.site and portal.url are null): this built-in page and the command line cover setup.');
   // --- sign-in pages: settings of the platform store a new install leaves to the portal --- //
   // (bin/init.js in floor mode writes none of them; a row or a file line sets them.)
+  // An empty consent page is also how OAuth authorization is kept off: with
+  // no OAuth app registered and no client metadata documents, that is info.
+  const oauthUnused = input.oauthClients === 0 && !['allowList', 'any'].includes(String(config.get('oauth:clientMetadataDocuments:mode')));
   const pages: Array<{ key: string; status: SetupCheckStatus; effect: string }> = [
     { key: 'access:defaultAuthUrl', status: 'warn', effect: 'access requests answer no sign-in page address (authUrl null), so apps cannot open the sign-in popup' },
-    { key: 'oauth:consentUrl', status: 'warn', effect: 'the OAuth authorization flow answers 500 (no consent page)' },
+    oauthUnused
+      ? { key: 'oauth:consentUrl', status: 'info', effect: 'the OAuth authorization flow is off (no OAuth app is registered yet; leave it empty to keep it off)' }
+      : { key: 'oauth:consentUrl', status: 'warn', effect: 'the OAuth authorization flow answers 500 (no consent page; leave it empty only to keep OAuth authorization off)' },
     { key: 'service:account', status: 'info', effect: 'the portal, the apps and the mails have no account app to link to' }
   ];
   const unset = pages.filter((p) => str(config.get(p.key)) == null);

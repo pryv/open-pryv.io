@@ -1262,6 +1262,11 @@ const bootReader = {
   walk(operatorConfig, []);
   found.sort();
   const list = (keys) => keys.join(', ');
+  // What a row does to the entries of a merged key (platformConfig/siteRows.ts, schema.ts).
+  const MERGED_NOTES = {
+    hostedSites: 'hostedSites: a row adds sites of other names; a site of this line stays as written here (a row site of the same name is not applied on this core)',
+    adapterRoutes: 'adapterRoutes: a row gives the names and paths of routes; their upstream and limits stay in this line'
+  };
   if (found.length > 0 && settings.ignore) {
     notes.push(`platform.configStore.ignore is true: this core reads no value from the platform store; the line(s) of keys it can hold apply as written: ${list(found)}.`);
   } else if (found.length > 0) {
@@ -1275,14 +1280,17 @@ const bootReader = {
       else if (BOOT_REQUIRED_KEYS.includes(key)) groups.required.push(key);
       else groups.platform.push(key);
     }
-    notes.push(`${found.length} line(s) of keys the platform store holds too (what a row does to each line on a running core: node bin/platform-config.js files-report):`);
-    if (groups.platform.length > 0) notes.push(`  a platform row replaces the line on every core that applies it (the line is the fallback): ${list(groups.platform)}`);
+    notes.push(`${found.length} key(s) set here that the platform store holds too (what a row does to each line on a running core: node bin/platform-config.js files-report):`);
+    if (groups.platform.length > 0) {
+      const named = groups.platform.map((k) => SCHEMA[k].perCore === true ? `${k} (a row of this core too)` : k);
+      notes.push(`  a platform row replaces the line on every core that applies it (the line is the fallback): ${list(named)}`);
+    }
     if (groups.required.length > 0) {
       notes.push('  required at boot, a platform row replaces the line: keep it on the first core of a new platform (no row yet); ' +
         `removable once the row exists: ${list(groups.required)}`);
     }
     if (groups.core.length > 0) notes.push(`  per core, a row of this core replaces the line: ${list(groups.core)}`);
-    if (groups.merged.length > 0) notes.push(`  merged by name with the rows (a row adds or changes an entry, the entries of the line stay): ${list(groups.merged)}`);
+    for (const key of groups.merged) notes.push(`  merged by name with the rows, ${MERGED_NOTES[key]}`);
     if (groups.minimum.length > 0) notes.push(`  this core's minimum (a row applies here only when stricter): ${list(groups.minimum)}`);
     if (groups.pinned.length > 0) notes.push(`  pinned to the files (platform.configStore.localOnly): no row applies on this core: ${list(groups.pinned)}`);
   }

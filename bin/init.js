@@ -76,6 +76,9 @@ const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: n
 // are set in the portal); `full`, every setting the wizard knows, as before.
 const FILES_MODES = ['floor', 'full'];
 let FILES_MODE = 'full';
+// The platform settings a floor file leaves to the portal (Platform
+// configuration): the portal must be able to write them on this core.
+const PORTAL_PLATFORM_KEYS = ['access.defaultAuthUrl', 'oauth.consentUrl', 'service.account', 'service.assets.definitions'];
 
 // Canned answer sets, one YAML file per profile (an implementer adds one by
 // dropping a file there). Same format as a --config-from file.
@@ -147,8 +150,8 @@ Options:
                         requires; the other settings (sign-in pages, OAuth consent
                         page, account app, mail, workers) are set in the portal
                         after setup. full: every setting the wizard knows, in this
-                        file. Without a portal, or with a lockdown profile that makes
-                        platform configuration keys read-only (gitops), full.
+                        file. Without a portal, or with a lockdown profile under
+                        which the portal cannot write these settings (gitops), full.
   -h, --help            Show this help and exit.
 
 The admin key scope (auth.adminAccessKeyScope): an interactive run asks
@@ -427,26 +430,32 @@ async function resolveAdminKeyScope (portalWritten) {
  * What the config file holds (`FILES_MODES`), from --files or the answer key
  * `files`, else asked (interactive) or `floor`. `full` is imposed, and a
  * `floor` answer refused, when no portal is written (nowhere to continue) or
- * when the lockdown profile makes platform configuration keys read-only (the
- * settings are then managed in the files, gitops).
+ * when the lockdown profile refuses a platform row of a setting the floor
+ * leaves to the portal (`PORTAL_PLATFORM_KEYS`, as the platform configuration
+ * routes refuse it: the settings are then managed in the files, gitops).
+ * An answer key next to --files must say the same.
  */
 async function resolveFilesMode (portalWritten, lockdownProfile) {
   const key = 'files';
-  const readonlyKeys = lockdownProfile?.block?.platformConfig?.readonly || [];
+  const { platformKeyLockedBy } = require('../components/business/src/admin/lockdown.ts');
+  const locked = lockdownProfile == null ? [] : PORTAL_PLATFORM_KEYS.filter(k => platformKeyLockedBy(lockdownProfile.block, k));
   let why = null;
   if (!portalWritten) why = 'no administration portal is written (portal.mode none): the settings go to this file';
-  else if (readonlyKeys.length > 0) why = `the lockdown profile ${lockdownProfile.name} makes platform configuration keys read-only: the settings go to this file`;
+  else if (locked.length > 0) why = `the lockdown profile ${lockdownProfile.name} refuses the portal a write of ${locked.join(', ')}: the settings go to this file`;
   const flag = OPTS.files != null ? String(OPTS.files).trim().toLowerCase() : null;
   if (flag != null && !FILES_MODES.includes(flag)) throw usageError(`init: invalid value "${OPTS.files}" for --files; expected ${FILES_MODES.join(' or ')}.`);
+  // Read before the flag decides, so an answer key next to it is never reported as unused.
+  const supplied = autoAnswer(key);
+  const answer = supplied === undefined || String(supplied).trim() === '' ? null : String(supplied).trim().toLowerCase();
+  if (answer != null && !FILES_MODES.includes(answer)) throw invalidAnswer(key, supplied, FILES_MODES.join(' or '));
+  if (flag != null && answer != null && answer !== flag) {
+    throw usageError(`init: --files=${flag}, but "${key}" (${envVarFor(key)}) is "${supplied}".`);
+  }
   if (why != null) {
     if (flag === 'floor') throw usageError(`init: --files=floor, but ${why}.`);
     return { mode: forcedAnswer(key, 'full', why, raw => raw === 'full'), why };
   }
   if (flag != null) return { mode: flag, why: null };
-  const supplied = autoAnswer(key);
-  if (supplied !== undefined && String(supplied).trim() !== '' && !FILES_MODES.includes(String(supplied).trim().toLowerCase())) {
-    throw invalidAnswer(key, supplied, FILES_MODES.join(' or '));
-  }
   if (supplied === undefined && !OPTS.nonInteractive) {
     console.log('  floor → this file holds what the core needs before the platform store answers; the sign-in');
     console.log('          pages, OAuth consent page, account app, mail and workers are set in the portal');
@@ -461,13 +470,17 @@ async function resolveFilesMode (portalWritten, lockdownProfile) {
  * env, profile) is still taken.
  */
 async function askStored (question, defaultValue, key) {
-  if (FILES_MODE === 'floor' && autoAnswer(key) === undefined) return defaultValue;
+  if (FILES_MODE === 'floor' && !answerGiven(key)) return defaultValue;
   return ask(question, defaultValue, key);
 }
 
-/** Whether a programmatic answer was given for `key` (in floor mode, such a setting is written). */
+/**
+ * Whether a programmatic answer was given for `key` (in floor mode, such a
+ * setting is written). An empty value is no answer.
+ */
 function answerGiven (key) {
-  return autoAnswer(key) !== undefined;
+  const v = autoAnswer(key);
+  return v !== undefined && String(v).trim() !== '';
 }
 
 /**
@@ -3632,8 +3645,10 @@ async function main () {
     console.log('Continue in the portal:');
     console.log(`  ${portalAddress}`);
     console.log('  This file holds what the core needs before the platform store answers. After the setup');
-    console.log('  (setup code, first administrator), the after-setup checklist leads to Platform configuration:');
-    console.log('    Sign-in pages and apps (setup check sign-in-pages):');
+    console.log('  (setup code, first administrator), open Platform configuration, section Sign-in pages and apps');
+    console.log('  (the setup check sign-in-pages tells what is missing; a portal with the after-setup checklist');
+    console.log('  lists it first, as Sign-in pages):');
+    console.log('    Sign-in pages and apps:');
     if (!consentUrlWritten) console.log(`      oauth.consentUrl            ${defaultConsentUrl}   (the OAuth authorization flow is off until set)`);
     console.log(`      access.defaultAuthUrl       ${authUiUrl}/auth   (the sign-in popup of apps has no address until set)`);
     console.log(`      service.account             ${authUiUrl}   (the account app the portal and the mails link to)`);

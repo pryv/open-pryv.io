@@ -133,5 +133,27 @@ describe('[ADSC] setup checks', function () {
     assert.equal(accountOnly.status, 'info');
     assert.doesNotMatch(accountOnly.detail, /defaultAuthUrl is not set/);
     assert.equal(run(pages)['sign-in-pages'].status, 'ok');
+    // An empty consent page also keeps OAuth authorization off: info while no OAuth app is registered.
+    const noConsent = { ...pages, 'oauth:consentUrl': '' };
+    assert.match(run(noConsent)['sign-in-pages'].detail, /leave it empty only to keep OAuth authorization off/);
+    const unused = run(noConsent, { oauthClients: 0 })['sign-in-pages'];
+    assert.equal(unused.status, 'info');
+    assert.match(unused.detail, /the OAuth authorization flow is off \(no OAuth app is registered yet; leave it empty to keep it off\)/);
+    assert.equal(run(noConsent, { oauthClients: 2 })['sign-in-pages'].status, 'warn');
+    assert.equal(run(noConsent, { oauthClients: null })['sign-in-pages'].status, 'warn', 'not readable: as before');
+    assert.equal(run({ ...noConsent, 'oauth:clientMetadataDocuments:mode': 'any' }, { oauthClients: 0 })['sign-in-pages'].status, 'warn', 'clients come from metadata documents');
+  });
+
+  it('[ADSIP] the portal check is ok when a portal is configured, info otherwise', () => {
+    assert.equal(run({ 'portal:site': null, 'portal:url': null }).portal.status, 'info');
+    const withSite = run({
+      'portal:site': 'admin',
+      hostedSites: { admin: { proxy: 'https://pryv.github.io/app-web-platform-portal/0.17.1/' } },
+      'dnsLess:isActive': true,
+      'dnsLess:publicUrl': 'https://core.example.invalid'
+    }).portal;
+    assert.equal(withSite.status, 'ok', withSite.detail);
+    assert.match(withSite.detail, /Configured at https:\/\/core\.example\.invalid\/admin\//);
+    assert.equal(run({ 'portal:site': null, 'portal:url': 'https://portal.example.invalid/' }).portal.status, 'ok');
   });
 });

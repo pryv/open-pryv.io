@@ -198,16 +198,21 @@ logs:
 hostedSites:
   admin:
     proxy: https://pryv.github.io/app-web-platform-portal/0.17.1/
+services:
+  email:
+    from:
+      name: Sender Name
 `);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     const out = res.stdout;
-    assert.match(out, /\d+ line\(s\) of keys the platform store holds too \(what a row does to each line on a running core: node bin\/platform-config\.js files-report\)/);
-    assert.match(out, /a platform row replaces the line on every core that applies it \(the line is the fallback\): access\.defaultAuthUrl, access\.logoHosts\n/);
+    assert.match(out, /\d+ key\(s\) set here that the platform store holds too \(what a row does to each line on a running core: node bin\/platform-config\.js files-report\)/);
+    assert.match(out, /a platform row replaces the line on every core that applies it \(the line is the fallback\): access\.defaultAuthUrl, access\.logoHosts, services\.email\.from\.name \(a row of this core too\)\n/);
     assert.match(out, /required at boot, a platform row replaces the line: keep it on the first core of a new platform \(no row yet\); removable once the row exists: auth\.passwordResetPageURL, auth\.trustedApps, service\.eventTypes, service\.home, service\.name, service\.support, service\.terms\n/);
     assert.match(out, /per core, a row of this core replaces the line: logs\.console\.level\n/);
-    assert.match(out, /merged by name with the rows \(a row adds or changes an entry, the entries of the line stay\): hostedSites\n/);
+    assert.match(out, /merged by name with the rows, hostedSites: a row adds sites of other names; a site of this line stays as written here \(a row site of the same name is not applied on this core\)\n/);
+    assert.doesNotMatch(out, /adapterRoutes:/, 'not set here');
     assert.match(out, /this core's minimum \(a row applies here only when stricter\): auth\.passwordComplexityMinLength\n/);
-    assert.doesNotMatch(out, /logos\.example\.com|: 12\b/, 'no value printed');
+    assert.doesNotMatch(out, /logos\.example\.com|: 12\b|Sender Name/, 'no value printed');
     assert.doesNotMatch(out, /service\.serial/, 'not a key of the platform store');
   });
 

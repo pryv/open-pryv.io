@@ -1214,7 +1214,7 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     assert.match(res.output, /Continue in the portal:\n {2}https:\/\/core\.example\.com\/admin\//);
     assert.match(res.output, /oauth\.consentUrl +https:\/\/account\.example\.com\/oauth2-authorize/);
     assert.match(res.output, /access\.defaultAuthUrl +https:\/\/account\.example\.com\/auth/);
-    assert.match(res.output, /setup check sign-in-pages/);
+    assert.match(res.output, /open Platform configuration, section Sign-in pages and apps\n {2}\(the setup check sign-in-pages tells what is missing; a portal with the after-setup checklist\n {2}lists it first, as Sign-in pages\):/);
     assert.match(res.output, /init --files=full writes these settings/);
     assert.doesNotMatch(res.output, /keys no prompt asked for/);
     const check = checkConfig(configDir);
@@ -1222,6 +1222,18 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     assert.doesNotMatch(check.output, /⚠ (access\.defaultAuthUrl|oauth\.consentUrl)/, 'no warning: the store may hold them');
     assert.match(check.output, /access\.defaultAuthUrl missing or unset .*Not set in the files: the platform store may hold it/);
     assert.match(check.output, /required at boot, a platform row replaces the line[^\n]*auth\.trustedApps/);
+  });
+
+  it('[INWF6] the floor of the first core of a new platform with subdomains passes check-config', () => {
+    const res = runWizard(configDir, [], DNS_ACTIVE_ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '') + 'cluster.mode: new\n');
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/);
+    const leaves = leafPaths(readConfig(configDir));
+    for (const key of MOVED) assert.ok(!leaves.includes(key), key + ' not written');
+    for (const key of ['dns.active', 'dns.domain', 'core.id']) assert.ok(leaves.includes(key), key + ' written');
+    const check = checkConfig(configDir);
+    assert.strictEqual(check.status, 0, check.output);
+    assert.doesNotMatch(check.output, /⚠ (access\.defaultAuthUrl|oauth\.consentUrl)/);
   });
 
   it('[INWF2] --files=full (or the answer key files) writes the previous file: the floor plus the settings left to the portal', () => {
@@ -1253,20 +1265,33 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     assert.strictEqual(config.cluster.apiWorkers, undefined);
     assert.doesNotMatch(res.output, /oauth\.consentUrl +https:\/\/account/, 'not listed for the portal');
     assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    // An empty value is no answer: the setting stays left to the portal.
+    const emptyDir = freshDir();
+    const empty = runWizard(emptyDir, [], ANSWERS + "oauth.consenturl: ''\n");
+    assert.strictEqual(empty.status, 0, empty.output);
+    assert.strictEqual(readConfig(emptyDir).oauth.consentUrl, undefined);
+    assert.match(empty.output, /oauth\.consentUrl +https:\/\/account\.example\.com\/oauth2-authorize/);
   });
 
-  it('[INWF4] without a portal, or with a lockdown profile that makes platform configuration keys read-only, the full file is imposed; floor and other values are refused', () => {
+  it('[INWF4] without a portal, or with a lockdown profile that refuses the portal a setting the floor leaves to it, the full file is imposed; floor and other values are refused', () => {
     let res = runWizard(configDir, [], ANSWERS + 'portal.mode: none\n');
     assert.strictEqual(res.status, 0, res.output);
     assert.match(res.output, /files: full \(no administration portal is written/);
     assert.strictEqual(readConfig(configDir).access.defaultAuthUrl, 'https://account.example.com/auth');
     res = runWizard(freshDir(), ['--lockdown-profile=gitops'], ANSWERS);
     assert.strictEqual(res.status, 0, res.output);
-    assert.match(res.output, /files: full \(the lockdown profile gitops makes platform configuration keys read-only/);
+    assert.match(res.output, /files: full \(the lockdown profile gitops refuses the portal a write of access\.defaultAuthUrl, oauth\.consentUrl, service\.account, service\.assets\.definitions: the settings go to this file\)/);
     res = runWizard(freshDir(), ['--lockdown-profile=dokku'], ANSWERS);
-    assert.match(res.output, /files: floor/, 'a profile with no read-only key leaves the floor');
+    assert.match(res.output, /files: floor/, 'a profile that locks none of these settings leaves the floor');
+    // An answer key next to --files that says the same is used, not reported as unused.
+    res = runWizard(freshDir(), ['--files=full'], ANSWERS + 'files: full\n');
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full/);
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
     for (const [args, answers, expected] of [
       [['--files=floor'], ANSWERS + 'portal.mode: none\n', /--files=floor, but no administration portal is written/],
+      [['--files=floor', '--lockdown-profile=gitops'], ANSWERS, /--files=floor, but the lockdown profile gitops refuses the portal a write of access\.defaultAuthUrl/],
+      [['--files=floor'], ANSWERS + 'files: full\n', /--files=floor, but "files" \(PRYV_INIT_FILES\) is "full"/],
       [[], ANSWERS + 'portal.mode: none\nfiles: floor\n', /"files" \(PRYV_INIT_FILES\) is "floor", but no administration portal/],
       [['--files=all'], ANSWERS, /invalid value "all" for --files; expected floor or full/],
       [[], ANSWERS + 'files: everything\n', /invalid value "everything" for "files"/],

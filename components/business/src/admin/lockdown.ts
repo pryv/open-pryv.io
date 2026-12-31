@@ -303,6 +303,22 @@ export function isPlatformConfigKeyReadonly (config: ConfigReader, key: string):
 }
 
 /**
+ * Whether a raw `admin.lockdown` block refuses a platform row of `key`
+ * through the API, as the platform configuration routes refuse it: the key
+ * read-only, or the capability `config` or the key's own capability not
+ * editable. An invalid block or a key the platform schema does not know
+ * counts as refused (a core does not boot with an invalid block).
+ */
+export function platformKeyLockedBy (raw: unknown, key: string): boolean {
+  const lockdown = parseLockdown(raw, PLATFORM_CONFIG_KEYS);
+  if (lockdown.report.problems.length > 0) return true;
+  if (!Object.prototype.hasOwnProperty.call(SCHEMA, key)) return true;
+  if (lockdown.readonlyKeys.has(key)) return true;
+  const editable = (capability: string) => NEVER_LOCKED_CAPABILITIES.has(capability) || !lockdown.capabilities.has(capability);
+  return !editable('config') || !editable(SCHEMA[key].capability);
+}
+
+/**
  * The refusal of a write of `capability` on this core, or null when it may
  * go on. For every admin write, inside `/system` (the lockdown step) and
  * outside it (the admin-key routes under `/reg`, account deletion by the
