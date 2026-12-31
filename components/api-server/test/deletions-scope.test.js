@@ -119,6 +119,44 @@ describe('[DLSC] event and stream deletion records', function () {
     assert.deepStrictEqual(out, ['1', '4']);
   });
 
+  // A record without streams at an id a caller can compute: to an access
+  // reading the whole store, only when it reads where the plugin keeps the
+  // events at such ids (the relationship record under the app scopes; the
+  // ledgers and keys in the hidden members stream, which no `*` read reaches).
+  it('[DLS8] a record without streams at a computable id passes only when its home stream is readable', async function () {
+    const C = require('cmc/src/constants.ts');
+    const { computableEventHomeStreamId } = require('business/src/accesses/computableEventIds.ts');
+    // As a real `*` read answers: every stream, the hidden ones included (the
+    // hidden regions are judged by the event reads, not by this method).
+    let readsApps = true;
+    const asked = [];
+    const access = {
+      isPersonal: () => false,
+      canGetEventsOnStream: async (streamId) => { asked.push(streamId); return streamId === C.NS_APPS ? readsApps : true; },
+      isStreamForbiddenForReading: async () => false,
+      isStreamWithin: async () => false,
+      getForcedStreamsGetEventsStreamIds: () => null
+    };
+    const ledgerIds = ['cmcml_x', 'cmcrh_x', 'cmcpk_v1', 'cmcrk_v1'];
+    for (const id of ledgerIds) assert.strictEqual(computableEventHomeStreamId(id), null, id);
+    assert.strictEqual(computableEventHomeStreamId('cmcrl_x'), C.NS_APPS);
+    assert.strictEqual(computableEventHomeStreamId(cuid()), null);
+    const records = [{ id: 'cmcrl_x' }, ...ledgerIds.map((id) => ({ id })), { id: 'random' }];
+    const run = async (options) => {
+      const out = [];
+      for await (const r of Readable.from(records).pipe(new ReadableDeletionsStream(access, options))) out.push(r.id);
+      return out;
+    };
+    assert.deepStrictEqual(await run({ keepRecordsWithoutStreams: true }), ['cmcrl_x', 'random']);
+    assert.deepStrictEqual(asked, [C.NS_APPS], 'only the record asks for its home stream');
+    // Kept out of the app scopes (an anchored access): the record is dropped too.
+    readsApps = false;
+    assert.deepStrictEqual(await run({ keepRecordsWithoutStreams: true }), ['random']);
+    // The personal access gets them all; an access not reading the whole store none.
+    assert.deepStrictEqual(await run({ keepRecordsWithoutStreams: true, keepComputableIdsWithoutStreams: true }), records.map((r) => r.id));
+    assert.deepStrictEqual(await run({}), []);
+  });
+
   // With streams kept on the record (keep-everything), a record is returned only
   // when the live event would be: one of its streams readable and none of them
   // withheld from the access.

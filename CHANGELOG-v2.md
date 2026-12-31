@@ -77,15 +77,18 @@
   given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
   403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
   key events) live in the hidden region and already answered 404; they are judged the same way.
-- **BREAKING for app and shared tokens that sync deletions** (`events.get` with `modifiedSince` and
-  `includeDeletions`, for instance the lib-js Monitor or an incremental backup run with a token reading the whole
-  store): a deletion record at such an id (the owner deleted the relationship record) is answered 404
-  `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
-  `events.get` lists for them. Such a token is no longer told that a relationship record was deleted: a copy it
-  keeps stays until it reads the records again. Before, an access reading the whole store got 200
-  `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
-  out of the CMC namespace), which told that the relationship had existed. Deletion records at random ids are
-  unchanged; the personal token gets them all.
+- **BREAKING for some tokens that sync deletions** (`events.get` with `modifiedSince` and `includeDeletions`, for
+  instance the lib-js Monitor or an incremental backup run with a token reading the whole store): a deletion record
+  at such an id (the owner deleted the relationship record) is given (200 `{ id, deleted }` from `events.getOne`, the
+  id in the deletions `events.get` lists) to the personal token, and to an access reading the whole store only when
+  it reads the app scopes (`:_cmc:apps`), where the records live, so it could have read the live one. Any other
+  access gets 404 `unknown-resource` and no entry: an access reading the whole store that is kept out of the CMC
+  namespace (an anchored OAuth session) is no longer told that a relationship record was deleted, and a copy it
+  keeps stays until it reads the records again. Before, every access reading the whole store got them, which told
+  such a session that the relationship had existed. The deletion records of the plugin's hidden events (ledgers,
+  keys) go to the personal token only. Deletion records at random ids are unchanged. An access that does not read
+  the whole store still gets no deletion record without streams, at any id, as before (only the `keep-everything`
+  deletion mode keeps streams on the records).
 - **BREAKING (status codes, for accesses that cannot read the stream)**: the CMC channel streams of a relationship
   (`<scope>:chats:<counterparty-slug>`, `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors`
   parents), whose ids a caller can compute too, now answer an access that cannot read them exactly as an absent

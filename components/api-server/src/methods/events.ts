@@ -31,7 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
-const { isComputableEventId, isComputableStreamId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
+const { isComputableEventId, isComputableStreamId, canLearnDeletionAtComputableId } = require('business/src/accesses/computableEventIds.ts') as typeof import('business/src/accesses/computableEventIds.ts');
 const { isHiddenStreamId, hiddenRegionOf, mayWriteHidden } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
@@ -352,8 +352,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // access: reading the whole store does not reach hidden account fields,
     // the emails container (for a non-personal access) nor the hidden regions
     // (for any access, the personal one included). A record without streams at
-    // an id a caller can compute goes to the personal access only (see
-    // events.getOne).
+    // an id a caller can compute goes to the personal access, and to an access
+    // reading the whole store that reads where the plugin keeps such events
+    // (see events.getOne).
     const personal = context.access.isPersonal();
     const wholeStore = await context.access.canReadWholeStore('local');
     if (!wholeStore && config.get('versioning:deletionMode') !== 'keep-everything') {
@@ -395,12 +396,14 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (event.streamIds == null) { // event might be deleted - limit result to deleted property
       // The deletions listing's rule: a record without streams is shown to an
       // access that reads the whole store only; to any other it is unknown.
-      // At an id a caller can compute, it is unknown to every access but the
-      // personal one: an access reading the whole store may still be kept out
-      // of where the live event was (a named-only or hidden region), and the
-      // record would tell that it existed.
+      // At an id a caller can compute, it is shown to the personal access, and
+      // to an access reading the whole store only when it reads where the
+      // plugin keeps the events at such ids: reading the whole store may still
+      // keep it out of where the live event was (a named-only or hidden
+      // region), and the record would tell that it existed.
       if (!context.access.isPersonal() &&
-          (isComputableEventId(params.id) || !(await context.access.canReadWholeStore('local')))) {
+          (!(await context.access.canReadWholeStore('local')) ||
+           (isComputableEventId(params.id) && !(await canLearnDeletionAtComputableId(context.access, params.id))))) {
         return next(errors.unknownResource('event', params.id));
       }
       context.auditRecordCount = 1; // disclosed one record's existence (breach-scope)
