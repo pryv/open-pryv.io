@@ -188,8 +188,8 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
     await assert.rejects(renewer.ensureAccount(), (err) => err.name === 'AtRestKeyError' && err.row === 'tls-acme-account');
     await assert.rejects(renewer.ensureAccount(), (err) => err.name === 'AtRestKeyError');
     assert.equal(lines.length, 2, lines.join('\n'));
-    assert.match(lines[0], /^\[acme\] ERROR: the certificate row tls-cert\/d\.test of the platform store opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: .*not renewed.*set letsEncrypt\.atRestKeyPrevious to the key it was sealed under.*node bin\/certificates\.js drop --yes` \(with --account too when .*status` shows the ACME account row under neither key\).*Nothing is removed automatically/);
-    assert.match(lines[1], /the ACME account row tls-acme-account .*No certificate is issued while it stays.*drop --yes --account/);
+    assert.match(lines[0], /^\[acme\] ERROR: the certificate row tls-cert\/d\.test of the platform store opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: .*not renewed.*set letsEncrypt\.atRestKeyPrevious to the key it was sealed under.*node bin\/certificates\.js drop --yes --hostname 'd\.test'` \(and the ACME account row with `drop --yes --account-only` too when .*status` shows it under neither key\).*Nothing is removed automatically/);
+    assert.match(lines[1], /the ACME account row tls-acme-account .*No certificate is issued while it stays.*drop --yes --account-only` \(the certificate rows are kept\)/);
     assert.ok(db._kv.has('tls-cert/d.test') && db._kv.has('tls-acme-account'), 'nothing removed');
     assert.deepEqual(db._calls, [], 'nothing written');
     for (const key of [current, previous, other]) assert.ok(!lines.join('\n').includes(key.toString('base64')));
@@ -403,7 +403,7 @@ describe('[ARKP] letsEncrypt.atRestKeyPrevious: the rotation of the at-rest key'
       }
       const renew = reminders.find((l) => /^ERROR: renew tick: /.test(l));
       assert.ok(renew != null, lines.join('\n'));
-      assert.match(renew, /the certificate row tls-cert\/q\.test still opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: no certificate is issued nor renewed for q\.test\. Fix: set letsEncrypt\.atRestKeyPrevious .*drop --yes` \(with --account too/);
+      assert.match(renew, /the certificate row tls-cert\/q\.test still opens neither under letsEncrypt\.atRestKey nor under letsEncrypt\.atRestKeyPrevious: no certificate is issued nor renewed for q\.test\. Fix: set letsEncrypt\.atRestKeyPrevious .*drop --yes --hostname 'q\.test'` \(and the ACME account row/);
       assert.ok(reminders.some((l) => /materialize tick: .*not written to this core's disk/.test(l)), lines.join('\n'));
       for (const key of [current, other]) assert.ok(!lines.join('\n').includes(key.toString('base64')));
     }

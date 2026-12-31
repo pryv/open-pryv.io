@@ -307,6 +307,15 @@ const DERIVED_EVENT_ID_PREFIXES: readonly string[] = Object.freeze([
   PSEUDONYM_KEY_ID_PREFIX,
   REACH_KEY_ID_PREFIX,
 ]);
+// Where the plugin keeps the events at those ids that a non-personal access
+// may read: the relationship record, on its scope stream under the app
+// scopes. A deletion record keeps no streams, so this is what tells who could
+// have read the live event (see computableEventIds.ts). The ledgers and the
+// keys live in the hidden members stream, which no access reads: they have no
+// entry, so their deletion records go to the personal access only.
+const DERIVED_EVENT_ID_HOMES: Readonly<Record<string, string>> = Object.freeze({
+  [RELATIONSHIP_RECORD_ID_PREFIX]: NS_APPS,
+});
 
 // --- Derived access names ---
 
@@ -620,6 +629,7 @@ export {
   PSEUDONYM_KEY_ID_PREFIX,
   REACH_KEY_ID_PREFIX,
   DERIVED_EVENT_ID_PREFIXES,
+  DERIVED_EVENT_ID_HOMES,
 
   // derived access names
   BACK_CHANNEL_ACCESS_NAME_PREFIX,

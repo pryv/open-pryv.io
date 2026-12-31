@@ -408,7 +408,9 @@ account id, the operating-system user and the core id; and one record in the cor
 each cut also in the account's own trail as `account.auditPruned`). An act whose record this process cannot write
 there is refused before it is done. Other tools of a core's shell record their acts in the same trail, among them
 `bin/certificates.js drop` (`admin.cli.certificates.delete`: the certificate and ACME account rows removed, never a
-key).
+key) and `bin/certificates.js retire` (`admin.cli.certificates.revoke`: the former certificates revoked at the CA,
+their serials, names and outcomes; `admin.cli.certificates.deactivate`: the ACME accounts deactivated, their URLs and
+outcomes; never a key).
 
 The platform trail of a core is kept until the operator sets `audit.platformTrail.retentionDays` (per core, in the
 configuration files only; null by default, else 30 to 36500 days). With a retention, the pass that follows the

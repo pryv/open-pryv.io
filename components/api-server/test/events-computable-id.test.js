@@ -132,6 +132,11 @@ describe('[CPID] events with a computable id: no existence answer to an access t
         assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       }
     }
+    // A member ledger event (hidden stream, no API path) the plugin deleted.
+    const CC = require('cmc/src/constants.ts');
+    ids.deletedLedger = CC.MEMBER_LEDGER_ID_PREFIX + 'cpid' + cuid();
+    const ledger = await mall.events.create(userId, { id: ids.deletedLedger, streamIds: [CC.NS_INTERNAL_MEMBERS], type: CC.ET_MEMBER_LEDGER, content: {} });
+    await mall.events.delete(userId, ledger);
 
     // `outsider` manages another stream and cannot read the scope; `starNone`
     // reads everything but the scope (`none` there); `wholeStore` reads the
@@ -142,6 +147,10 @@ describe('[CPID] events with a computable id: no existence answer to an access t
     await fixturesUser.access({ token: tokens.starNone, type: 'app', permissions: [{ streamId: '*', level: 'read' }, { streamId: APP_SCOPE, level: 'none' }] });
     tokens.wholeStore = cuid();
     await fixturesUser.access({ token: tokens.wholeStore, type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
+    // Reads the whole store but is anchored (an OAuth registry lineage): it
+    // reads nothing of the CMC namespace.
+    tokens.anchoredWholeStore = cuid();
+    await fixturesUser.access({ token: tokens.anchoredWholeStore, type: 'app', permissions: [{ streamId: '*', level: 'read' }], clientData: { oauth: { lineage: 'registry' } } });
     tokens.scopeReader = cuid();
     await fixturesUser.access({ token: tokens.scopeReader, type: 'app', permissions: [{ streamId: APP_SCOPE, level: 'contribute' }] });
   });
@@ -198,21 +207,28 @@ describe('[CPID] events with a computable id: no existence answer to an access t
     }
   });
 
-  it('[CPI5] a deleted record at a computable id is unknown to every access but the personal one', async function () {
-    // An access reading the whole store may be kept out of where the record
-    // lived: its deletion would tell that it existed.
-    const got = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens.wholeStore);
-    const missing = await coreRequest.get(eventPath(ids.absent)).set('Authorization', tokens.wholeStore);
+  it('[CPI5] a deleted record at a computable id is unknown to an access that could not read it live', async function () {
+    // An access reading the whole store may still be kept out of where the
+    // record lived (an anchored access reads nothing of the CMC namespace):
+    // its deletion would tell that it existed.
+    const got = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens.anchoredWholeStore);
+    const missing = await coreRequest.get(eventPath(ids.absent)).set('Authorization', tokens.anchoredWholeStore);
     assert.strictEqual(missing.status, 404, 'control: ' + JSON.stringify(missing.body));
     assert.deepStrictEqual(shapeOf(got, ids.deletedRecord), shapeOf(missing, ids.absent));
-    const personal = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens.personal);
-    assert.strictEqual(personal.status, 200, JSON.stringify(personal.body));
-    assert.strictEqual(personal.body.event?.id, ids.deletedRecord);
-    assert.ok(personal.body.event?.deleted != null, JSON.stringify(personal.body));
+    // The personal access, and an access reading the whole store that reads
+    // where the records are kept (it could read this one live), learn of it.
+    for (const who of ['personal', 'wholeStore']) {
+      const res = await coreRequest.get(eventPath(ids.deletedRecord)).set('Authorization', tokens[who]);
+      assert.strictEqual(res.status, 200, who + ': ' + JSON.stringify(res.body));
+      assert.strictEqual(res.body.event?.id, ids.deletedRecord, who);
+      assert.ok(res.body.event?.deleted != null, who + ': ' + JSON.stringify(res.body));
+    }
     // A deleted event with a random id: answered as before.
-    const random = await coreRequest.get(eventPath(ids.deletedRandom)).set('Authorization', tokens.wholeStore);
-    assert.strictEqual(random.status, 200, JSON.stringify(random.body));
-    assert.strictEqual(random.body.event?.id, ids.deletedRandom);
+    for (const who of ['wholeStore', 'anchoredWholeStore']) {
+      const random = await coreRequest.get(eventPath(ids.deletedRandom)).set('Authorization', tokens[who]);
+      assert.strictEqual(random.status, 200, who + ': ' + JSON.stringify(random.body));
+      assert.strictEqual(random.body.event?.id, ids.deletedRandom, who);
+    }
     // The deletions listing follows the same rule.
     const query = { modifiedSince: ids.beforeDeletions, includeDeletions: true, state: 'all' };
     const listed = async (token) => {
@@ -220,12 +236,23 @@ describe('[CPID] events with a computable id: no existence answer to an access t
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       return (res.body.eventDeletions ?? []).map((d) => d.id);
     };
-    const byWholeStore = await listed(tokens.wholeStore);
-    assert.ok(byWholeStore.includes(ids.deletedRandom), JSON.stringify(byWholeStore));
-    assert.ok(!byWholeStore.includes(ids.deletedRecord), JSON.stringify(byWholeStore));
-    const byPersonal = await listed(tokens.personal);
-    assert.ok(byPersonal.includes(ids.deletedRecord), JSON.stringify(byPersonal));
-    assert.ok(byPersonal.includes(ids.deletedRandom), JSON.stringify(byPersonal));
+    const byAnchored = await listed(tokens.anchoredWholeStore);
+    assert.ok(byAnchored.includes(ids.deletedRandom), JSON.stringify(byAnchored));
+    assert.ok(!byAnchored.includes(ids.deletedRecord), JSON.stringify(byAnchored));
+    for (const who of ['personal', 'wholeStore']) {
+      const byIt = await listed(tokens[who]);
+      assert.ok(byIt.includes(ids.deletedRecord), who + ': ' + JSON.stringify(byIt));
+      assert.ok(byIt.includes(ids.deletedRandom), who + ': ' + JSON.stringify(byIt));
+    }
+    // A deleted event of the hidden members stream (a ledger): no access but
+    // the personal one is told of it, a whole-store reader included.
+    for (const who of ['wholeStore', 'anchoredWholeStore']) {
+      const ledger = await coreRequest.get(eventPath(ids.deletedLedger)).set('Authorization', tokens[who]);
+      const absent = await coreRequest.get(eventPath(ids.absent)).set('Authorization', tokens[who]);
+      assert.deepStrictEqual(shapeOf(ledger, ids.deletedLedger), shapeOf(absent, ids.absent), who);
+      assert.ok(!(await listed(tokens[who])).includes(ids.deletedLedger), who);
+    }
+    assert.ok((await listed(tokens.personal)).includes(ids.deletedLedger), 'personal');
   });
 
   it('[CPI3] an access that reads the record gets the usual answers', async function () {
