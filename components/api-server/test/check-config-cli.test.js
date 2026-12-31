@@ -197,7 +197,7 @@ logs:
     level: warn
 hostedSites:
   admin:
-    proxy: https://pryv.github.io/app-web-platform-portal/0.17.1/
+    proxy: https://pryv.github.io/app-web-platform-portal/0.18.0/
 services:
   email:
     from:

@@ -350,6 +350,12 @@ change.
 - Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
   both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
 
+### Portal default version 0.18.0
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.18.0 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow, and the portal address of the `[CKSB1]` and `[ADSIP]`
+  test inputs.
+
 ## 2.0.0-rc.114 - 2026-12-29
 
 ### Node.js 24.24.0 (CI and image)
