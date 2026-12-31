@@ -1,6 +1,49 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.115 - 2026-12-31
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **`ws` 8.23.4** (the WebSocket transport of socket.io): fixes a denial of service through crafted frames that any
+  client can reach on a core serving socket.io. Update promptly.
+- **CMC, BREAKING (status codes and access names):** the ids a caller can compute (the relationship record, the
+  `<scope>:chats:<slug>` and `<scope>:collectors:<slug>` channel streams) answer an access that cannot read them as
+  absent ones: 404 `unknown-resource` or 400 `unknown-referenced-resource` where it was 403. `accesses.create`,
+  `accesses.update`, an accept's `accessName` and an access request's `cmcInvites[].accessName` refuse the names the
+  plugin gives a relationship's accesses (`cmc-back-channel-*`, `cmc:<x>:<y>@<z>`, `cmc-member:<x>:<y>@<z>`): 400
+  `cmc-reserved-access-name`, for every token. An app or shared token that syncs deletions no longer gets the
+  deletion records of relationship records it cannot read where the plugin keeps them.
+- **Input that cannot be stored as text:** a lone UTF-16 surrogate or a NUL character in any parameter of any call
+  (every transport, the `/reg` and `/system` routes, OAuth2) answers 400 `invalid-parameters-format` (OAuth2:
+  `invalid_request`). Before, PostgreSQL answered 500 and SQLite stored the value: values stored that way on SQLite
+  are still read, and a client that writes one back now gets 400.
+- **Event deletion records, opt-in retention:** `versioning.deletionRecords.retentionDays` (default 0, as before:
+  kept until the account is deleted). Above 0, a daily pass on each core removes older records; turning it on or
+  shortening it is a line of each core's files (a platform store row can only lengthen it: 409
+  `platform-config-lengthen-only`). Sync clients older than the retention must read their data again in full.
+- **PostgreSQL `storages.contentIndexes` (optional):** a deployment that declares paths rebuilds its indexes once at
+  the next start (about 5 to 7 s per million events and per declared path; the start waits). Upgrade every process
+  using the database together. To go back to an earlier release, remove the declaration first. Without a
+  declaration: no change.
+- **Install wizard, BREAKING (profiles `production-dnsless` and `production-subdomains`):** with an administration
+  portal they now write the config file's floor (`files: floor`); the settings left out are set in the portal after
+  setup. A `--non-interactive` run with no `files` answer keeps the complete file, as before; `--files=full` keeps it
+  with these profiles. `bin/check-config.js` lists the keys the platform store holds by what a row does to them.
+- **`bin/bootstrap.js new-core`** refuses to issue a bundle while the platform store holds no row for a value a
+  joining core boots with (seed it from the first core: the portal's "Take over from the files", or `node
+  bin/platform-config.js seed`); `--allow-unseeded-store` when the new core's own files set these values.
+- **Let's Encrypt:** the fingerprints of `letsEncrypt.atRestKey`, `letsEncrypt.atRestKeyPrevious` and
+  `accountErasure.ledger.hmacKey` are computed on the decoded key bytes: until every core runs this release, a core of
+  an earlier release shows another fingerprint for the same key (display only). The CAA guard of DNS writes refuses
+  (409 `dns-caa-blocks-certificates`) a `letsencrypt.org` record whose `accounturi` names another account than the
+  stored one; `bin/certificates.js status` prints the account URL a pin must name. After an exposure of the keys:
+  `SINGLE-TO-MULTIPLE.md`, "After an exposure" (`bin/certificates.js retire`).
+- **`POST /reg/access`:** the `poll` URL has one slash before `access/` whatever `service.register` ends with.
+- **Platform portal 0.18.0** is the default of the `hostedSites` row a setup writes.
+- No schema migration. Package changes: `ws` 8.23.4 and `js-yaml` 4.3.3 (and development tools). Pull the new image,
+  or check out the tag and run `npm install`.
 
 ### Let's Encrypt: after an exposure of the keys, revocation and account deactivation
 

@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.115 - 2026-12-31
 
 ### Let's Encrypt: revocation, account deactivation, narrower drops
 
