@@ -128,3 +128,13 @@ describe('[DNNM] DNS stored record normalisation', function () {
     assert.ok(validateDnsRecord(twoDots.subdomain, twoDots.records).length > 0);
   });
 });
+
+describe('[DNCA] CAA records pinned to an ACME account (RFC 8657 accounturi)', () => {
+  it('[DNCA1] the records of the documented recipe are valid at the bare domain; a value with a broken parameter is not', () => {
+    const value = 'letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/123456789';
+    const staging = 'letsencrypt.org; accounturi=https://acme-staging-v02.api.letsencrypt.org/acme/acct/987654';
+    const records = { caa: [{ flags: 0, tag: 'issue', value }, { flags: 0, tag: 'issuewild', value }, { flags: 0, tag: 'issue', value: staging }] };
+    assert.deepStrictEqual(validateDnsRecord('@', records), []);
+    assert.ok(validateDnsRecord('@', { caa: [{ flags: 0, tag: 'issue', value: 'letsencrypt.org; accounturi' }] }).length > 0, 'a parameter without a value');
+  });
+});

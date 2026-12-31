@@ -15,6 +15,35 @@
   `[RSPC6]` (SQLite: restored as it is, served by `events.get` / `streams.get`, updated with valid text, a NUL in the
   update refused at input, trashed and deleted), `components/api-server/test/restore-precheck.test.js`.
 
+### Let's Encrypt: revocation, account deactivation, narrower drops
+
+- `AcmeClient.deactivateAccount` (account URL, `status: deactivated`, a CA answer naming a deactivated account read
+  as done before) and `AcmeClient.revokeCertificate` (signed with the certificate key in JWK form through
+  acme-client's request helper `api.apiResourceRequest`, since its `revokeCertificate()` signs with an account; reason
+  1, `keyCompromise`; `alreadyRevoked` read as done before).
+- `acme/formerCertificates.ts`: reading the folder set aside (`readFormerCertificates`, key checked against the
+  certificate, `leftOut` entries), `servedFiles` (every `fullchain.pem` under `tlsDir`, and `http.ssl.certFile`),
+  `servedFileOf`, and `revocationVerdict` (expired first; refuses the live certificate of a hostname, one served,
+  one with no live certificate for its names, one compared with an unreadable stored one, one whose covering
+  hostname has no served file). `AcmeClient` returns the CA's text (`detail`) with an "already" answer; the
+  deactivated match is `status "deactivated"` / `has been deactivated` only.
+- `CertRenewer.ts`: `storedAcmeAccounts` (the distinct accounts of the account row, opened under the configured keys,
+  each with its directory); `atRestRowsReport` carries `accountUrl`; `atRestFix` names `drop --hostname` /
+  `--account-only`. `AcmeOrchestrator.directoryUrlFromConfig` (shared by `build` and the tool).
+- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings and `accountErasure.ledger.hmacKey`, through
+  `explicitKeyBytes`, keyed by their decoded bytes).
+- `dnsRecords.ts`: `caaAccountUris`, `caaBlocksLetsEncrypt(caa, accountUrls)` (null: not known, the CA name alone),
+  the stored account read from the account row's public part only when the set pins one (`storedAccountUrlsOf` in
+  `CertRenewer.ts`, the renewer's choice of entry; a read failure is logged and judged as not known). Tests
+  `[CAAP1]`-`[CAAP3]` (unit), `[DNSZ19]` (the routes, the account-change procedure), `[PLCF6]`.
+- Audit: `admin.cli.certificates.revoke` and `admin.cli.certificates.deactivate` in `adminOps.CLI_ACTS`.
+- Tests: the mock ACME server moved to `components/business/test/support/mockAcmeCa.js` (shared), with account
+  deactivation, revocation (by the certificate key or the ordering account, `alreadyRevoked`) and `issueDirect`;
+  `[ACMK4]`, `[ACMK5]` (acme-client against it), `[ACFC1]` to `[ACFC6]` (the verdict and the folder walk),
+  `[PLCF5]` (fingerprint on decoded bytes), `[DNCA1]` (the CAA `accounturi` recipe passes the record validation),
+  `[CRTC7]` to `[CRTC9]` (`drop --hostname`, `--account-only`, `status`), `[CRTV1]` to `[CRTV7]` (`retire` against
+  the mock server, from a child process).
+
 ### Certificates: DNS-01 propagation wait on every nameserver
 
 - `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone

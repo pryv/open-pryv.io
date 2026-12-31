@@ -7,9 +7,10 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 /**
- * Thin wrapper around `acme-client` for the two operations we actually
- * need: create an ACME account, issue / renew a cert. Stateless: no
- * PlatformDB, no file I/O, no scheduling.
+ * Thin wrapper around `acme-client` for the operations we need: create an
+ * ACME account (and update its contact), issue / renew a cert, and, after an
+ * exposure of the keys, deactivate an account and revoke a certificate.
+ * Stateless: no PlatformDB, no file I/O, no scheduling.
  *
  * Why wrap at all? `acme-client`'s API is small but we want:
  *   1. A stable input / output shape our renewer code can depend on
@@ -21,6 +22,7 @@ const require = createRequire(import.meta.url);
  *      parse validity dates from the PEM up front.
  */
 
+const { X509Certificate } = require('node:crypto');
 const { splitCertChain, parseValidity } = require('./certUtils.ts');
 
 const DIRECTORY_STAGING = 'https://acme-staging-v02.api.letsencrypt.org/directory';
@@ -32,9 +34,11 @@ type AcmeAuthz = { identifier: { value: string }; [k: string]: unknown };
 type ChallengeFn = (authz: AcmeAuthz, challenge: AcmeChallenge, keyAuthorization: string) => Promise<unknown>;
 type AcmeClientInstance = {
   createAccount: (opts: { termsOfServiceAgreed: boolean; contact?: string[] }) => Promise<unknown>;
-  updateAccount: (opts: { contact: string[] }) => Promise<unknown>;
+  updateAccount: (opts: { contact?: string[]; status?: string }) => Promise<unknown>;
   getAccountUrl: () => string;
   auto: (opts: { csr: Buffer | string; challengePriority: string[]; challengeCreateFn: ChallengeFn; challengeRemoveFn: ChallengeFn }) => Promise<string>;
+  /** acme-client's request helper: a request to a directory resource, signed with the JWK of the client's key when `includeJwsKid` is false. */
+  api?: { apiResourceRequest: (resource: string, payload: Record<string, unknown>, validStatusCodes: number[], opts: { includeJwsKid: boolean }) => Promise<unknown> };
 };
 type AcmeLibLike = {
   crypto: {
@@ -98,6 +102,72 @@ async function updateAccountContact ({ account, email, directoryUrl, acmeLib }: 
   });
   await client.updateAccount({ contact: email ? ['mailto:' + email] : [] });
   return { email: email || null };
+}
+
+/** The revocation reason `keyCompromise` (RFC 5280 section 5.3.1), sent with a revocation. */
+const REASON_KEY_COMPROMISE = 1;
+
+function messageOf (err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Deactivate an ACME account (RFC 8555 section 7.3.6): the CA then refuses
+ * every request signed with its key. The certificates it issued stay valid
+ * (see `revokeCertificate`). `already`: the CA answered that the account was
+ * deactivated before (a run done again), with its text (`detail`), so that a
+ * wrong reading shows. Throws on any other refusal.
+ *
+ * @param opts.account       - { accountKey, accountUrl } of an account of `directoryUrl`
+ * @param [opts.directoryUrl] - default: LE production
+ * @param [opts.acmeLib]      - default: require('acme-client'); injectable for tests
+ */
+async function deactivateAccount ({ account, directoryUrl, acmeLib }: { account?: AcmeAccountLike; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean; detail?: string }> {
+  if (!account || !account.accountKey || !account.accountUrl) {
+    throw new Error('AcmeClient.deactivateAccount: account {accountKey, accountUrl} is required');
+  }
+  const lib = acmeLib || require('acme-client');
+  const client = new lib.Client({ directoryUrl: directoryUrl || DIRECTORY_PRODUCTION, accountKey: account.accountKey, accountUrl: account.accountUrl });
+  let answer: { status?: unknown } | null;
+  try {
+    answer = await client.updateAccount({ status: 'deactivated' }) as { status?: unknown } | null;
+  } catch (err) {
+    // A CA refuses a request signed by a deactivated account, saying so (Let's Encrypt: `has status "deactivated"`).
+    const detail = messageOf(err);
+    if (/status\W{0,3}deactivated|has been deactivated/i.test(detail)) return { already: true, detail };
+    throw err;
+  }
+  if (answer?.status !== 'deactivated') throw new Error('the CA answered the account status ' + JSON.stringify(answer?.status ?? null) + ', not "deactivated"');
+  return { already: false };
+}
+
+/**
+ * Revoke a certificate (RFC 8555 section 7.6), the request signed with the
+ * certificate's own private key (JWK in the protected header, no account), so
+ * that it needs no ACME account and proves possession of the key: the form a
+ * CA expects for `keyCompromise`, the reason sent. `already`: the CA answered
+ * that it was revoked before (its text in `detail`). Throws on any other refusal.
+ *
+ * @param opts.certPem       - the certificate (PEM; a bundle is judged on its first certificate)
+ * @param opts.keyPem        - its private key (PEM)
+ * @param [opts.directoryUrl] - the directory it was issued from; default: LE production
+ * @param [opts.acmeLib]      - default: require('acme-client'); injectable for tests
+ */
+async function revokeCertificate ({ certPem, keyPem, directoryUrl, acmeLib }: { certPem?: string; keyPem?: string; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}): Promise<{ already: boolean; detail?: string }> {
+  if (!certPem || !keyPem) throw new Error('AcmeClient.revokeCertificate: certPem and keyPem are required');
+  const der: Buffer = new X509Certificate(splitCertChain(certPem).leafPem).raw;
+  const lib = acmeLib || require('acme-client');
+  const client = new lib.Client({ directoryUrl: directoryUrl || DIRECTORY_PRODUCTION, accountKey: keyPem });
+  // acme-client's revokeCertificate() signs with an account (kid): the request signed with the certificate key goes through its request helper.
+  if (typeof client.api?.apiResourceRequest !== 'function') throw new Error('AcmeClient.revokeCertificate: this acme-client has no request helper');
+  try {
+    await client.api.apiResourceRequest('revokeCert', { certificate: der.toString('base64url'), reason: REASON_KEY_COMPROMISE }, [200], { includeJwsKid: false });
+  } catch (err) {
+    const detail = messageOf(err);
+    if (/alreadyRevoked|already revoked/i.test(detail)) return { already: true, detail };
+    throw err;
+  }
+  return { already: false };
 }
 
 /**
@@ -176,4 +246,4 @@ async function issueCert (opts: {
   };
 }
 
-export { DIRECTORY_STAGING, DIRECTORY_PRODUCTION, createAccount, updateAccountContact, issueCert };
+export { DIRECTORY_STAGING, DIRECTORY_PRODUCTION, createAccount, updateAccountContact, deactivateAccount, revokeCertificate, issueCert };

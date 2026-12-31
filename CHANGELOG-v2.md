@@ -22,6 +22,63 @@
   row holding such text, the rows after it not imported, with the warning `Audit import failed for user ...`, as
   before) and the series.
 
+### Let's Encrypt: after an exposure of the keys, revocation and account deactivation
+
+Operators: the exposure procedure of `letsEncrypt.atRestKey` ("After an exposure" in SINGLE-TO-MULTIPLE.md) no
+longer needs an ACME client of your own.
+
+- New: `node bin/certificates.js retire --account` lists the ACME accounts of the platform store's account row (URL
+  and directory); `retire --account <url> [--account <url>...] --yes` deactivates the accounts named, each at its
+  directory (RFC 8555, section 7.3.6): the CA then refuses every request signed with its key, for good. A bare
+  `--account` with `--yes` is refused, and so is a URL that is not in the row, so that a later run cannot deactivate
+  the account registered since. Run it before `drop --account` removes the only stored copy of that key, while the
+  at-rest key in effect opens it (or with `--config` pointing to a configuration that holds the key it is sealed
+  under), and go on only once it reports every account deactivated. The certificates it issued stay valid, and the
+  `certRenewer` core cannot issue with a deactivated account: remove the account row afterwards.
+- New: `node bin/certificates.js retire --certificates <folder> [--yes]` revokes the former certificates copied aside
+  (`fullchain.pem` + `privkey.pem`, in the folder or one subfolder per hostname as under `letsEncrypt.tlsDir`),
+  reason `keyCompromise`, each request signed with the certificate's own private key (no ACME account needed), at
+  the ACME directory in use. Run it last, once every core serves the new certificate. It refuses, and does
+  nothing at all, when a certificate of the folder is the one stored as live for its hostname, one this core serves
+  (any `fullchain.pem` under `letsEncrypt.tlsDir`, read from the server's root when relative, and
+  `http.ssl.certFile`; a configured file that exists but cannot be read refuses too), one whose stored hostname has
+  no served file on this core, or one whose names have no
+  certificate row yet (the new issuance has not happened), and when a folder's files cannot be used; an expired
+  certificate, and an entry of the folder without `fullchain.pem`, are left out and listed.
+- Both: without `--yes` they print what they would do (account URLs; serials, names, end of validity) and do nothing
+  (exit code 2). Each act is printed and recorded in the core's platform trail (new audit method ids
+  `admin.cli.certificates.revoke`, `admin.cli.certificates.deactivate`: serials, names, account URLs, outcomes,
+  never a key); the tool is refused before any act when it cannot write that record. A refusal of the CA is reported
+  and the other acts done (exit code 1); a second run reports what is already revoked or deactivated, with the CA's
+  text (printed and recorded). Exit code 3 when the record could not be written (it wins over 1).
+- New: `drop --yes --hostname <name>` removes one certificate row, and `drop --yes --account-only` the ACME account
+  row alone (the certificate rows are kept, so every core keeps serving while a new account is registered at the
+  next issuance). The fix logged for a row that opens under neither key now names these forms.
+- `bin/certificates.js status` also prints the URL of each stored ACME account (the account URI a CAA record pins;
+  `accountUrl` on the account rows in `--json`) and the fingerprint of `letsEncrypt.atRestKey` and
+  `letsEncrypt.atRestKeyPrevious` (`fingerprints` in `--json`).
+- Changed: the fingerprint of `letsEncrypt.atRestKey` and `letsEncrypt.atRestKeyPrevious` (`secretFingerprints` of
+  `GET /system/admin/cores`, the portal's drift view, `status`) is computed on the decoded key bytes, so two spellings
+  of one key (base64 and base64url, with or without padding) show the same value. **Upgrade note:** until every core
+  runs this release, a core of an earlier release shows another fingerprint for the same key.
+- Changed: the CAA guard of DNS writes (`dns-caa-blocks-certificates`, `POST /system/admin/dns/records` and
+  `/reg/records`) judges ACME account pins (RFC 8657 `accounturi`): a `letsencrypt.org` record allows the renewal
+  only when it pins no account or pins the stored account of the directory in use (a record with an empty
+  `accounturi`, or with more than one, allows no account); a set none of whose records
+  allows it (for `issue`, or for `issuewild`) answers 409 as before, its message and `data` naming the pinned URLs
+  (`pinned`) and the stored one (`accounts`), and `acknowledge: ["caa-blocks-certificates"]` still passes it. While
+  no account is stored for that directory (before the first issuance, after `drop --account`), the CA name alone is
+  judged, as before, so the account-change procedure (the first issuance with the new account registers it) keeps
+  working.
+- Changed: the fingerprint of `accountErasure.ledger.hmacKey` (`secretFingerprints`) is computed on the bytes the
+  ledger decodes (base64 of 32 bytes, with or without padding, surrounding spaces ignored); a value that does not
+  decode is fingerprinted as written. **Upgrade note:** until every core runs this release, a core of an earlier
+  release shows another fingerprint for the same key.
+- Docs: SINGLE-TO-MULTIPLE.md "After an exposure" uses the new commands (deactivate the account before the rows are
+  removed, revoke last), and a new section "Pinning issuance to the platform's ACME account (CAA `accounturi`)"
+  (RFC 8657): the records, and what to change when the account changes (the first issuance with a new account fails
+  on the former pin but registers the account).
+
 ### Certificates: DNS-01 waits for every nameserver of the zone
 
 - After writing the challenge record, the `certRenewer` core waits until **every** authoritative nameserver of
@@ -226,15 +283,18 @@
   given scope. An access that reads the record gets the same answers as before. The other events (random ids) keep
   403 `forbidden` for an event the access cannot read. The plugin's other derived ids (member and reach ledgers,
   key events) live in the hidden region and already answered 404; they are judged the same way.
-- **BREAKING for app and shared tokens that sync deletions** (`events.get` with `modifiedSince` and
-  `includeDeletions`, for instance the lib-js Monitor or an incremental backup run with a token reading the whole
-  store): a deletion record at such an id (the owner deleted the relationship record) is answered 404
-  `unknown-resource` by `events.getOne` to every access but the personal one, and left out of the deletions
-  `events.get` lists for them. Such a token is no longer told that a relationship record was deleted: a copy it
-  keeps stays until it reads the records again. Before, an access reading the whole store got 200
-  `{ id, deleted }` and the id in the listing, also when it could not read the live record (an OAuth session kept
-  out of the CMC namespace), which told that the relationship had existed. Deletion records at random ids are
-  unchanged; the personal token gets them all.
+- **BREAKING for some tokens that sync deletions** (`events.get` with `modifiedSince` and `includeDeletions`, for
+  instance the lib-js Monitor or an incremental backup run with a token reading the whole store): a deletion record
+  at such an id (the owner deleted the relationship record) is given (200 `{ id, deleted }` from `events.getOne`, the
+  id in the deletions `events.get` lists) to the personal token, and to an access reading the whole store only when
+  it reads the app scopes (`:_cmc:apps`), where the records live, so it could have read the live one. Any other
+  access gets 404 `unknown-resource` and no entry: an access reading the whole store that is kept out of the CMC
+  namespace (an anchored OAuth session) is no longer told that a relationship record was deleted, and a copy it
+  keeps stays until it reads the records again. Before, every access reading the whole store got them, which told
+  such a session that the relationship had existed. The deletion records of the plugin's hidden events (ledgers,
+  keys) go to the personal token only. Deletion records at random ids are unchanged. An access that does not read
+  the whole store still gets no deletion record without streams, at any id, as before (only the `keep-everything`
+  deletion mode keeps streams on the records).
 - **BREAKING (status codes, for accesses that cannot read the stream)**: the CMC channel streams of a relationship
   (`<scope>:chats:<counterparty-slug>`, `<scope>:collectors:<counterparty-slug>` and their `chats` / `collectors`
   parents), whose ids a caller can compute too, now answer an access that cannot read them exactly as an absent

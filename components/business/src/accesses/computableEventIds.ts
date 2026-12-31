@@ -22,10 +22,12 @@
  */
 import {
   DERIVED_EVENT_ID_PREFIXES as CMC_DERIVED_EVENT_ID_PREFIXES,
+  DERIVED_EVENT_ID_HOMES as CMC_DERIVED_EVENT_ID_HOMES,
   isCmcStreamId,
   isAppNestedPluginStream as isCmcChannelStreamId,
   canonicalLocalStreamId,
 } from 'cmc/src/constants.ts';
+import { isHiddenStreamId } from '../streams/hiddenRegions.ts';
 
 const COMPUTABLE_EVENT_ID_PREFIXES: readonly string[] = Object.freeze([
   ...CMC_DERIVED_EVENT_ID_PREFIXES,
@@ -35,6 +37,37 @@ const COMPUTABLE_EVENT_ID_PREFIXES: readonly string[] = Object.freeze([
 function isComputableEventId (id: unknown): boolean {
   if (typeof id !== 'string') return false;
   return COMPUTABLE_EVENT_ID_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
+/**
+ * The stream under which the plugin keeps the event at a computable id, for
+ * the ids a non-personal access may read; null for any other id (a random
+ * one, or one kept in a hidden stream).
+ */
+function computableEventHomeStreamId (id: unknown): string | null {
+  if (typeof id !== 'string') return null;
+  const prefix = COMPUTABLE_EVENT_ID_PREFIXES.find((p) => id.startsWith(p));
+  return prefix == null ? null : (CMC_DERIVED_EVENT_ID_HOMES[prefix] ?? null);
+}
+
+/**
+ * Whether an access that reads the whole store may learn that the event at a
+ * computable id was deleted (its deletion record keeps no streams): only when
+ * it reads where the plugin keeps such events, so it could have read the live
+ * one. An anchored access reads nothing of the CMC namespace, which
+ * `canGetEventsOnStream` judges. A hidden stream is read by no access, but
+ * `canGetEventsOnStream` does not judge the hidden regions (the event reads
+ * do): an id kept there (the CMC ledgers and keys, which have no home entry)
+ * is never learnt this way. The caller has checked that the access reads the
+ * whole store.
+ */
+async function canLearnDeletionAtComputableId (
+  access: { canGetEventsOnStream: (streamId: string, storeId: string) => Promise<boolean> | boolean },
+  id: unknown
+): Promise<boolean> {
+  const home = computableEventHomeStreamId(id);
+  if (home == null || isHiddenStreamId(home)) return false;
+  return await access.canGetEventsOnStream(home, 'local');
 }
 
 /**
@@ -61,4 +94,4 @@ function computableStreamParentId (id: unknown): string | null {
   return cut > 0 ? canonical.slice(0, cut) : null;
 }
 
-export { isComputableEventId, COMPUTABLE_EVENT_ID_PREFIXES, isComputableStreamId, computableStreamParentId };
+export { isComputableEventId, COMPUTABLE_EVENT_ID_PREFIXES, computableEventHomeStreamId, canLearnDeletionAtComputableId, isComputableStreamId, computableStreamParentId };
