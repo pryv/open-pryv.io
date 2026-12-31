@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Install wizard floor: how `bin/init.js` decides what to write
+
+- `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files`, then an interactive choice, else
+  `floor`; `full` imposed through `forcedAnswer` when no portal is written or the lockdown profile refuses a
+  platform row of one of `PORTAL_PLATFORM_KEYS` (`platformKeyLockedBy`, `admin/lockdown.ts`: the key read-only,
+  or the capability `config` or the key's own not editable, as the platform configuration routes check it).
+  `askStored` skips a prompt for a setting of the platform store in floor mode (the default value, or the answer
+  given); `answerGiven` (a non-empty answer) decides whether such a setting is written. The portal
+  step moved before the defaulted fields; its trusted-app entry is still added after `auth.trustedApps`.
+- The full file is unchanged: the snapshots `profile-dev`, `profile-ci` and `default-dnsless-before-portal` are
+  the same; `profile-production-*` lose the keys left to the portal.
+- `setupChecks` (`business/src/admin/setupChecks.ts`): the `sign-in-pages` check reads the effective
+  configuration, platform store rows included, and the count of registered OAuth apps (`oauthClients`, read by
+  `system.setup.getChecks` with `listClients`).
+- `bin/check-config.js`: `unsetStoreSetting` routes the three page messages to a note or a warning; the
+  store-backed listing walks the operator layers against `SCHEMA` / `CORE_SCHEMA` (`platformConfig/schema.ts`),
+  `BOOT_REQUIRED_KEYS` and `platform.configStore` (`localSwitch.ts`), without reading the store.
+- Tests: `[INWF1]` to `[INWF6]` (init floor, full, given answers, imposed full, the interactive choice, the
+  subdomains floor through check-config), `[CKSB1]`, `[CKSB2]` (check-config listing and notes), `[ADSIG]`,
+  `[ADSIP]` (the setup checks), `[LK1A]` (`platformKeyLockedBy`); `[INWZ6]`, `[INWZA]` run with `--files=full`.
+
+### Dependencies: ws 8.23.4, js-yaml 4.3.3 and 3.15.3
+
+- **`ws` 8.23.1 to 8.23.4** (root `overrides` floor raised to `^8.23.4`): GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525 (high, denial of service through crafted WebSocket frames or compressed
+  payloads). **Reachable:** `ws` is the WebSocket transport of the socket.io server (`engine.io`), which any client
+  can open on a core that serves socket.io. Update promptly.
+- **`js-yaml` 4.3.2 to 4.3.3** (`boiler` floor raised to `^4.3.3`) and **3.15.2 to 3.15.3** (through `charlatan`, a
+  development dependency): GHSA-2xrw-5p2q-h55j (high, resource consumption on crafted YAML). Not reachable by API
+  callers: the core parses YAML only from its own configuration files, a join bundle from its CA holder and the
+  operator's command-line tools.
+
 ### Input check for lone UTF-16 surrogates: where it sits
 
 - `utils.loneSurrogates` (`components/utils/src/loneSurrogates.ts`): `inputProblem(value, { maxDepth,

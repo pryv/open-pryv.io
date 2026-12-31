@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   describeLockdown, lockdownView, withoutHiddenCapabilities, parseLockdown, readLockdown,
-  capabilityState, isPlatformConfigKeyReadonly, NEVER_LOCKED_CAPABILITIES, lockdownRefusal, lockdownKeyRefusal,
+  capabilityState, isPlatformConfigKeyReadonly, platformKeyLockedBy, NEVER_LOCKED_CAPABILITIES, lockdownRefusal, lockdownKeyRefusal,
   LOCKABLE_PERMISSIONS, lockdownPermissionRefusal
 } from '../../src/admin/lockdown.ts';
 import { runLockdownBoot, LOCKDOWN_HASH_PREFIX } from '../../src/admin/lockdownBoot.ts';
@@ -209,6 +209,21 @@ describe('[ADLK] admin lockdown', function () {
       assert.equal(isPlatformConfigKeyReadonly(c, key), true);
       assert.equal(isPlatformConfigKeyReadonly(c, key + 'x'), false);
       assert.equal(isPlatformConfigKeyReadonly(config(undefined), key), false);
+    });
+
+    it('[LK1A] platformKeyLockedBy: a key is refused when listed read-only, or when the capability config or its own is not editable', function () {
+      const sign = ['access.defaultAuthUrl', 'service.account', 'service.assets.definitions'];
+      for (const key of [...sign, 'oauth.consentUrl']) {
+        assert.equal(platformKeyLockedBy(undefined, key), false, key);
+        assert.equal(platformKeyLockedBy({ capabilities: { config: 'readonly' } }, key), true, key);
+        assert.equal(platformKeyLockedBy({ platformConfig: { readonly: [key] } }, key), true, key);
+        assert.equal(platformKeyLockedBy({ platformConfig: { readonly: ['service.name'] } }, key), false, key + ': another key read-only');
+        assert.equal(platformKeyLockedBy({ capabilities: { dns: 'hidden', certs: 'hidden', bootstrap: 'hidden' } }, key), false, key + ': other capabilities');
+      }
+      assert.equal(platformKeyLockedBy({ capabilities: { oauthClients: 'hidden' } }, 'oauth.consentUrl'), true);
+      for (const key of sign) assert.equal(platformKeyLockedBy({ capabilities: { oauthClients: 'hidden' } }, key), false, key);
+      assert.equal(platformKeyLockedBy({ capabilities: { nope: 'hidden' } }, 'service.account'), true, 'an invalid block counts as refused');
+      assert.equal(platformKeyLockedBy(undefined, 'no.such.key'), true, 'an unknown key counts as refused');
     });
   });
 
