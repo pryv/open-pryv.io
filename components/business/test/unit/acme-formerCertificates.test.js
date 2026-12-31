@@ -48,7 +48,9 @@ describe('[ACFC] former certificates: the folder, what is served, the verdict', 
     const file = servedFileOf(tlsDir, hostname);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, issued.certPem + issued.chainPem);
-    return { served: servedFiles(tlsDir, certFile), servedFileOf: (h) => servedFileOf(tlsDir, h) };
+    const read = servedFiles(tlsDir, certFile);
+    assert.deepEqual(read.problems, []);
+    return { served: read.files, servedFileOf: (h) => servedFileOf(tlsDir, h) };
   }
   const readOne = (issued) => {
     writePair(path.join(work, 'former', 'x'), issued);
@@ -131,5 +133,33 @@ describe('[ACFC] former certificates: the folder, what is served, the verdict', 
     writePair(wrongKey, issued, ca.issueDirect({ names: ['g.test'] }).keyPem);
     assert.match(readFormerCertificates(wrongKey).problems[0], /privkey\.pem is not the key of the certificate/);
     assert.match(readFormerCertificates(path.join(work, 'none')).problems[0], /not a folder/);
+  });
+
+  it('[ACFC7] what is served: a symbolic link to a folder of tlsDir is followed; a certFile that does not exist is not served, one that cannot be read is a problem', () => {
+    const issued = ca.issueDirect({ names: ['h.test'] });
+    const real = path.join(work, 'elsewhere', 'h.test');
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, 'fullchain.pem'), issued.certPem);
+    const tlsDir = path.join(work, 'tls');
+    fs.mkdirSync(tlsDir);
+    fs.symlinkSync(real, path.join(tlsDir, 'h.test'));
+    const linked = servedFiles(tlsDir, path.join(work, 'no-such-cert.pem'));
+    assert.deepEqual(linked.problems, [], 'a missing certFile serves nothing, no problem');
+    assert.deepEqual(linked.files.map((f) => f.path), [path.join(tlsDir, 'h.test', 'fullchain.pem')]);
+    const former = readOne(issued);
+    assert.match(revocationVerdict(former, [{ hostname: 'h.test', certPem: ca.issueDirect({ names: ['h.test'] }).certPem }], { served: linked.files, servedFileOf: (h) => servedFileOf(tlsDir, h) }).reason,
+      /this core still serves it/, 'served through the link');
+    const folderAsFile = path.join(work, 'ssl-folder');
+    fs.mkdirSync(folderAsFile);
+    const unreadable = servedFiles(tlsDir, folderAsFile);
+    assert.equal(unreadable.problems.length, 1);
+    assert.match(unreadable.problems[0], /cannot read http\.ssl\.certFile .*ssl-folder \(EISDIR\): what this core serves cannot be told/);
+  });
+
+  it('[ACFC8] no served file for a covering hostname: the refusal says how to go on when the folders hold several hostnames', () => {
+    const live = ca.issueDirect({ names: ['i.test'] });
+    const former = readOne(ca.issueDirect({ names: ['i.test'] }));
+    const verdict = revocationVerdict(former, [{ hostname: 'i.test', certPem: live.certPem }], { served: [], servedFileOf: (h) => servedFileOf(path.join(work, 'tls'), h) });
+    assert.match(verdict.reason, /several hostnames served by different cores, move this one's folder out of .*former and revoke it from the core that serves it/);
   });
 });

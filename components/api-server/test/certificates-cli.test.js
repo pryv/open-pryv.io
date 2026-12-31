@@ -83,6 +83,9 @@ describe('[CRTC] bin/certificates.js', function () {
     const emptyFolder = runCli(['retire', '--certificates=']);
     assert.strictEqual(emptyFolder.status, 1);
     assert.match(emptyFolder.stderr, /--certificates needs a value/);
+    const trailingBare = runCli(['retire', '--account', 'https://acme.example/acct/1', '--account']);
+    assert.strictEqual(trailingBare.status, 1);
+    assert.match(trailingBare.stderr, /a bare --account \(list every account\) does not go with --account <url>/);
     const retireFlag = runCli(['retire', '--hostname', 'a.example.com']);
     assert.strictEqual(retireFlag.status, 1);
     assert.match(retireFlag.stderr, /--hostname does not go with 'retire'/);
@@ -428,6 +431,14 @@ describe('[CRTV] bin/certificates.js retire, against a mock ACME server', functi
     const workers = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')], { http__ssl__certFile: certFile });
     assert.strictEqual(workers.status, 2, workers.stdout + workers.stderr);
     assert.match(workers.stderr, new RegExp('this core still serves it \\(' + certFile.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') + '\\)'));
+    assert.strictEqual(ca.revocationOf(former.certPem), null);
+
+    // a configured http.ssl.certFile that exists but cannot be read (a folder in its place)
+    const notAFile = path.join(work, 'ssl', 'folder.pem');
+    fs.mkdirSync(notAFile, { recursive: true });
+    const unreadable = await runCliAsync(['retire', '--yes', '--certificates', path.join(work, 'former')], { http__ssl__certFile: notAFile });
+    assert.strictEqual(unreadable.status, 2, unreadable.stdout + unreadable.stderr);
+    assert.match(unreadable.stderr, /cannot read http\.ssl\.certFile .*folder\.pem \(EISDIR\)/);
     assert.strictEqual(ca.revocationOf(former.certPem), null);
 
     // no served file for the stored hostname: what this core serves cannot be told

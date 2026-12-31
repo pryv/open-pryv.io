@@ -124,24 +124,38 @@ function sameCertificate (a: X509, b: X509): boolean {
 
 export type ServedFile = { path: string; certPem: string };
 
+function codeOf (err: unknown): string {
+  return (err as { code?: unknown })?.code != null ? String((err as { code?: unknown }).code) : (err instanceof Error ? err.message : String(err));
+}
+
 /**
  * The certificates this core serves from its disk: the `fullchain.pem` of
- * every subfolder of `tlsDir` (what the certificate engine writes), and
- * `certFile` (`http.ssl.certFile`, the copy the workers read) when set and
- * readable.
+ * every subfolder of `tlsDir` (what the certificate engine writes; a
+ * symbolic link to a folder followed), and `certFile` (`http.ssl.certFile`,
+ * the copy the workers read) when set. A file that does not exist is not
+ * served; one that exists but cannot be read (permissions, a folder in its
+ * place) is a `problem`: what this core serves cannot be told.
  */
-export function servedFiles (tlsDir: string, certFile: string | null): ServedFile[] {
-  const out: ServedFile[] = [];
-  const read = (file: string) => {
-    try { out.push({ path: file, certPem: fs.readFileSync(file, 'utf8') }); } catch { /* not there: not served from it */ }
+export function servedFiles (tlsDir: string, certFile: string | null): { files: ServedFile[]; problems: string[] } {
+  const files: ServedFile[] = [];
+  const problems: string[] = [];
+  const read = (file: string, what: string) => {
+    try {
+      files.push({ path: file, certPem: fs.readFileSync(file, 'utf8') });
+    } catch (err) {
+      if (codeOf(err) !== 'ENOENT') problems.push(`cannot read ${what} ${file} (${codeOf(err)}): what this core serves cannot be told`);
+    }
   };
-  let entries: Array<{ name: string; isDirectory (): boolean }> = [];
-  try { entries = fs.readdirSync(tlsDir, { withFileTypes: true }); } catch { /* no tlsDir: nothing served from it */ }
-  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (e.isDirectory()) read(path.join(tlsDir, e.name, CHAIN_FILE));
+  let names: string[] = [];
+  try { names = fs.readdirSync(tlsDir); } catch { /* no tlsDir: nothing served from it */ }
+  for (const name of names.sort((a, b) => a.localeCompare(b))) {
+    const folder = path.join(tlsDir, name);
+    let isFolder = false;
+    try { isFolder = fs.statSync(folder).isDirectory(); } catch { /* a broken link: nothing served from it */ }
+    if (isFolder) read(path.join(folder, CHAIN_FILE), 'the served certificate');
   }
-  if (certFile != null && certFile !== '') read(certFile);
-  return out;
+  if (certFile != null && certFile !== '') read(certFile, 'http.ssl.certFile');
+  return { files, problems };
 }
 
 /** The file this core serves `hostname` from (`<tlsDir>/<folder of hostname>/fullchain.pem`). */
@@ -186,7 +200,12 @@ export function revocationVerdict (former: FormerCertificate, live: Array<{ host
   for (const l of covering) {
     const file = servedFileOf(l.hostname);
     if (!served.some((s) => s.path === file)) {
-      return { action: 'refuse', reason: `cannot tell what this core serves for ${l.hostname}: ${file} not found (run the tool on a core that serves the certificate, with its configuration)` };
+      return {
+        action: 'refuse',
+        reason: `cannot tell what this core serves for ${l.hostname}: ${file} not found (run the tool on a core that serves the certificate, with its configuration; ` +
+          `when the folders set aside hold certificates of several hostnames served by different cores, move this one's folder out of ${path.dirname(former.dir)} ` +
+          'and revoke it from the core that serves it)'
+      };
     }
   }
   for (const s of served) {

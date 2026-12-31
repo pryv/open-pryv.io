@@ -231,6 +231,9 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
         assert.deepEqual(other.body.error.data, { subdomain: '@', pinned: [acct(222)], accounts: [acct(111)] });
         const wildOnly = await write([pin(111), pin(222, 'issuewild')]);
         assert.equal(wildOnly.status, 409, 'the wildcard pinned to another account: ' + JSON.stringify(wildOnly.body));
+        const empty = await write([{ flags: 0, tag: 'issue', value: 'letsencrypt.org; accounturi=' }]);
+        assert.equal(empty.status, 409, 'an empty pin: ' + JSON.stringify(empty.body));
+        assert.match(empty.body.error.message, /a record with an empty accounturi, or with more than one, allows no account/);
         assert.equal((await write([pin(111), pin(111, 'issuewild')])).status, 200, 'the stored account pinned');
         assert.equal((await write([pin(222), pin(222, 'issuewild')])).status === 409, true, 'a changed set is judged again');
 

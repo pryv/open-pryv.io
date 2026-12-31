@@ -21,7 +21,8 @@ longer needs an ACME client of your own.
   the ACME directory in use. Run it last, once every core serves the new certificate. It refuses, and does
   nothing at all, when a certificate of the folder is the one stored as live for its hostname, one this core serves
   (any `fullchain.pem` under `letsEncrypt.tlsDir`, read from the server's root when relative, and
-  `http.ssl.certFile`), one whose stored hostname has no served file on this core, or one whose names have no
+  `http.ssl.certFile`; a configured file that exists but cannot be read refuses too), one whose stored hostname has
+  no served file on this core, or one whose names have no
   certificate row yet (the new issuance has not happened), and when a folder's files cannot be used; an expired
   certificate, and an entry of the folder without `fullchain.pem`, are left out and listed.
 - Both: without `--yes` they print what they would do (account URLs; serials, names, end of validity) and do nothing
@@ -42,7 +43,8 @@ longer needs an ACME client of your own.
   runs this release, a core of an earlier release shows another fingerprint for the same key.
 - Changed: the CAA guard of DNS writes (`dns-caa-blocks-certificates`, `POST /system/admin/dns/records` and
   `/reg/records`) judges ACME account pins (RFC 8657 `accounturi`): a `letsencrypt.org` record allows the renewal
-  only when it pins no account or pins the stored account of the directory in use; a set none of whose records
+  only when it pins no account or pins the stored account of the directory in use (a record with an empty
+  `accounturi`, or with more than one, allows no account); a set none of whose records
   allows it (for `issue`, or for `issuewild`) answers 409 as before, its message and `data` naming the pinned URLs
   (`pinned`) and the stored one (`accounts`), and `acknowledge: ["caa-blocks-certificates"]` still passes it. While
   no account is stored for that directory (before the first issuance, after `drop --account`), the CA name alone is

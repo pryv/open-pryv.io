@@ -599,12 +599,15 @@ in. Instead:
    to be proven with the certificate's key; it may also refuse that key for later issuance, which the new issuance
    does not use). It refuses, and does nothing at all, when a certificate of the folder is the one now stored for its
    hostname, one this core serves (any `fullchain.pem` under `letsEncrypt.tlsDir`, and `http.ssl.certFile`, the copy
-   the workers read), one whose stored hostname has no served file on this core (run it on a core that serves the
-   certificate), or one whose names have no certificate stored yet (the new issuance has not happened; for a name
-   the platform no longer has, move its folder out to revoke the others), and when a folder's files cannot be used (a
-   `privkey.pem` that is not the certificate's key). An expired certificate is left out, and so is an entry of the
-   folder without `fullchain.pem`: each is listed. A revocation the CA refuses is reported and the others are done (exit code 1):
-   run it again, what is revoked is then reported as already revoked. The act is recorded in the platform trail
+   the workers read; a configured file it cannot read refuses too), one whose stored hostname has no served file on
+   this core (run it on a core that serves the certificate), or one whose names have no certificate stored yet (the
+   new issuance has not happened; for a name the platform no longer has, move its folder out to revoke the others),
+   and when a folder's files cannot be used (a `privkey.pem` that is not the certificate's key). A core serves the
+   certificate of one hostname: when the folder set aside holds certificates of several hostnames served by
+   different cores, split it and run the tool on each core with the folders of the hostname it serves. An expired
+   certificate is left out, and so is an entry of the folder without `fullchain.pem`: each is listed. A revocation
+   the CA refuses is reported and the others are done (exit code 1): run it again, what is revoked is then reported
+   as already revoked. The act is recorded in the platform trail
    (`admin.cli.certificates.revoke`: serials, names, outcomes, never a key). Revoking before every core serves the new
    certificate makes clients that check revocation refuse the platform until the new issuance succeeds, with no way
    back if it fails: the tool does not do it. When the exposed certificates are known to be misused and you accept

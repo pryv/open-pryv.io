@@ -29,6 +29,7 @@ describe('[CAAP] CAA account pins', () => {
     assert.deepEqual(caaAccountUris('letsencrypt.org'), []);
     assert.deepEqual(caaAccountUris('letsencrypt.org; validationmethods=dns-01'), []);
     assert.deepEqual(caaAccountUris('letsencrypt.org; AccountURI = ' + acct(1) + '; validationmethods=dns-01'), [acct(1)]);
+    assert.deepEqual(caaAccountUris('letsencrypt.org; accounturi='), [''], 'an empty value is kept');
   });
 
   it('[CAAP2] a pin allows Let\'s Encrypt only for the stored account; no pin, or the account not known, as before', () => {
@@ -40,6 +41,11 @@ describe('[CAAP] CAA account pins', () => {
     assert.equal(caaBlocksLetsEncrypt([pin(1), pin(2, 'issuewild')], [acct(1)]), true, 'the wildcard pinned to another account');
     assert.equal(caaBlocksLetsEncrypt([rec('issue', 'pki.example.net; accounturi=' + acct(1))], [acct(1)]), true, 'another CA');
     assert.equal(caaBlocksLetsEncrypt([rec('iodef', 'mailto:ops@example.net')], [acct(1)]), false, 'no issue set');
+    // an empty accounturi, or two in one record, allows no account, whatever is stored or known
+    for (const known of [[acct(1)], null]) {
+      assert.equal(caaBlocksLetsEncrypt([rec('issue', 'letsencrypt.org; accounturi=')], known), true, 'an empty pin: ' + known);
+      assert.equal(caaBlocksLetsEncrypt([rec('issue', 'letsencrypt.org; accounturi=' + acct(2) + '; accounturi=' + acct(1))], known), true, 'two pins: ' + known);
+    }
   });
 
   it('[CAAP3] the stored account of the directory in use: its own entry, else an earlier release\'s top-level account created there; none: empty', () => {

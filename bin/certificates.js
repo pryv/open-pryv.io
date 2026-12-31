@@ -297,7 +297,8 @@ async function dropCommand (config, db, args) {
 }
 
 function errorText (err) {
-  return String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 300);
+  // A CA's text reaches the terminal and the trail: no control character in it.
+  return String((err && err.message) || err).replace(/\s+/g, ' ').replace(/[^\x20-\x7e]/g, '?').slice(0, 300);
 }
 
 async function retireCommand (config, db, args) {
@@ -331,9 +332,10 @@ async function retireCommand (config, db, args) {
     const tlsDir = path.resolve(appRoot, String(config.get('letsEncrypt:tlsDir') || 'var-pryv/tls'));
     const certFile = config.get('http:ssl:certFile');
     const served = former.servedFiles(tlsDir, typeof certFile === 'string' && certFile !== '' ? path.resolve(appRoot, certFile) : null);
+    refused.push(...served.problems);
     const servedFileOf = (hostname) => former.servedFileOf(tlsDir, hostname);
     for (const c of read.certificates) {
-      const verdict = former.revocationVerdict(c, live, { served, servedFileOf });
+      const verdict = former.revocationVerdict(c, live, { served: served.files, servedFileOf });
       if (verdict.action === 'refuse') refused.push(certLine(c) + ': ' + verdict.reason);
       else if (verdict.action === 'expired') expired.push(c);
       else toRevoke.push(c);
@@ -357,7 +359,11 @@ async function retireCommand (config, db, args) {
       }
     }
     const named = args.accountUrls.length > 0 ? stored.filter((a) => args.accountUrls.includes(a.accountUrl)) : stored;
+    const seen = new Set();
     for (const a of named) {
+      // one account URL, one deactivation (even when two entries of the row hold it)
+      if (seen.has(a.accountUrl)) continue;
+      seen.add(a.accountUrl);
       if (a.problem != null) cannot.push(a);
       else toDeactivate.push(a);
     }
@@ -467,7 +473,7 @@ async function retireCommand (config, db, args) {
 }
 
 function parseArgs (args) {
-  const out = { command: null, yes: false, account: false, accountUrls: [], accountOnly: false, json: false, hostname: null, certificates: null };
+  const out = { command: null, yes: false, account: false, accountUrls: [], bareAccount: false, accountOnly: false, json: false, hostname: null, certificates: null };
   const positional = [];
   const isUrl = (v) => typeof v === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(v);
   const valueOf = (name, i) => {
@@ -481,6 +487,7 @@ function parseArgs (args) {
     else if (a === '--account') {
       out.account = true;
       if (isUrl(args[i + 1])) out.accountUrls.push(args[++i]);
+      else out.bareAccount = true;
     } else if (a.startsWith('--account=')) {
       out.account = true;
       out.accountUrls.push(a.slice('--account='.length));
@@ -513,6 +520,7 @@ function parseArgs (args) {
     if (out.certificates === '') throw new Error('--certificates needs a value (see --help)');
     const bad = out.accountUrls.find((u) => !isUrl(u));
     if (bad != null) throw new Error(`--account ${bad || '(empty)'}: not an account URL (see --help)`);
+    if (out.bareAccount && out.accountUrls.length > 0) throw new Error('a bare --account (list every account) does not go with --account <url> (see --help)');
   }
   return out;
 }
