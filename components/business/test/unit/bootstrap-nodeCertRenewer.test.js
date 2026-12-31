@@ -571,6 +571,124 @@ describe('[NCRNW] node certificate renewer', function () {
     assert.match(lines.pop(), /^error \[node-cert\] the node certificate renewer did not start: bad type/);
   });
 
+  // Mutation caught: every failure transient (a refusal retried), or none (the platform store down at boot costs a 12-hour run).
+  it('[NCRNQ] the failures retried soon: no answer from the platform store or the CA holder (503, 502, 504, a network error); not a refusal, a 404, a TLS refusal or a local problem', async () => {
+    const transientOf = async (over) => (await renewer.renewOnce(deps(over))).transient;
+    const refused = (code) => async () => { throw Object.assign(new Error(code), { code }); };
+    assert.equal(await transientOf({ resolveCaUrls: async () => { throw new Error('rqlite POST /db/query: HTTP 503: leader not found'); } }), true);
+    assert.equal(await transientOf({ httpPost: refused('ECONNREFUSED') }), true);
+    assert.equal(await transientOf({ httpPost: refused('ETIMEDOUT') }), true);
+    for (const statusCode of [503, 502, 504]) assert.equal(await transientOf({ httpPost: async () => ({ statusCode, body: {} }) }), true, String(statusCode));
+    // One URL that does not answer among others that refuse: tried again (the one that did not answer may be the holder).
+    assert.equal(await transientOf({ resolveCaUrls: async () => ['https://a.example.com', 'https://b.example.com'], httpPost: async (url) => url.startsWith('https://a.') ? { statusCode: 404, body: {} } : { statusCode: 503, body: {} } }), true);
+    for (const statusCode of [400, 401, 403, 404, 500]) assert.equal(await transientOf({ httpPost: async () => ({ statusCode, body: {} }) }), false, String(statusCode));
+    assert.equal(await transientOf({ httpPost: refused('UNABLE_TO_VERIFY_LEAF_SIGNATURE') }), false);
+    assert.equal(await transientOf({ httpPost: refused('ERR_TLS_CERT_ALTNAME_INVALID') }), false);
+    assert.equal(await transientOf({ resolveCaUrls: async () => [] }), false, 'no CA holder known');
+    assert.equal(await transientOf({ httpPost: async () => ({ statusCode: 200, body: { certPem: 'x' } }) }), false, 'an unusable answer');
+    assert.equal(await transientOf({ isCaHolder: () => true, signLocally: () => ({ ok: false, reason: 'node-cert-superseded' }) }), false, 'refused by the ledger here');
+    fs.writeFileSync(files.certFile, 'not a certificate');
+    assert.equal(await transientOf({}), false, 'a local file problem');
+  });
+
+  /** A renewer started at once, its scheduled attempts recorded; `post` answers each. */
+  function startScheduled ({ post, retryDelaysMs = [20, 20, 20] }) {
+    const lines = [];
+    const sink = { log: (m) => lines.push('log ' + m), warn: (m) => lines.push('warn ' + m), error: (m) => lines.push('error ' + m) };
+    const calls = [];
+    const handle = renewer.startFromConfig({
+      config: conf(tlsConf()),
+      ...sink,
+      firstRunDelayMs: 1,
+      retryDelaysMs,
+      overrides: { isCaHolder: () => false, resolveCaUrls: async () => [CA_URL], httpPost: async (...a) => { calls.push(a[0]); return post(calls.length, ...a); }, probe: null, reportNotAfter: null }
+    });
+    return { handle, lines, calls };
+  }
+  const until = async (cond, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error('timed out');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const failures = (lines) => lines.filter((l) => /renewal failed/.test(l));
+
+  // Mutation caught: no new attempt after a transient failure of the boot run (the next one 12 hours later).
+  it('[NCRNR] a transient failure at boot is tried again soon, at the level of the failure line, and the renewal then succeeds', async () => {
+    const holder = holderPost();
+    const csrs = [];
+    const { handle, lines, calls } = startScheduled({
+      post: async (n, url, body, caPem) => {
+        csrs.push(body.csrPem);
+        if (n <= 2) throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        return holder(url, body, caPem);
+      }
+    });
+    try {
+      await until(() => lines.some((l) => /node certificate renewed/.test(l)));
+      assert.equal(calls.length, 3);
+      assert.deepEqual(failures(lines).map((l) => l.split(' ')[0]), ['log', 'log'], 'info lines outside the warning window: ' + lines.join('\n'));
+      assert.match(failures(lines)[0], /ECONNREFUSED.*; retried in 20 ms$/);
+      assert.equal(NodeKey.certMatchesKey(read('node.crt'), read('node.key')), true);
+      assert.notEqual(read('node.key'), k1.keyPem);
+      // The same new key asked each time (node.key.next kept between the attempts).
+      assert.equal(new Set(csrs.map((c) => NodeKey.checkRequest(c, { coreId: 'core-b' }).keyHash)).size, 1);
+      assert.equal(csrs.length, 3);
+    } finally {
+      handle.stop();
+    }
+  });
+
+  // Mutation caught: a refusal retried like a transient failure.
+  it('[NCRNS] a refusal at boot is not tried again before the 12-hour run; nor is a transient failure of runNow()', async () => {
+    const { handle, lines, calls } = startScheduled({ post: async () => ({ statusCode: 401, body: {} }) });
+    try {
+      await until(() => failures(lines).length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(calls.length, 1, lines.join('\n'));
+      assert.match(failures(lines)[0], /HTTP 401.*; retried at the next run$/);
+    } finally {
+      handle.stop();
+    }
+    const lines2 = [];
+    const sink = { log: (m) => lines2.push('log ' + m), warn: (m) => lines2.push('warn ' + m), error: (m) => lines2.push('error ' + m) };
+    let posts = 0;
+    const later = renewer.startFromConfig({
+      config: conf(tlsConf()),
+      ...sink,
+      firstRunDelayMs: 60 * 60 * 1000,
+      retryDelaysMs: [20],
+      overrides: { isCaHolder: () => false, resolveCaUrls: async () => [CA_URL], httpPost: async () => { posts++; throw new Error('connect ECONNREFUSED'); }, probe: null, reportNotAfter: null }
+    });
+    try {
+      const out = await later.runNow();
+      assert.equal(out.transient, true);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(posts, 1, 'one attempt');
+      assert.match(failures(lines2)[0], /; retried at the next run$/);
+    } finally {
+      later.stop();
+    }
+  });
+
+  // Mutation caught: retries without a bound (the CA holder down for hours asked every few minutes).
+  it('[NCRNT] retries exhausted: one attempt per delay, then the 12-hour schedule', async () => {
+    const { handle, lines, calls } = startScheduled({ post: async () => ({ statusCode: 503, body: {} }), retryDelaysMs: [20, 20, 20] });
+    try {
+      await until(() => failures(lines).length === 4);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(calls.length, 4, 'the boot run and 3 retries: ' + lines.join('\n'));
+      const f = failures(lines);
+      for (const l of f.slice(0, 3)) assert.match(l, /HTTP 503.*; retried in 20 ms$/);
+      assert.match(f[3], /; retried at the next run$/);
+      // The status line once the attempts end, not before each retry.
+      assert.equal(lines.filter((l) => /is valid until/.test(l)).length, 2, 'at start, then once: ' + lines.join('\n'));
+    } finally {
+      handle.stop();
+    }
+  });
+
   describe('[NCRI] reissue (an expired or refused certificate)', () => {
     function joinPost () {
       const handle = joinHandler.makeHandler({

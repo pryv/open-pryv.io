@@ -59,6 +59,11 @@ import { createJoinRequest, openGrant, parseJoinToken } from './JoinGrant.ts';
  * before it starts rqlited (`completeInterruptedInstall`,
  * `repairBeforeStart`).
  *
+ * A failure the next minutes may cure (the platform store or the CA holder
+ * not answering, as while the rqlite leader or the CA holder restarts) is
+ * tried again after 30 s, 1, 2, 4 and 8 minutes (`RETRY_DELAYS_MS`), then at
+ * the 12-hour run; a refusal or a local problem waits for the 12-hour run.
+ *
  * Logs: one line per attempt; a warning from 1/3 of the lifetime left, an
  * error (daily) under 7 days. The end of validity goes into this core's
  * core-info row (`nodeCertNotAfter`, `GET /system/admin/cores`).
@@ -67,6 +72,8 @@ import { createJoinRequest, openGrant, parseJoinToken } from './JoinGrant.ts';
 const RENEW_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const RENEW_JITTER_MS = 60 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 15 * 1000;
+/** The waits before each new attempt after a transient failure of a scheduled run (about 15 minutes in all). */
+const RETRY_DELAYS_MS = [30 * 1000, 60 * 1000, 2 * 60 * 1000, 4 * 60 * 1000, 8 * 60 * 1000];
 const DAILY_MS = 23 * 60 * 60 * 1000;
 const NEXT_KEY = 'node.key.next';
 const NEXT_CERT = 'node.crt.next';
@@ -356,7 +363,8 @@ export async function probeServedCert ({ hosts, port, certPem, keyPem, timeoutMs
 export type RenewOutcome =
   | { action: 'none'; notAfter: number }
   | { action: 'renewed'; fingerprint: string; notAfter: number; locally: boolean }
-  | { action: 'failed'; reason: string; notAfter: number | null }
+  /** `transient`: the platform store or the CA holder did not answer (tried again soon); else a refusal or a local problem. */
+  | { action: 'failed'; reason: string; notAfter: number | null; transient: boolean }
   | { action: 'expired'; notAfter: number };
 
 type HttpPost = (url: string, body: Record<string, unknown>, caPem: string) => Promise<{ statusCode: number | undefined; body: unknown }>;
@@ -383,8 +391,12 @@ export interface RenewDeps {
   probeWaitMs?: number;
 }
 
-/** One run of the renewer: see the module comment. Never throws (failures are its outcome). */
-export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
+/**
+ * One run of the renewer: see the module comment. Never throws (failures are its outcome).
+ *
+ * @param [opts.nextRetryMs] - when the scheduler tries again after a transient failure (said in the failure line)
+ */
+export async function renewOnce (deps: RenewDeps, { nextRetryMs = null }: { nextRetryMs?: number | null } = {}): Promise<RenewOutcome> {
   const { coreId, files, log = () => {}, warn = log, error = warn, now = Date.now } = deps;
   try {
     const repaired = completeInterruptedInstall(files, { coreId });
@@ -397,7 +409,7 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
     local = readLocalNodeCert(files);
   } catch (err) {
     error(`[node-cert] cannot read this core's node certificate files: ${messageOf(err)}`);
-    return { action: 'failed', reason: messageOf(err), notAfter: null };
+    return { action: 'failed', reason: messageOf(err), notAfter: null, transient: false };
   }
   const at = now();
   const timing = certTiming(local.cert, at);
@@ -407,10 +419,12 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
 
   // A failure inside the warning window is a warning (an error under 7 days); before it, an info line: retried at the next run.
   // One the next run will not cure (a refusal, no CA holder known) needs an operator: a warning at once.
-  const failed = (why: string, { needsOperator = false }: { needsOperator?: boolean } = {}): RenewOutcome => {
-    const line = `[node-cert] renewal failed (${why}); retried at the next run`;
+  // A transient one (the platform store or the CA holder did not answer) is tried again soon by the scheduler.
+  const failed = (why: string, { needsOperator = false, transient = false }: { needsOperator?: boolean; transient?: boolean } = {}): RenewOutcome => {
+    const when = transient && nextRetryMs != null ? `retried in ${delayText(nextRetryMs)}` : 'retried at the next run';
+    const line = `[node-cert] renewal failed (${why}); ${when}`;
     if (timing.urgent) error(line); else if (timing.warn || needsOperator) warn(line); else log(line);
-    return { action: 'failed', reason: why, notAfter: timing.notAfter };
+    return { action: 'failed', reason: why, notAfter: timing.notAfter, transient };
   };
   log(`[node-cert] renewing the node certificate ${local.fingerprint}: ${reason}`);
   let next: { keyPem: string; csrPem: string; reused: boolean };
@@ -446,7 +460,8 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
     try {
       caUrls = await deps.resolveCaUrls();
     } catch (err) {
-      return failed('cannot find the CA holder: ' + messageOf(err));
+      // The platform store did not answer (as while the rqlite leader restarts: HTTP 503, leader not found).
+      return failed('cannot find the CA holder: ' + messageOf(err), { transient: true });
     }
     if (caUrls.length === 0) return failed('no CA holder known: set cluster.ca.url, or upgrade the CA holder (its core-info row names it)', { needsOperator: true });
     const post = deps.httpPost ?? defaultHttpClient;
@@ -456,26 +471,40 @@ export async function renewOnce (deps: RenewDeps): Promise<RenewOutcome> {
     let answer: { statusCode: number | undefined; body: unknown } | null = null;
     let url = '';
     const misses: string[] = [];
-    // Each known CA holder in turn: a URL that does not answer, or not as a CA holder (404, 503), gives way to the next.
+    // Whether a URL missed for a reason the next minutes may cure (no answer, a timeout, 503 or a gateway's 502 / 504).
+    let transientMiss = false;
+    // Each known CA holder in turn: a URL that does not answer, or not as a CA holder (404, 503, 502, 504), gives way to the next.
     for (const caUrl of caUrls) {
       url = caUrl.replace(/\/+$/, '') + RENEW_PATH;
+      let body: ReturnType<typeof createRenewalRequest>;
       try {
-        const body = createRenewalRequest({ coreId, certPem: local.certPem, keyPem: local.keyPem, csrPem: next.csrPem, caUrl, now: at });
-        answer = await post(url, body as unknown as Record<string, unknown>, transportCa);
+        body = createRenewalRequest({ coreId, certPem: local.certPem, keyPem: local.keyPem, csrPem: next.csrPem, caUrl, now: at });
       } catch (err) {
         misses.push(`POST ${url}: ${messageOf(err)}`);
         answer = null;
         continue;
       }
-      if (answer.statusCode === 404 || answer.statusCode === 503) {
-        const hint = answer.statusCode === 404 ? ' (the CA holder runs an earlier release: upgrade it first)' : ' (that core cannot sign now)';
-        misses.push(`POST ${url}: HTTP ${answer.statusCode}${hint}`);
+      try {
+        answer = await post(url, body as unknown as Record<string, unknown>, transportCa);
+      } catch (err) {
+        misses.push(`POST ${url}: ${messageOf(err)}`);
+        if (!isTlsVerificationError(err)) transientMiss = true;
+        answer = null;
+        continue;
+      }
+      const status = answer.statusCode;
+      if (status === 404 || status === 503 || status === 502 || status === 504) {
+        const hint = status === 404
+          ? ' (the CA holder runs an earlier release: upgrade it first)'
+          : status === 503 ? ' (that core cannot sign now)' : ' (a gateway: the CA holder behind it did not answer)';
+        misses.push(`POST ${url}: HTTP ${status}${hint}`);
+        if (status !== 404) transientMiss = true;
         answer = null;
         continue;
       }
       break;
     }
-    if (answer == null) return failed(misses.join('; '));
+    if (answer == null) return failed(misses.join('; '), { transient: transientMiss });
     if (answer.statusCode !== 200) {
       const refused = answer.statusCode === 401 || answer.statusCode === 403;
       const hint = refused
@@ -548,6 +577,8 @@ export interface StartOpts {
   /** Replaces the network and platform reads (tests). */
   overrides?: Partial<RenewDeps>;
   firstRunDelayMs?: number;
+  /** The waits before each new attempt after a transient failure of a scheduled run (tests; `RETRY_DELAYS_MS` by default). */
+  retryDelaysMs?: number[];
 }
 
 /**
@@ -566,7 +597,7 @@ export function startFromConfig (opts: StartOpts): { stop: () => void; runNow: (
   }
 }
 
-function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelayMs = FIRST_RUN_DELAY_MS }: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
+function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelayMs = FIRST_RUN_DELAY_MS, retryDelaysMs = RETRY_DELAYS_MS }: StartOpts): { stop: () => void; runNow: () => Promise<RenewOutcome> } | null {
   // On the CA holder: a CA directory the server cannot read signs nothing, its own renewal included.
   const caAccess = caAccessProblemOf(config);
   if (caAccess != null) error('[node-cert] ' + caAccess);
@@ -600,17 +631,33 @@ function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelay
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   let running: Promise<RenewOutcome> | null = null;
-  const runNow = async (): Promise<RenewOutcome> => {
+  const run = async (nextRetryMs: number | null): Promise<RenewOutcome> => {
     if (running != null) return running;
-    running = renewOnce(deps).finally(() => { running = null; });
+    running = renewOnce(deps, { nextRetryMs }).finally(() => { running = null; });
     const outcome = await running;
-    if (outcome.action !== 'renewed') status();
+    // The status line once the attempts end, not before each new attempt.
+    if (outcome.action !== 'renewed' && !willRetry(outcome, nextRetryMs)) status();
     return outcome;
   };
+  // On demand (tests, routes): one attempt, as the scheduled runs never wait on it.
+  const runNow = (): Promise<RenewOutcome> => run(null);
+  // The transient failures of scheduled runs in a row (each one tried again after the next of retryDelaysMs).
+  let retries = 0;
   const schedule = (delay: number) => {
     if (stopped) return;
     timer = setTimeout(() => {
-      runNow().catch((err) => error(`[node-cert] renewal run failed: ${messageOf(err)}`)).finally(() => {
+      const nextRetryMs = retries < retryDelaysMs.length ? retryDelaysMs[retries] : null;
+      run(nextRetryMs).then((outcome) => {
+        if (willRetry(outcome, nextRetryMs)) {
+          retries++;
+          schedule(nextRetryMs as number);
+          return;
+        }
+        retries = 0;
+        schedule(RENEW_INTERVAL_MS + Math.floor((Math.random() * 2 - 1) * RENEW_JITTER_MS));
+      }, (err) => {
+        error(`[node-cert] renewal run failed: ${messageOf(err)}`);
+        retries = 0;
         schedule(RENEW_INTERVAL_MS + Math.floor((Math.random() * 2 - 1) * RENEW_JITTER_MS));
       });
     }, delay);
@@ -621,6 +668,11 @@ function startRenewer ({ config, log, warn, error, overrides = {}, firstRunDelay
     stop: () => { stopped = true; if (timer != null) clearTimeout(timer); },
     runNow
   };
+}
+
+/** Whether a scheduled run is tried again soon: a transient failure while a retry is left. */
+function willRetry (outcome: RenewOutcome, nextRetryMs: number | null): boolean {
+  return outcome.action === 'failed' && outcome.transient && nextRetryMs != null;
 }
 
 /**
@@ -906,4 +958,21 @@ function stringOf (v: unknown): string | null {
 
 function messageOf (err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Whether a request error is the CA holder's certificate refused by this core
+ * (not trusted, expired, another name): a setting to fix, which retrying does
+ * not cure. Any other error (refused, reset, timeout, DNS) is a network one.
+ */
+export function isTlsVerificationError (err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS_CERT|HOSTNAME_MISMATCH/.test(code);
+}
+
+/** `30 s`, `2 min`, `500 ms`: a wait as a log line says it. */
+function delayText (ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60 * 1000) return `${Math.round(ms / 1000)} s`;
+  return `${Math.round(ms / 60000)} min`;
 }
