@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Docs: README license footers link the repository's LICENSE
+
+`just license` wrote `[BSD-3-Clause](LICENSE)` in every README footer, a link that points nowhere in a directory
+without its own `LICENSE` (it also rewrote a correct `../../LICENSE`). The footer now links the repository's
+`LICENSE` by its full URL (`.licenser.yml`), applied to the READMEs; `package.json` keeps the key order the tool
+sorts to, so a later run changes nothing.
+
 ### Dependency (development): glob 15.0.20
 
 The development tools' copies of `glob` (through `mocha`, `c8` / `test-exclude` and `source-licenser` / `globby`)
