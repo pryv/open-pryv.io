@@ -18,7 +18,7 @@ const Paths = require('./Paths.ts');
 const methodCallback = require('./methodCallback.ts').default;
 const contentType = require('middleware').contentType;
 const { getLogger } = require('@pryv/boiler');
-const { setMinimalMethodContext, setMethodId, adminAuth, adminLockdown } = require('middleware');
+const { setMinimalMethodContext, setMethodId, adminAuth, adminLockdown, refuseLoneSurrogates } = require('middleware');
 const { routeMatcher } = require('./system-permissions.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { coreIdProblem } = require('platform/src/coreIdentity.ts');
@@ -128,7 +128,11 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         { adminSubject: subject, access: null, auditIntegrityPayload: undefined });
       await recordAdminAct(context, methodId, { target: { stepUp: true }, result: { status: 403, error: 'forbidden' } }, 'error');
     }
-  }), adminLockdown({ rule: ruleOf, config }));
+  }), adminLockdown({ rule: ruleOf, config }),
+  // Many /system routes answer without the API call dispatcher, which
+  // checks the parameters of every method call: the same lone-surrogate check
+  // for all of them, once the caller is authenticated.
+  refuseLoneSurrogates);
   expressApp.post(Paths.System + '/create-user', contentType.json, setMethodId('system.createUser'), createUser);
   function createUser (req: PryvRequest, res: Response, next: NextFunction) {
     const params = Object.assign({}, req.body);

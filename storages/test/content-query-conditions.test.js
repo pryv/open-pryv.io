@@ -61,6 +61,19 @@ describe('[CQRY] Content-query conditions', () => {
       assert.throws(() => validateAndNormalizeConditions([{ path: 'a', eq: { o: 1 } }], 'content'), /string, number or boolean/);
     });
 
+    it('[VL07] rejects lone UTF-16 surrogates in string values, keeps surrogate pairs', () => {
+      for (const v of ['\ud800', 'a\udc00', 'ab\ud83d', '\ude00\ud83d', 'x😀\udc00']) {
+        for (const c of [{ eq: v }, { neq: v }, { in: ['ok', v] }, { prefix: v }]) {
+          assert.throws(() => validateAndNormalizeConditions([{ path: 'a', ...c }], 'clientData'), /lone UTF-16 surrogate/, JSON.stringify(c));
+        }
+      }
+      for (const v of ['😀', 'a😀b', 'plain', '�']) {
+        for (const c of [{ eq: v }, { neq: v }, { in: [v, 2, true] }, { prefix: v }]) {
+          assert.strictEqual(validateAndNormalizeConditions([{ path: 'a', ...c }], 'clientData').length, 1, JSON.stringify(c));
+        }
+      }
+    });
+
     it('[VL06] enforces limits', () => {
       const many = Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ path: 'a', eq: 1 }));
       assert.throws(() => validateAndNormalizeConditions(many, 'content'), /at most/);

@@ -37,6 +37,7 @@ const { isAdminKeyInFullScope } = require('middleware/src/isAdminKey.ts');
 const { lockdownRefusal, lockdownPermissionRefusal } = require('business/src/admin/lockdown.ts') as typeof import('business/src/admin/lockdown.ts');
 const { isPlatformNoAnswer } = require('storages/interfaces/platformStorage/noAnswer.ts');
 const { clientIp } = require('middleware/src/clientIp.ts');
+const { loneSurrogateRefusal } = require('middleware/src/refuseLoneSurrogates.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { getLogger } = require('@pryv/boiler');
 const { adminKeyAct, adminRoute, setRouteAct } = require('../../methods/helpers/adminAudit.ts') as typeof import('../../methods/helpers/adminAudit.ts');
@@ -56,6 +57,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     if (!isAuthorized(req)) return next(errors.unknownResource());
     const locked = lockdownRefusal(app.config, 'dns');
     if (locked != null) return next(locked);
+    // Outside the API call dispatcher: its lone-surrogate check, after the
+    // admin-key check (an unauthenticated caller keeps getting 404).
+    const inputRefusal = loneSurrogateRefusal(req);
+    if (inputRefusal != null) return next(inputRefusal);
 
     // Express 4 does not observe a rejected async handler: every step that
     // may throw stays inside a try, so a failure answers instead of hanging.
@@ -135,6 +140,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     if (!isAuthorized(req)) return next(errors.unknownResource());
     const locked = lockdownRefusal(app.config, 'dns');
     if (locked != null) return next(locked);
+    const inputRefusal = loneSurrogateRefusal(req);
+    if (inputRefusal != null) return next(inputRefusal);
 
     const { subdomain } = req.params;
     if (!subdomain || typeof subdomain !== 'string') {

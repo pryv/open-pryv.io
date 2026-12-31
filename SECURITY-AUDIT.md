@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 50 (2026-12-28), covering releases 2.0.0-rc.40 to 2.0.0-rc.113.
+**Report revision:** 51 (2026-12-30), covering releases 2.0.0-rc.40 to 2.0.0-rc.114.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -108,9 +108,9 @@ items reported through the public issue tracker or privately, are described but 
 | Low | 16 | 0 | 0 |
 | **Total** | **108** | **0** | **0** |
 
-Six of the fixed findings have a second, longer-term step planned for a later major version
-(section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
-2.0.0-rc.86.
+Five of the fixed findings have a second, longer-term step planned for a later major version
+(section 5); the second steps of two others shipped: the 2.0.0-rc.51 backup finding in
+2.0.0-rc.86, the 2.0.0-rc.43 join bundle finding in 2.0.0-rc.114.
 
 **Severity scale.** *Critical*: account takeover, data of another account, or a server-side file or
 process compromised, by a caller with little or no privilege. *High*: the same class with a
@@ -195,6 +195,7 @@ its applicability is stated with it.
 | 2.0.0-rc.111 | 2026-12-22 | no counted finding; a declared change of the key root (`bin/keys.js change-root`; stored tokens, platform secrets and telemetry credentials re-sealed under the new root) (hardening); platform secret and telemetry header writes refused during a declared change unless forced; new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, no route taking a private key; the options of the OAuth extension in the platform store); the exchange of a shared access, client credentials bound to one account and relationship reach (off by default) reviewed with no defect found; dependency update (`parse5`); operator action: none unless changing the root (INSTALL.md "Changing the key root") or moving file signing keys into the store (`signing-keys adopt`); set `auth.keyRoot` on every core before 2.0.0-rc.112; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-22) |
 | 2.0.0-rc.112 | 2026-12-23 | no new counted finding; seven fixes of 2.0.0-rc.111 from an implementer's review, reported privately and not counted (three rated Medium, one Low to Medium, three Low: relationship reach, the exchange of a shared access, clients bound to one account); `auth.keyRoot` mandatory; the TOTP secrets moved to a key of their own without loss, and a start refused on a changed TOTP key without its former value (hardening); a shared access limited at use time to its managing access (opt-in); dependency update (`axios`), six `domutils` advisories accepted (mail templates only); operator action: set `auth.keyRoot` on every core before upgrading, bind every account-bound registry client (`bin/oauth-client.js bind`) before upgrading, change neither the TOTP key nor the root in the restart that brings this release; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-23) |
 | 2.0.0-rc.113 | 2026-12-27 | 2 counted (1 Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; 1 Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user); a core restarted while the platform store does not answer may start on its signed boot cache (only with the mark of a checked start of the same release and unchanged key settings; key root checked once the store answers, stop on a mismatch; OAuth sessions and DPoP-bound accesses refused meanwhile), not counted; access usage counters count each call of a batch once; `--config` checked by the server and every `bin/` tool; operator action: run `bin/platform-config.js` as the server's user (`docker exec --user node` in the image); one start with the platform store up on this release before a core can start on its boot cache; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-28) |
+| 2.0.0-rc.114 | 2026-12-29 | no new counted finding; the join by certificate request with short-lived node certificates renewed by each core and `remove-core` (completes the 2.0.0-rc.43 Medium on join bundles; hardening, new administration surface reviewed before release: `POST /system/admin/cores/join` and `/cores/cert`); a supported rotation of the Let's Encrypt at-rest key (hardening); dependency update (rqlite 10.11.1); runtime update, not an audit finding: Node.js 24.24.0 for the Node.js security release of 2026-12-07 (four high-severity fixes in 24.22.3: an HTTP/2 file handle released during an in-flight read, the TLS `authorized` state kept across a renegotiation, bracketed IPv6 server identities, a prompt when parsing a public PEM key); node-forge 1.5.0 (a high advisory of `forge.http` the core does not use); a new method `cmc.reachId` (one 404 for every refusal, no access created) and the PostgreSQL stream filter changes (performance), not findings; operator action: on a multi-core platform upgrade the CA holder first and hand its CA directory to the server's user, a new core joins with a version 8 bundle on this release or later; rqlite one core at a time, leader last; pull the new image, or check out the tag and run `npm install` (no migration); on a native install upgrade Node.js to 24.24.0 and run `npm rebuild` | yes (2026-12-30) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -660,6 +661,10 @@ defect, planned work, or accepted. Items accepted as they are, with the reason:
   have been exposed (`SINGLE-TO-MULTIPLE.md`).
 - **Operator action:** treat a bundle and its passphrase as the admin key; follow
   `SINGLE-TO-MULTIPLE.md`, "If a bundle may have been exposed".
+- **Completed in 2.0.0-rc.114:** a bundle (version 8) carries neither the admin key nor a node key:
+  the joining core generates its own key and joins by a certificate request authenticated by a
+  single-use token, node certificates live 30 days and each core renews its own, `revoke-token`
+  backs out a bundle not used yet and `remove-core` takes a core out (see 2.0.0-rc.114 below).
 
 #### Core-to-core calls sent the admin key to unvalidated URLs
 
@@ -4865,6 +4870,80 @@ without accepting a key root it has not checked before, and fixes the usage coun
   multi-core platform still sending the admin key to the other cores (`cluster.peerAuth: adminKey`), are warned at
   boot, by `bin/check-config.js` and by the setup check `cluster-credentials` (nothing refused).
 
+### Fixed in 2.0.0-rc.114 (deployed)
+
+2.0.0-rc.114 adds no counted finding. It completes the 2.0.0-rc.43 Medium on cluster join bundles with a join by
+certificate request and short-lived node certificates renewed by each core, adds a supported rotation of the Let's
+Encrypt at-rest key, and updates the bundled rqlite, the Node.js runtime (24.24.0) and node-forge (1.5.0). Its other
+changes (a new method of the cross-account messaging, the PostgreSQL stream filters) are features and performance work,
+not findings.
+
+#### Cluster join by certificate request, short-lived node certificates, core removal
+
+- **Severity:** hardening (completes the rc.43 Medium on join bundles; not counted as a new finding).
+- **What changed:** a bundle (version 8) carries no platform secret and no node key: a single-use join token, the
+  cluster CA certificate and the CA holder's join URL. The joining core generates its own key and sends a certificate
+  request authenticated by a MAC derived from the token (the token itself never travels); it receives its certificate
+  and the platform secrets encrypted to an ephemeral key of that request, so whatever ends TLS in front of the CA
+  holder sees neither. `revoke-token` is now a real back-out for a bundle not used yet. Node certificates live 30 days
+  (was 365); each core renews its own with a new key, by proof of possession of the current one; a second key for one
+  certificate (`node-cert-fork`) and a certificate superseded by a later join or reissue are refused.
+  `bin/bootstrap.js remove-core` takes a core out of the cluster: no renewal nor reissue, its tokens closed, its Raft
+  node, core-info row, DNS name and `lsc` IP removed. New surface reviewed before release: `POST
+  /system/admin/cores/join` and `POST /system/admin/cores/cert` (no admin key; one 401 for every refusal, a shared
+  per-address budget answering 429).
+- **Residual:** a removed core keeps the platform secrets it received at its join (rotate them unless its host is
+  wiped under your control) and its node certificate until its end (at most 30 days, a year for one issued by an
+  earlier release); the CA holder is the single point for renewals (down for 20 days by default, certificates start to
+  expire; `reissue-cert` / `request-cert` then).
+- **Operator action (multi-core):** upgrade the CA holder first, then the other cores one at a time; make the CA
+  directory readable by the server's user (Docker: `docker exec <container> chown -R node:node /etc/pryv/ca`); back up
+  `node-certs.json` and the token store with the CA directory; a new core runs this release or later (version 8
+  bundles only). See `CHANGELOG-v2.md`, "Cluster: join by certificate request", and `SINGLE-TO-MULTIPLE.md`.
+
+#### A supported rotation of the Let's Encrypt at-rest key
+
+- **Severity:** hardening.
+- **What changed:** `letsEncrypt.atRestKey` could not be changed: a new key left every core unable to read the stored
+  ACME account and certificate rows and renewals stopped silently. `letsEncrypt.atRestKeyPrevious` (read only) opens
+  the rows sealed under the former key and the renewer core rewrites them under the new one at its start; a row that
+  opens under neither is a logged error naming the fix. `bin/certificates.js status` says under which key each row
+  opens; `drop --yes [--account]` forces a fresh issuance with new keys (recorded in the platform trail). The join
+  carries the previous key with the other platform secrets.
+- **Operator action:** none unless rotating; `SINGLE-TO-MULTIPLE.md`, "Rotating `letsEncrypt.atRestKey`" and "After
+  an exposure" (never configure an exposed key as the previous one; revoke the former certificates with an ACME client
+  of your own once the new ones are served).
+
+#### Bundled rqlite 10.11.1
+
+- Dependency update, not an audit finding: the bundled rqlite is 10.11.1 (was 10.7.5): `rqlited` is built with
+  Go 1.27.5 and `x/net` 0.65.0, which fix the Go standard library advisories (GO-2026-7037, 7038, 7039, 7049, 7051,
+  7052) and `x/net` GO-2026-7051 reported on the 10.7.5 binary (Go 1.27.4, `x/net` 0.63.0); Grype reports nothing on
+  either architecture's binary. 10.11.1 also fixes the creation of temporary views by rqlite users with query-only
+  permissions (moderate upstream); the core's rqlite credentials grant `all` to its own user and `ready` to anyone,
+  so no query-only user exists. Operator action: upgrade the rqlite of a multi-core platform one core at a time,
+  non-voters first and the leader last (INSTALL.md "From 10.7.5 to 10.11.1"); native installs replace
+  `bin-ext/rqlited`.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Node.js 24.24.0** (runtime update, not an audit finding): the Node.js security release of 2026-12-07 fixes four
+  high-severity issues present in 24.22.3 (CVE-2026-143941: an HTTP/2 file handle released during an in-flight read;
+  CVE-2026-143942: the TLS `authorized` state kept across a renegotiation; CVE-2026-143943: bracketed IPv6 server
+  identities; CVE-2026-143948: a prompt when parsing a public PEM key) and six of medium severity. The image runs
+  24.24.0 and `engines.node` is `>=24.24.0`; the server warns at boot on an older Node. Operator action: pull the new
+  image, or upgrade Node.js to 24.24.0 and run `npm rebuild` on a native install.
+- **node-forge 1.5.0** (dependency update, not an audit finding): fixes GHSA-9qhm-wq3j-j774 (high: the host name check
+  of `forge.http` ignores subjectAltName) and two low advisories on X.509 name constraints. None is reachable: the
+  core uses node-forge only to create its self-signed placeholder certificate (`forge.pki`).
+- **`cmc.reachId`** (new method, reviewed before release): the method answers one 404 for every refusal (no such
+  record, a record the caller cannot read, a membership, a relationship without reach), so it does not tell whether a
+  relationship record exists; it needs `cmc.reach.enabled`, takes one token of the caller's reach budget, creates no
+  access, and its answer carries no endpoint, token, username, host or stream id. Accepting the access token in the
+  query string on `cmc.reachRoster` and `cmc.reachId`, as the other GET routes do, is a functional fix.
+- **PostgreSQL stream filters** (performance, not findings): a cheaper stream-filter probe and per-event stream lists
+  read as a hashed filter (changes to how the event queries run, issue 187 among them).
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4986,8 +5065,6 @@ reaches the template check of its running workers at their next template write o
 
 **Planned for the next major version:**
 
-- Cluster join: a certificate-signing-request flow (the joiner generates its key; short-lived node
-  certificates), replacing bundles that carry the admin key.
 - rqlite HTTP API authentication.
 - A core-to-core credential distinct from the admin key. Since 2.0.0-rc.91,
   `auth.adminAccessKeyScope: break-glass` limits the admin key to the `/system` routes that need it,
@@ -5113,3 +5190,4 @@ This report is updated with every release that carries a security fix:
 | 48 | 2026-12-22 | 2.0.0-rc.40 to 2.0.0-rc.111 | Adds 2.0.0-rc.111: no counted finding, counts unchanged (106); a declared change of the key root (hardening), platform secret and telemetry header writes refused during a change, new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, the options of the OAuth extension in the store), three OAuth and group-account features reviewed with no defect found, a dependency update (`parse5`); section 5 extends the secrets in the platform store (signing keys). Deployed on the maintainers' platforms (2026-12-22). |
 | 49 | 2026-12-23 | 2.0.0-rc.40 to 2.0.0-rc.112 | Adds 2.0.0-rc.112: fixes from an implementer's review of relationship reach, of the token exchange of a shared access and of clients bound to one account, all released in 2.0.0-rc.111 (reach is off by default). Three rated Medium: a reach access left in place after its expiry made every later request for the same application fail; the accepting core set no limit on the live reach accesses of one relationship (now 32 by default, held under concurrent requests); a client bound to one account was bound by the first account that consented (binding is now an operator act, and a former account's refresh tokens stop working after an unbind). One rated Low to Medium: a session obtained by exchanging a shared access kept reading a stream moved out of that access (a stream move or a final stream deletion now ends these sessions, including an exchange under way). Three rated Low: a client assertion, and a DPoP proof, could be presented again during the clock tolerance after their expiry; reach turned off while a reach access was being created left that access in place until its expiry; a reach access was recreated at every request when the grant held narrower entries below a stream asked by name. Counts: unchanged (106): reported privately by an implementer, described and not counted. Also `auth.keyRoot` mandatory, the TOTP secrets moved to a key of their own (hardening), use-time limit of shared accesses (opt-in), `axios` update, `domutils` advisories accepted. Deployed on the maintainers' platforms (2026-12-23). |
 | 50 | 2026-12-28 | 2.0.0-rc.40 to 2.0.0-rc.113 | Adds 2.0.0-rc.113: two counted findings (Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user), counts 108 (55 Medium, 16 Low); a start on the boot cache while the platform store does not answer (availability, not counted); access usage counters count each call of a batch once (they counted it twice); `--config` checked by the server and every `bin/` tool; configuration history masked at read; cluster credential warnings; section 3.3 updated. Deployed on the maintainers' platforms (2026-12-28). |
+| 51 | 2026-12-30 | 2.0.0-rc.40 to 2.0.0-rc.114 | Adds 2.0.0-rc.114: no new counted finding, counts unchanged (108); the join by certificate request ships (the second step of the 2.0.0-rc.43 join bundle finding, removed from section 5); a supported rotation of the Let's Encrypt at-rest key; rqlite 10.11.1; Node.js 24.24.0 runtime update and node-forge 1.5.0 (not counted); `cmc.reachId` and the PostgreSQL stream filters, not findings; Deployed on the maintainers' platforms (2026-12-30). |

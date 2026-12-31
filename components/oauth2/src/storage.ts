@@ -58,6 +58,7 @@
  */
 
 import crypto from 'node:crypto';
+import { loneSurrogates } from 'utils';
 import type { PlatformDB, PlatformReadMode } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { PublicJwkSet } from './jwks.ts';
 
@@ -1118,7 +1119,18 @@ export async function getRefreshConsumed (platform: PlatformDB, coreId: string, 
 export async function markDPoPJtiUsed (
   platform: PlatformDB, jkt: string, jti: string, expiresAt: number
 ): Promise<boolean> {
+  if (!isStorableMarkerPart(jkt) || !isStorableMarkerPart(jti)) return false;
   return platform.setAccessStateIfAbsent(PREFIX_DPOP_JTI + jkt + '/' + jti, 1, expiresAt);
+}
+
+/**
+ * A jti comes from inside a signed JWT, which the request-level input checks do
+ * not decode: one holding a lone UTF-16 surrogate is never recorded, as the
+ * platform store does not find such a key again (a replay would pass). Its
+ * proof or assertion is answered as already used.
+ */
+function isStorableMarkerPart (part: string): boolean {
+  return typeof part === 'string' && !loneSurrogates.hasLoneSurrogate(part);
 }
 
 /**
@@ -1134,6 +1146,7 @@ export async function markDPoPJtiUsed (
 export async function markClientAssertionJtiUsed (
   platform: PlatformDB, clientId: string, jti: string, expiresAt: number
 ): Promise<boolean> {
+  if (!isStorableMarkerPart(clientId) || !isStorableMarkerPart(jti)) return false;
   return platform.setAccessStateIfAbsent(PREFIX_CASSERT_JTI + clientId + '/' + jti, 1, expiresAt);
 }
 

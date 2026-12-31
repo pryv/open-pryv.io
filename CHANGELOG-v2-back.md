@@ -31,6 +31,35 @@
   `[CRTC7]` to `[CRTC9]` (`drop --hostname`, `--account-only`, `status`), `[CRTV1]` to `[CRTV7]` (`retire` against
   the mock server, from a child process).
 
+### Dependencies: ws 8.23.4, js-yaml 4.3.3 and 3.15.3
+
+- **`ws` 8.23.1 to 8.23.4** (root `overrides` floor raised to `^8.23.4`): GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525 (high, denial of service through crafted WebSocket frames or compressed
+  payloads). **Reachable:** `ws` is the WebSocket transport of the socket.io server (`engine.io`), which any client
+  can open on a core that serves socket.io. Update promptly.
+- **`js-yaml` 4.3.2 to 4.3.3** (`boiler` floor raised to `^4.3.3`) and **3.15.2 to 3.15.3** (through `charlatan`, a
+  development dependency): GHSA-2xrw-5p2q-h55j (high, resource consumption on crafted YAML). Not reachable by API
+  callers: the core parses YAML only from its own configuration files, a join bundle from its CA holder and the
+  operator's command-line tools.
+
+### Input check for lone UTF-16 surrogates: where it sits
+
+- `utils.loneSurrogates` (`components/utils/src/loneSurrogates.ts`): `inputProblem(value, { maxDepth,
+  maxObjectKeys, loneSurrogates })` walks plain objects and arrays once, without recursion, and returns the first
+  problem (`depth`, `keys`, or `loneSurrogate` with a bounded, printable-ASCII path); `boundedInputProblem`,
+  `loneSurrogatePath` and `inputRefusalMessage` apply it with a 64-level bound for the checks outside the
+  dispatcher. The string test is `String.prototype.isWellFormed` (a regular expression where it is missing).
+- `API.call` (`components/api-server/src/API.ts`) runs `callParamsProblem` (`callLimits.ts`) on every call that is
+  not inside a batch: the `limits.json` shape limits and the surrogate check in the same walk, which replaces the
+  former `jsonShapeProblem` walk (kept as a wrapper with the same messages).
+- Outside the dispatcher: `middleware.refuseLoneSurrogates` (and `loneSurrogateRefusal(req)` for a handler that
+  answers its own credential check first) on the `/system/*` gate, on `/reg/records` after its admin-key check
+  and on the HF server; `withRouteGuard` (`components/api-server/src/routes/guardedRoutes.ts`) puts it first on
+  every route `routes/reg/access.ts` registers (a route registered with `route()`, `use()` or a router is not
+  covered); `guardRoute` in `components/oauth2/src/routes.ts` for the OAuth2 routes; socket.io `subscribe` in
+  `socket-io/Manager.ts`. Conditions given as JSON strings to `events.get` are parsed after the dispatcher and
+  keep their own check (`storages/shared/contentQueryConditions.ts`).
+
 ### Dependency (development): minimatch 11.0.31
 
 The development tools' copies of `minimatch` 11 (through `c8`, `mocha`, `glob`, the lint plugins) move from 11.0.10

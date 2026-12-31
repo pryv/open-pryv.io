@@ -12,7 +12,7 @@ const errors = require('errors').factory;
 const Result = require('./Result.ts').default;
 const { getConfigSync, getLogger } = require('@pryv/boiler');
 const observability = require('business/src/observability/index.ts');
-const { readCallLimits, acquireCallSlot, jsonShapeProblem } = require('./callLimits.ts');
+const { readCallLimits, acquireCallSlot, callParamsProblem } = require('./callLimits.ts');
 
 const logger = getLogger('api');
 
@@ -195,14 +195,16 @@ class API {
 
     if (methodList == null) { return callback(errors.invalidMethod(methodId), null); }
 
-    // Per-call ceilings. The calls of a batch run inside the batch's own call,
-    // which already holds a slot and whose parameters (theirs included) were
-    // already checked.
+    // Per-call ceilings and input checks, for every transport (HTTP bodies and
+    // query strings, multipart fields, socket.io): the shape limits and a lone
+    // UTF-16 surrogate anywhere in the parameters. The calls of a batch run
+    // inside the batch's own call, which already holds a slot and whose
+    // parameters (theirs included) were already checked.
     let releaseSlot: () => void = () => {};
     if (context.genericDispatch !== 'batch') {
       const limits = readCallLimits(configValue);
-      const shapeProblem = jsonShapeProblem(params, limits);
-      if (shapeProblem != null) { return callback(errors.invalidParametersFormat(`Invalid parameters: ${shapeProblem}.`), null); }
+      const paramsProblem = callParamsProblem(params, limits);
+      if (paramsProblem != null) { return callback(errors.invalidParametersFormat(paramsProblem), null); }
       // Only authenticated calls count: the account of a call without an
       // access comes from the URL, so counting it would let anyone who knows a
       // username use up that account's budget. One access gets a smaller

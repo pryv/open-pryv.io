@@ -137,6 +137,9 @@ class Server {
     const maxSizeMb = Number(config.get('uploads:maxSizeMb'));
     app.use(express.json({ limit: (Number.isFinite(maxSizeMb) && maxSizeMb > 0 ? maxSizeMb : 50) + 'mb' }));
     app.use(middleware.override);
+    // The series bodies do not go through the API server's call dispatcher:
+    // the same input check it applies to every method call.
+    app.use(middleware.refuseLoneSurrogates);
     app.all('/*', getAuth);
     this.defineApplication(app);
     app.use(middleware.notFound);
