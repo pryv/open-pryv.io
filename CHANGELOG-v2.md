@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Multi-core: the node certificate renewal retries transient failures for a few minutes
+
+- A renewal of a core's node certificate (its Raft TLS identity) that fails because the platform store or the CA
+  holder does not answer (rqlite `HTTP 503: leader not found`, no answer, a timeout, the CA holder or its gateway
+  answering 503, 502 or 504), as when a core starts while the rqlite leader or the CA holder restarts, is now tried
+  again after 30 s, 1, 2, 4 and 8 minutes (about 15 minutes in all), then at the usual 12-hour run. Before, the next
+  attempt came only with the 12-hour run, so a leader restarting at boot cost a whole renewal cycle. Each attempt
+  logs one line, at the level of the other renewal failures (info outside the warning window), naming when it is
+  tried again. A refusal by the CA holder (400, 401, 403, a ledger refusal), a CA holder of an earlier release
+  (404), its certificate refused by this core, an unusable answer or a local file problem is not retried before the
+  12-hour run, as before. No configuration change.
+
 ### Install wizard: the config file holds the floor, the other settings are set in the portal
 
 - `bin/init.js` (`pryvio/open-pryv.io init`) can write the config file's floor (`--files=floor`, answer key
