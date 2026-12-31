@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Install wizard: the config file holds the floor, the other settings are set in the portal
+
+- **BREAKING (scripted installs):** `bin/init.js` (`pryvio/open-pryv.io init`) with an administration portal now
+  writes the config file's floor by default (`--files=floor`, answer key `files`): what the core needs before the
+  platform store answers (topology, listen ports, TLS, storages, secrets, cluster credentials, logs, the portal's
+  hosted site) and the values its first boot requires (`service.name`, `home`, `support`, `terms`, `eventTypes`,
+  `serial`, `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `auth.trustedApps`). It no longer writes
+  `access.defaultAuthUrl`, `oauth.consentUrl`, `service.account`, `service.assets.definitions`,
+  `http.trustedProxies`, `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail
+  service, and does not ask for them: they are set in the portal after setup (Platform configuration), where a
+  row of the platform store applies on every core. An answer given for one of them (file, environment, profile)
+  is still written. Until they are set, `/reg/access` answers `authUrl: null` and `GET /oauth2/authorize`
+  answers `500`, as on any core without them. The profiles `production-dnsless` and `production-subdomains`
+  change accordingly; `dev` and `ci` keep the full file. To keep the previous file, pass `--files=full` (or the
+  answer key `files: full`). The full file is imposed, and `floor` refused, without a portal (`portal.mode:
+  none`) and with a lockdown profile that makes platform configuration keys read-only (`gitops`). An existing
+  config file is never rewritten (init refuses unless `--force`).
+- The wizard asks for the portal before the settings of the platform store, and, in an interactive run, what the
+  file holds (`floor` by default). Its next steps end with "Continue in the portal": the portal address and the
+  settings left to it, with the values the answers suggest (for example `oauth.consentUrl` from the auth UI
+  address).
+- `GET /system/setup/checks`: new check `sign-in-pages`: `warn` when `access.defaultAuthUrl` or
+  `oauth.consentUrl` is not set, `info` when only `service.account` is not, `ok` when all three are (a platform
+  store row counts).
+- `bin/check-config.js`: the lines of keys the platform store holds are listed by name (never their value), by
+  what a row does to them on a running core: replaced on every core (the line is the fallback), required at boot
+  (kept on the first core of a new platform, removable once the row exists), replaced by a row of this core,
+  merged by name (`hostedSites`, `adapterRoutes`), this core's minimum, or pinned
+  (`platform.configStore.localOnly`); under `platform.configStore.ignore: true` they apply as written. A missing
+  `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
+  hold it, and stays a warning on a core that ignores the store or pins the key.
+
 ### `cmc.reachId`: the entry carries `state` and `delegable`
 
 - Added: the `entry` of `cmc.reachId` (`GET /{username}/cmc/reach/id`) now holds `state` (`active` or `ended`)

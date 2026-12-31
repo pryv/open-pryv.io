@@ -174,17 +174,62 @@ services:
       '  passwordResetPageURL: https://app.example.com/reset-password\n' +
       '  emailVerificationPageURL: https://app.example.com/verify-email'));
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
-    assert.ok(!/emailVerificationPageURL/.test(res.stdout),
+    // (The key is named only in the list of lines the platform store may replace.)
+    assert.ok(!/emailVerificationPageURL missing/.test(res.stdout),
       'no email-verification warning is expected: ' + res.stdout);
   });
 
-  it('[CKCF4] an auth UI without service.account gets a warning; setting it clears it', () => {
+  it('[CKCF4] an auth UI without service.account is reported; setting it clears it', () => {
     const without = runCheck(BASE);
     assert.strictEqual(without.status, 0, without.stdout + without.stderr);
     assert.match(without.stdout, /service\.account is not set/);
     const withAccount = runCheck(BASE.replace('  terms: https://example.com/terms',
       '  terms: https://example.com/terms\n  account: https://app.example.com'));
-    assert.ok(!/service\.account/.test(withAccount.stdout), withAccount.stdout);
+    assert.ok(!/service\.account is not set/.test(withAccount.stdout), withAccount.stdout);
+  });
+
+  it('[CKSB1] the lines of keys the platform store holds are told as the running core treats them, by name only', () => {
+    const res = runCheck(BASE
+      .replace('  keyRoot: a-test-key-root-0123456789abcdef', '  keyRoot: a-test-key-root-0123456789abcdef\n  passwordComplexityMinLength: 12')
+      .replace('  defaultAuthUrl: https://app.example.com/auth', '  defaultAuthUrl: https://app.example.com/auth\n  logoHosts: [logos.example.com]') + `
+logs:
+  console:
+    level: warn
+hostedSites:
+  admin:
+    proxy: https://pryv.github.io/app-web-platform-portal/0.17.1/
+`);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    const out = res.stdout;
+    assert.match(out, /\d+ line\(s\) of keys the platform store holds too \(what a row does to each line on a running core: node bin\/platform-config\.js files-report\)/);
+    assert.match(out, /a platform row replaces the line on every core that applies it \(the line is the fallback\): access\.defaultAuthUrl, access\.logoHosts\n/);
+    assert.match(out, /required at boot, a platform row replaces the line: keep it on the first core of a new platform \(no row yet\); removable once the row exists: auth\.passwordResetPageURL, auth\.trustedApps, service\.eventTypes, service\.home, service\.name, service\.support, service\.terms\n/);
+    assert.match(out, /per core, a row of this core replaces the line: logs\.console\.level\n/);
+    assert.match(out, /merged by name with the rows \(a row adds or changes an entry, the entries of the line stay\): hostedSites\n/);
+    assert.match(out, /this core's minimum \(a row applies here only when stricter\): auth\.passwordComplexityMinLength\n/);
+    assert.doesNotMatch(out, /logos\.example\.com|: 12\b/, 'no value printed');
+    assert.doesNotMatch(out, /service\.serial/, 'not a key of the platform store');
+  });
+
+  it('[CKSB2] a core that ignores the store or pins a key: the lines apply as written; an unset store setting is a warning there, a note elsewhere', () => {
+    const noAuthUrl = BASE.replace(/^access:\n {2}defaultAuthUrl: .*\n/m, '');
+    const fromStore = runCheck(noAuthUrl);
+    assert.strictEqual(fromStore.status, 0, fromStore.stdout + fromStore.stderr);
+    assert.match(fromStore.stdout, /\n {2}access\.defaultAuthUrl missing or unset .*\(Not set in the files: the platform store may hold it, set in the portal, Platform configuration; not read here\.\)/);
+    assert.doesNotMatch(fromStore.stdout, /⚠ access\.defaultAuthUrl/);
+    const ignored = runCheck(noAuthUrl + `  configStore:
+    ignore: true
+`);
+    assert.strictEqual(ignored.status, 0, ignored.stdout + ignored.stderr);
+    assert.match(ignored.stdout, /platform\.configStore\.ignore is true: this core reads no value from the platform store; the line\(s\) of keys it can hold apply as written: auth\.passwordResetPageURL, /);
+    assert.match(ignored.stdout, /⚠ access\.defaultAuthUrl missing or unset/);
+    assert.doesNotMatch(ignored.stdout, /Not set in the files: the platform store may hold it/);
+    const pinned = runCheck(noAuthUrl + `  configStore:
+    localOnly: [access.defaultAuthUrl, service.name]
+`);
+    assert.strictEqual(pinned.status, 0, pinned.stdout + pinned.stderr);
+    assert.match(pinned.stdout, /pinned to the files \(platform\.configStore\.localOnly\): no row applies on this core: service\.name\n/);
+    assert.match(pinned.stdout, /⚠ access\.defaultAuthUrl missing or unset/);
   });
 
   it('[CKCF5] services.mfa gets the boot check, merged over the shipped defaults', () => {
@@ -965,7 +1010,7 @@ oauth:
     assert.match(bad.stderr, /allowedAudiences: "https:\/\/example\.com\/\{username\}\/adapter\/calendar\/api" is not a valid per-user audience/);
   });
 
-  it('[CKOC1] a config without oauth.consentUrl passes with a warning; setting it clears the warning', () => {
+  it('[CKOC1] a config without oauth.consentUrl passes, the missing page reported; setting it clears the report', () => {
     const without = runCheck(BASE);
     assert.strictEqual(without.status, 0, without.stdout + without.stderr);
     assert.match(without.stdout, /oauth\.consentUrl is not set: GET \/oauth2\/authorize answers 500/);
@@ -981,7 +1026,7 @@ oauth:
   stateKey: k3yV4lue-a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5
 `);
     assert.strictEqual(withUrl.status, 0, withUrl.stdout + withUrl.stderr);
-    assert.ok(!/oauth\.consentUrl/.test(withUrl.stdout), withUrl.stdout);
+    assert.ok(!/oauth\.consentUrl is not set/.test(withUrl.stdout), withUrl.stdout);
   });
 
   it('[CKOC2] oauth.stateKey: unset or empty with a consent page is a problem, without one it is silent; a placeholder is a problem; a random value is clean', () => {
@@ -1505,7 +1550,8 @@ describe('[CKLM] bin/check-config.js limits', function () {
     assert.match(typo.stdout, /limits\.acount is not a setting/);
     assert.match(typo.stdout, /limits\.events\.maxContentByte is not a setting/);
     const quiet = runCheck(yamlOf({ 'limits.events.maxContentBytes': 0, 'limits.events.maxAttachments': 0 }));
-    assert.doesNotMatch(quiet.stdout, /limits\./);
+    // (The keys are named only in the list of lines the platform store may replace.)
+    assert.doesNotMatch(quiet.stdout.replace(/^ {4}a platform row replaces the line.*$/m, ''), /limits\./);
   });
 });
 

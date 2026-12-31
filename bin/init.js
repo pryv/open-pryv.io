@@ -69,7 +69,13 @@ process.on('SIGINT', () => {
 // flags). `dryRun` runs the full wizard but writes nothing: it previews
 // every file it would produce. `force` overwrites an existing config +
 // launcher scripts without prompting.
-const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null };
+const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null, files: null };
+
+// What the config file holds (`--files`, answer key `files`): `floor`, what a
+// core needs before the platform store answers (the settings the store holds
+// are set in the portal); `full`, every setting the wizard knows, as before.
+const FILES_MODES = ['floor', 'full'];
+let FILES_MODE = 'full';
 
 // Canned answer sets, one YAML file per profile (an implementer adds one by
 // dropping a file there). Same format as a --config-from file.
@@ -135,6 +141,14 @@ Options:
                         what this core keeps out of the API. Answer key
                         lockdown.profile. --inside-paas implies dokku; "none"
                         writes no block.
+  --files=<floor|full>  What the config file holds (answer key files). floor (the
+                        default with a portal): what this core needs before the
+                        platform store answers, plus the values its first boot
+                        requires; the other settings (sign-in pages, OAuth consent
+                        page, account app, mail, workers) are set in the portal
+                        after setup. full: every setting the wizard knows, in this
+                        file. Without a portal, or with a lockdown profile that makes
+                        platform configuration keys read-only (gitops), full.
   -h, --help            Show this help and exit.
 
 The admin key scope (auth.adminAccessKeyScope): an interactive run asks
@@ -156,9 +170,10 @@ file keys are reported.
 }
 
 function parseArgs (argv) {
-  const opts = { help: false, dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null };
+  const opts = { help: false, dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null, files: null };
   for (const a of argv) {
     if (a === '-h' || a === '--help') opts.help = true;
+    else if (a.startsWith('--files=')) opts.files = a.slice('--files='.length);
     else if (a.startsWith('--setup-code-hash=')) opts.setupCodeHash = a.slice('--setup-code-hash='.length);
     else if (a.startsWith('--lockdown-profile=')) opts.lockdownProfile = a.slice('--lockdown-profile='.length);
     else if (a === '--dry-run') opts.dryRun = true;
@@ -168,8 +183,9 @@ function parseArgs (argv) {
     else if (a === '--inside-paas') opts.insidePaas = true;
     else if (a.startsWith('--config-from=')) opts.configFrom = a.slice('--config-from='.length);
     else if (a.startsWith('--profile=')) opts.profile = a.slice('--profile='.length);
-    else if (a === '--config-from' || a === '--profile' || a === '--setup-code-hash' || a === '--lockdown-profile') {
-      process.stderr.write(`init: ${a} needs a value: ${a}=<${a === '--profile' || a === '--lockdown-profile' ? 'name' : a === '--setup-code-hash' ? 'sha256' : 'file'}>. Try --help.\n`);
+    else if (a === '--config-from' || a === '--profile' || a === '--setup-code-hash' || a === '--lockdown-profile' || a === '--files') {
+      const shape = a === '--profile' || a === '--lockdown-profile' ? 'name' : a === '--setup-code-hash' ? 'sha256' : a === '--files' ? 'floor|full' : 'file';
+      process.stderr.write(`init: ${a} needs a value: ${a}=<${shape}>. Try --help.\n`);
       process.exit(2);
     } else if (a.startsWith('-')) {
       process.stderr.write(`init: unknown option "${a}". Try --help.\n`);
@@ -405,6 +421,53 @@ async function resolveAdminKeyScope (portalWritten) {
   console.log('                with the key keep working)');
   console.log(`  (answer key auth.adminAccessKeyScope: ${ADMIN_KEY_SCOPES.join(' or ')})`);
   return (await askYesNo('Restrict the admin key to break-glass use?', portalWritten, key)) ? 'break-glass' : 'full';
+}
+
+/**
+ * What the config file holds (`FILES_MODES`), from --files or the answer key
+ * `files`, else asked (interactive) or `floor`. `full` is imposed, and a
+ * `floor` answer refused, when no portal is written (nowhere to continue) or
+ * when the lockdown profile makes platform configuration keys read-only (the
+ * settings are then managed in the files, gitops).
+ */
+async function resolveFilesMode (portalWritten, lockdownProfile) {
+  const key = 'files';
+  const readonlyKeys = lockdownProfile?.block?.platformConfig?.readonly || [];
+  let why = null;
+  if (!portalWritten) why = 'no administration portal is written (portal.mode none): the settings go to this file';
+  else if (readonlyKeys.length > 0) why = `the lockdown profile ${lockdownProfile.name} makes platform configuration keys read-only: the settings go to this file`;
+  const flag = OPTS.files != null ? String(OPTS.files).trim().toLowerCase() : null;
+  if (flag != null && !FILES_MODES.includes(flag)) throw usageError(`init: invalid value "${OPTS.files}" for --files; expected ${FILES_MODES.join(' or ')}.`);
+  if (why != null) {
+    if (flag === 'floor') throw usageError(`init: --files=floor, but ${why}.`);
+    return { mode: forcedAnswer(key, 'full', why, raw => raw === 'full'), why };
+  }
+  if (flag != null) return { mode: flag, why: null };
+  const supplied = autoAnswer(key);
+  if (supplied !== undefined && String(supplied).trim() !== '' && !FILES_MODES.includes(String(supplied).trim().toLowerCase())) {
+    throw invalidAnswer(key, supplied, FILES_MODES.join(' or '));
+  }
+  if (supplied === undefined && !OPTS.nonInteractive) {
+    console.log('  floor → this file holds what the core needs before the platform store answers; the sign-in');
+    console.log('          pages, OAuth consent page, account app, mail and workers are set in the portal');
+    console.log('  full  → every setting the wizard knows is written to this file');
+  }
+  return { mode: await askChoice('What should the config file hold?', FILES_MODES, 0, key), why: null };
+}
+
+/**
+ * A prompt for a setting the platform store holds: in floor mode it is not
+ * asked (the portal sets it) and the default is taken; an answer given (file,
+ * env, profile) is still taken.
+ */
+async function askStored (question, defaultValue, key) {
+  if (FILES_MODE === 'floor' && autoAnswer(key) === undefined) return defaultValue;
+  return ask(question, defaultValue, key);
+}
+
+/** Whether a programmatic answer was given for `key` (in floor mode, such a setting is written). */
+function answerGiven (key) {
+  return autoAnswer(key) !== undefined;
 }
 
 /**
@@ -2075,6 +2138,7 @@ async function main () {
   OPTS.insidePaas = parsed.insidePaas;
   OPTS.setupCodeHash = parsed.setupCodeHash;
   OPTS.lockdownProfile = parsed.lockdownProfile;
+  OPTS.files = parsed.files;
   if (OPTS.configFrom) ANSWERS = loadAnswersFile(OPTS.configFrom);
   if (OPTS.profile) PROFILE = loadProfile(OPTS.profile);
 
@@ -2456,23 +2520,63 @@ async function main () {
     console.log();
   }
 
-  // 9-13. Defaulted fields with confirmation
-  console.log('▸ Defaulted fields (press enter to accept)');
+  // 8b. Administration portal: a hosted site on a reserved platform name.
+  // Written on new installs only (the name becomes a reserved username, so an
+  // existing platform adds it by hand after checking no account holds it).
+  // Asked before the settings the platform store holds: with a portal they
+  // can be set there after setup (8c).
+  const portalDefaults = require('../components/business/src/admin/portalDefaults.ts');
+  console.log('▸ Administration portal');
+  console.log('  pages  → expose the portal published on GitHub Pages (version matching this core)');
+  console.log('           through this core; nothing to deploy, needs outbound HTTPS to pryv.github.io');
+  console.log('  static → serve a portal build from a folder on this host (custom builds, air-gapped)');
+  console.log('  none   → no portal (setup and administration by the API and the command line)');
+  const portalMode = await askChoice('Expose the administration portal?', ['pages', 'static', 'none'], 0, 'portal.mode');
+  let portalSite = null;
+  let portalStatic = null;
+  if (portalMode !== 'none') {
+    portalSite = (await askNonEmpty('  Site name (a reserved name: no account may use it)', portalDefaults.PORTAL_DEFAULT_SITE, 'portal.site')).toLowerCase();
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(portalSite) || portalSite.length > 63) {
+      throw invalidAnswer('portal.site', portalSite, 'a DNS label (1-63 lowercase letters, digits or inner hyphens)');
+    }
+    if (portalMode === 'static') {
+      portalStatic = await askNonEmpty('  Folder holding the portal build (its index.html), inside the container', `${absConfigDir}/sites/${portalSite}`, 'portal.static');
+    }
+  }
+  console.log();
+
+  // 8c. What the config file holds: the floor (the settings the platform
+  // store holds are set in the portal after setup), or every setting.
+  console.log('▸ Configuration file');
+  const filesMode = await resolveFilesMode(portalMode !== 'none', lockdownProfile);
+  FILES_MODE = filesMode.mode;
+  console.log(`  files: ${FILES_MODE}${filesMode.why != null ? ` (${filesMode.why})` : ''}`);
+  console.log();
+  const floor = FILES_MODE === 'floor';
+
+  // 9-13. Defaulted fields with confirmation. In floor mode they are not
+  // asked: the values the first boot requires are derived (an answer given is
+  // taken), the others are set in the portal.
+  console.log(floor
+    ? '▸ Values the first boot requires (derived; changed later in the portal, Platform configuration)'
+    : '▸ Defaulted fields (press enter to accept)');
 
   // passwordResetPageURL: derived from authUiUrl (the auth UI hosts the page).
   const defaultPasswordResetPageURL = `${authUiUrl}/reset-password`;
-  const passwordResetPageURL = await ask('  auth.passwordResetPageURL (derived from auth UI)', defaultPasswordResetPageURL, 'auth.passwordresetpageurl');
+  const passwordResetPageURL = await askStored('  auth.passwordResetPageURL (derived from auth UI)', defaultPasswordResetPageURL, 'auth.passwordresetpageurl');
 
   // emailVerificationPageURL: sibling page under the same auth UI. Email
   // verification is on by default and this URL is what the mailed link opens;
   // without it the feature stays off with a boot warning.
   const defaultEmailVerificationPageURL = `${authUiUrl}/verify-email`;
-  const emailVerificationPageURL = await ask('  auth.emailVerificationPageURL (derived from auth UI)', defaultEmailVerificationPageURL, 'auth.emailverificationpageurl');
+  const emailVerificationPageURL = await askStored('  auth.emailVerificationPageURL (derived from auth UI)', defaultEmailVerificationPageURL, 'auth.emailverificationpageurl');
 
   // oauth.consentUrl: the auth UI's OAuth consent page. GET /oauth2/authorize
   // redirects there; without it the OAuth authorization flow answers 500.
+  // Not required at boot: in floor mode written only when answered.
   const defaultConsentUrl = `${authUiUrl}/oauth2-authorize`;
-  const consentUrl = await ask('  oauth.consentUrl (derived from auth UI)', defaultConsentUrl, 'oauth.consenturl');
+  const consentUrlWritten = !floor || answerGiven('oauth.consenturl');
+  const consentUrl = consentUrlWritten ? await ask('  oauth.consentUrl (derived from auth UI)', defaultConsentUrl, 'oauth.consenturl') : null;
 
   // trustedApps: must whitelist BOTH the operator's own publicUrl AND the
   // auth UI origin (otherwise the /reg/access flow loaded from the auth app,
@@ -2493,30 +2597,56 @@ async function main () {
     trustedOrigins.add(`https://access.${dnsDomain}`);
   }
   const defaultTrustedApps = [...trustedOrigins].map(o => `*@${o}`).join(', ');
-  // The portal's own entry is added with the portal step below.
-  let trustedApps = await ask(`  auth.trustedApps (auth UI + publicUrl origins${dnsLess ? '' : ' + reg/access hosts'})`, defaultTrustedApps, 'auth.trustedapps');
+  let trustedApps = await askStored(`  auth.trustedApps (auth UI + publicUrl origins${dnsLess ? '' : ' + reg/access hosts'})`, defaultTrustedApps, 'auth.trustedapps');
+  // The portal signs in with its own app id from its own origin.
+  if (portalMode !== 'none') {
+    const portalEntry = `${portalDefaults.PORTAL_APP_ID}@${originOf(portalDefaults.portalUrl({ site: portalSite, dnsLess, publicUrl, dnsDomain }))}`;
+    if (!trustedApps.split(',').map(s => s.trim()).includes(portalEntry)) {
+      trustedApps = trustedApps.trim() === '' ? portalEntry : `${trustedApps}, ${portalEntry}`;
+    }
+  }
 
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  // service.serial is not a key of the platform store: asked in both modes.
   const serviceSerial = await ask('  service.serial (build tag)', today, 'service.serial');
-  const serviceHome = await ask('  service.home URL', publicUrl, 'service.home');
-  const serviceSupport = await ask('  service.support URL', publicUrl, 'service.support');
-  const serviceTerms = await ask('  service.terms URL', publicUrl, 'service.terms');
-  const serviceEventTypes = await ask('  service.eventTypes URL', 'https://pryv.github.io/event-types/flat.json', 'service.eventtypes');
-  // UI assets (login button, CSS, icons): the core serves none itself.
-  const serviceAssetsDefinitions = await ask('  service.assets.definitions URL (UI assets)', DEFAULT_ASSETS_DEFINITIONS, 'service.assets.definitions');
+  const serviceHome = await askStored('  service.home URL', publicUrl, 'service.home');
+  const serviceSupport = await askStored('  service.support URL', publicUrl, 'service.support');
+  const serviceTerms = await askStored('  service.terms URL', publicUrl, 'service.terms');
+  const serviceEventTypes = await askStored('  service.eventTypes URL', 'https://pryv.github.io/event-types/flat.json', 'service.eventtypes');
+  // UI assets (login button, CSS, icons): the core serves none itself. Not
+  // required at boot (the public Pryv set by default): in floor mode written
+  // only when answered.
+  const serviceAssetsDefinitions = !floor || answerGiven('service.assets.definitions')
+    ? await ask('  service.assets.definitions URL (UI assets)', DEFAULT_ASSETS_DEFINITIONS, 'service.assets.definitions')
+    : null;
+  if (floor) {
+    for (const [name, value] of [['auth.passwordResetPageURL', passwordResetPageURL], ['auth.emailVerificationPageURL', emailVerificationPageURL],
+      ['auth.trustedApps', trustedApps], ['service.home', serviceHome], ['service.support', serviceSupport], ['service.terms', serviceTerms],
+      ['service.eventTypes', serviceEventTypes]]) {
+      console.log(`  ${name}: ${value}`);
+    }
+  }
   console.log();
 
-  // 13. HFS workers
-  console.log('▸ High-frequency series (HFS)');
-  console.log('  Disable if you don\'t use series:* event types — saves ~250MB RAM per box.');
-  const hfsEnabled = await askYesNo('Enable HFS (1 worker on :4000)?', true, 'hfs.enabled');
-  const hfsWorkers = hfsEnabled ? 1 : 0;
-  console.log();
+  // 13. HFS workers (a setting of each core the platform store holds: in
+  // floor mode not asked, the default applies unless answered).
+  const hfsAsked = !floor || answerGiven('hfs.enabled');
+  let hfsWorkers = null;
+  if (hfsAsked) {
+    console.log('▸ High-frequency series (HFS)');
+    console.log('  Disable if you don\'t use series:* event types — saves ~250MB RAM per box.');
+    const hfsEnabled = await askYesNo('Enable HFS (1 worker on :4000)?', true, 'hfs.enabled');
+    hfsWorkers = hfsEnabled ? 1 : 0;
+    console.log();
+  }
 
-  // 14. Email service
-  console.log('▸ Email service');
-  console.log('  Required for password-reset + welcome emails. Skip now → configure later.');
-  const emailEnabled = await askYesNo('Configure email service now?', false, 'email.enabled');
+  // 14. Email service (in floor mode not asked: mail delivery is set per core
+  // in the portal, unless answered).
+  if (!floor || answerGiven('email.enabled')) {
+    console.log('▸ Email service');
+    console.log('  Required for password-reset + welcome emails. Skip now → configure later.');
+  }
+  const emailEnabled = !floor || answerGiven('email.enabled') ? await askYesNo('Configure email service now?', false, 'email.enabled') : false;
   let emailConfig = null;
   if (emailEnabled) {
     emailConfig = {
@@ -2530,34 +2660,6 @@ async function main () {
     };
     console.log();
   }
-
-  // 15. Administration portal: a hosted site on a reserved platform name.
-  // Written on new installs only (the name becomes a reserved username, so an
-  // existing platform adds it by hand after checking no account holds it).
-  const portalDefaults = require('../components/business/src/admin/portalDefaults.ts');
-  console.log('▸ Administration portal');
-  console.log('  pages  → expose the portal published on GitHub Pages (version matching this core)');
-  console.log('           through this core; nothing to deploy, needs outbound HTTPS to pryv.github.io');
-  console.log('  static → serve a portal build from a folder on this host (custom builds, air-gapped)');
-  console.log('  none   → no portal (setup and administration by the API and the command line)');
-  const portalMode = await askChoice('Expose the administration portal?', ['pages', 'static', 'none'], 0, 'portal.mode');
-  let portalSite = null;
-  let portalStatic = null;
-  if (portalMode !== 'none') {
-    portalSite = (await askNonEmpty('  Site name (a reserved name: no account may use it)', portalDefaults.PORTAL_DEFAULT_SITE, 'portal.site')).toLowerCase();
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(portalSite) || portalSite.length > 63) {
-      throw invalidAnswer('portal.site', portalSite, 'a DNS label (1-63 lowercase letters, digits or inner hyphens)');
-    }
-    if (portalMode === 'static') {
-      portalStatic = await askNonEmpty('  Folder holding the portal build (its index.html), inside the container', `${absConfigDir}/sites/${portalSite}`, 'portal.static');
-    }
-    // The portal signs in with its own app id from its own origin.
-    const portalEntry = `${portalDefaults.PORTAL_APP_ID}@${originOf(portalDefaults.portalUrl({ site: portalSite, dnsLess, publicUrl, dnsDomain }))}`;
-    if (!trustedApps.split(',').map(s => s.trim()).includes(portalEntry)) {
-      trustedApps = trustedApps.trim() === '' ? portalEntry : `${trustedApps}, ${portalEntry}`;
-    }
-  }
-  console.log();
 
   // 15b. What the admin key opens. With named administrators (the setup's
   // first administrator, through the portal or the built-in setup page), the
@@ -2768,13 +2870,18 @@ async function main () {
       emailVerificationPageURL,
       trustedApps
     },
-    access: {
-      // The full auth-UI landing URL (open-pryv.io appends ?key=…&poll=… etc.)
-      // The reset-password page is a sibling route under the same base.
-      defaultAuthUrl: `${authUiUrl}/auth`
-    },
+    // Floor mode: set in the portal (Sign-in pages and apps).
+    ...(floor
+      ? {}
+      : {
+          access: {
+            // The full auth-UI landing URL (open-pryv.io appends ?key=…&poll=… etc.)
+            // The reset-password page is a sibling route under the same base.
+            defaultAuthUrl: `${authUiUrl}/auth`
+          }
+        }),
     oauth: {
-      consentUrl,
+      ...(consentUrlWritten ? { consentUrl } : {}),
       // Consent-state signing secret, per core and used for nothing else.
       // Losing it only cancels the consent screens open at that moment, so it
       // is generated, never asked, and needs no backup.
@@ -2787,10 +2894,12 @@ async function main () {
       // in progress, so it needs no backup.
       stateKey: genSecret(32)
     },
+    // Floor mode: the worker counts are the defaults (a row of this core in
+    // the portal changes them), the HFS one written only when answered.
     cluster: {
-      apiWorkers: 2,
-      hfsWorkers,
-      previewsWorker: true,
+      ...(floor ? {} : { apiWorkers: 2 }),
+      ...(hfsWorkers != null ? { hfsWorkers } : {}),
+      ...(floor ? {} : { previewsWorker: true }),
       peerKey: clusterPeerKey,
       peerAuth: 'signed-only'
     },
@@ -2804,7 +2913,8 @@ async function main () {
       // Only these peers' X-Forwarded-For is believed for the recorded client
       // address (audit). Loopback covers a same-host proxy and the core's own
       // HFS dispatcher; see the appendix for a proxy on a Docker bridge.
-      trustedProxies: ['loopback']
+      // Floor mode: the default (loopback), a row of this core changes it.
+      ...(floor ? {} : { trustedProxies: ['loopback'] })
     },
     service: {
       name: serviceName,
@@ -2813,9 +2923,10 @@ async function main () {
       home: serviceHome,
       support: serviceSupport,
       terms: serviceTerms,
-      assets: { definitions: serviceAssetsDefinitions },
+      ...(serviceAssetsDefinitions != null ? { assets: { definitions: serviceAssetsDefinitions } } : {}),
       // The account app (self-service account pages) is the auth UI itself.
-      account: authUiUrl
+      // Floor mode: set in the portal (Sign-in pages and apps).
+      ...(floor ? {} : { account: authUiUrl })
     },
     storages: {
       base: { engine: dbEngine },
@@ -2973,9 +3084,20 @@ async function main () {
   yamlBody += '# file with `./config-to-env.sh` — it writes a sibling env file (one\n';
   yamlBody += '# KEY=VALUE per config key, nested paths joined with __) consumable by\n';
   yamlBody += '# `docker run --env-file <file>.env pryvio/open-pryv.io`.\n';
+  if (floor) {
+    yamlBody += '#\n# This file holds what this core needs before the platform store answers, and\n';
+    yamlBody += '# the values its first boot requires. The other settings are held by the\n';
+    yamlBody += '# platform store: set them in the portal (Platform configuration) after setup.\n';
+    yamlBody += '# A row of the store replaces a line of this file; `node bin/platform-config.js\n';
+    yamlBody += '# files-report` says which lines a row has made removable.\n';
+  }
 
   yamlBody += section(yaml, 'Service identity',
-    'What the SDK + /reg/service/info expose to clients.',
+    floor
+      ? ['What the SDK + /reg/service/info expose to clients.',
+          'Required at the first boot; the platform store holds them (portal: Platform configuration,',
+          'Service identity), a row replaces these lines on every core. service.serial stays here.']
+      : 'What the SDK + /reg/service/info expose to clients.',
     { service: config.service });
 
   if (dnsLess) {
@@ -3006,8 +3128,11 @@ async function main () {
   }
 
   const httpDoc = ['Workers bind on `port`.',
-    'trustedProxies: proxies whose X-Forwarded-For is believed for the audit client address',
-    '(loopback = same-host proxy + the core\'s HFS dispatcher; list a remote or Docker-bridge proxy).'];
+    ...(floor
+      ? ['trustedProxies (not written: the default, loopback): proxies whose X-Forwarded-For is believed',
+          'for the audit client address; a row of this core changes it (portal, This core).']
+      : ['trustedProxies: proxies whose X-Forwarded-For is believed for the audit client address',
+          '(loopback = same-host proxy + the core\'s HFS dispatcher; list a remote or Docker-bridge proxy).'])];
   if (config.http.ssl) {
     httpDoc.push('http.ssl.{keyFile,certFile} are populated at first boot by master.js',
       '(selfSignedPlaceholder seeds them; ACME rotates them on issuance).');
@@ -3046,18 +3171,27 @@ async function main () {
       'that joins later receives it in its bootstrap bundle, v6), never changed, backed up.',
       'trustedApps controls which origins',
       'can use /reg/access (the auth-UI popup flow).',
+      ...(floor
+        ? ['trustedApps and the two page URLs are required at the first boot; the platform store',
+            'holds them (portal: Platform configuration, Sign-in pages and apps), a row replaces these lines.']
+        : []),
       'adminAccessKeyScope: full (the admin key opens every route that takes it) or',
       'break-glass (recovery and status routes only; the rest needs an administrator session).'],
     { auth: config.auth });
 
-  yamlBody += section(yaml, 'app-web-user-account integration',
-    ['URL of the React auth app that hosts consent + sign-in + password-reset pages.',
-      'Defaults to the canonical Pryv-hosted public build; fork to rebrand.'],
-    { access: config.access });
+  if (config.access) {
+    yamlBody += section(yaml, 'app-web-user-account integration',
+      ['URL of the React auth app that hosts consent + sign-in + password-reset pages.',
+        'Defaults to the canonical Pryv-hosted public build; fork to rebrand.'],
+      { access: config.access });
+  }
 
-  yamlBody += section(yaml, 'OAuth consent page',
-    ['Consent page of the auth UI: GET /oauth2/authorize redirects the user there',
-      'to sign in and approve the client. Without it that flow answers 500.'],
+  yamlBody += section(yaml, config.oauth.consentUrl != null ? 'OAuth consent page' : 'OAuth consent-state key',
+    config.oauth.consentUrl != null
+      ? ['Consent page of the auth UI: GET /oauth2/authorize redirects the user there',
+          'to sign in and approve the client. Without it that flow answers 500.']
+      : ['Signs the state of the OAuth consent flow. The consent page (oauth.consentUrl) is set',
+          'in the portal (Sign-in pages and apps): the authorization flow stays off until then.'],
     { oauth: config.oauth });
 
   yamlBody += section(yaml, 'Third-party sign-in state key',
@@ -3065,11 +3199,14 @@ async function main () {
       'true, see the sso block in the appendix: add its keys here).'],
     { sso: config.sso });
 
-  const clusterDoc = ['apiWorkers + hfsWorkers + previewsWorker each fork a worker process.',
-    'Tune for your CPU count; defaults are conservative.',
-    'peerKey (SECRET, identical on every core; a joining core receives it in its bootstrap',
-    'bundle): calls between cores are signed with it, the admin key is never sent to',
-    'another core; peerAuth signed-only also refuses the admin key on the core-to-core routes.'];
+  const clusterDoc = [...(floor
+    ? ['The worker counts not written here are the defaults (2 API workers, 1 HFS worker, the',
+        'previews worker): a row of this core in the platform store changes them (portal, This core).']
+    : ['apiWorkers + hfsWorkers + previewsWorker each fork a worker process.',
+        'Tune for your CPU count; defaults are conservative.']),
+  'peerKey (SECRET, identical on every core; a joining core receives it in its bootstrap',
+  'bundle): calls between cores are signed with it, the admin key is never sent to',
+  'another core; peerAuth signed-only also refuses the admin key on the core-to-core routes.'];
   if (caHolder) {
     clusterDoc.push('This core holds the cluster CA (ca.path: BACK IT UP, losing its private key',
       'prevents adding cores) and the join-token store (tokens.path), both on the data volume.',
@@ -3489,6 +3626,23 @@ async function main () {
     console.log('  that provision with the key.');
   }
   console.log();
+  if (floor) {
+    // What this file leaves to the portal, with the values the answers suggest.
+    const portalAddress = portalDefaults.portalUrl({ site: portalSite, dnsLess, publicUrl, dnsDomain });
+    console.log('Continue in the portal:');
+    console.log(`  ${portalAddress}`);
+    console.log('  This file holds what the core needs before the platform store answers. After the setup');
+    console.log('  (setup code, first administrator), the after-setup checklist leads to Platform configuration:');
+    console.log('    Sign-in pages and apps (setup check sign-in-pages):');
+    if (!consentUrlWritten) console.log(`      oauth.consentUrl            ${defaultConsentUrl}   (the OAuth authorization flow is off until set)`);
+    console.log(`      access.defaultAuthUrl       ${authUiUrl}/auth   (the sign-in popup of apps has no address until set)`);
+    console.log(`      service.account             ${authUiUrl}   (the account app the portal and the mails link to)`);
+    if (serviceAssetsDefinitions == null) console.log(`    Service identity: service.assets.definitions (default: ${DEFAULT_ASSETS_DEFINITIONS})`);
+    if (!emailEnabled) console.log('    Mail: the mail server of each core (its SMTP credential is sealed for that core)');
+    console.log('    This core: workers, trusted proxies, log levels (defaults apply until set)');
+    console.log('  init --files=full writes these settings to this file instead.');
+    console.log();
+  }
   if (lockdownProfile) {
     console.log(`Lockdown (profile ${lockdownProfile.name}): admin.lockdown is in the config; it is per core,`);
     console.log('  so add the same block to every core managed the same way.');

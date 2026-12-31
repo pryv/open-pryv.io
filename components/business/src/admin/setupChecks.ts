@@ -214,6 +214,22 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   add('portal', 'info', 'Administration portal', portal != null
     ? `Configured at ${portal} (${cfg.portal.site != null ? `hosted site '${cfg.portal.site}'` : 'outside the platform, portal.url'}).`
     : 'No portal configured (portal.site and portal.url are null): this built-in page and the command line cover setup.');
+  // --- sign-in pages: settings of the platform store a new install leaves to the portal --- //
+  // (bin/init.js in floor mode writes none of them; a row or a file line sets them.)
+  const pages: Array<{ key: string; status: SetupCheckStatus; effect: string }> = [
+    { key: 'access:defaultAuthUrl', status: 'warn', effect: 'access requests answer no sign-in page address (authUrl null), so apps cannot open the sign-in popup' },
+    { key: 'oauth:consentUrl', status: 'warn', effect: 'the OAuth authorization flow answers 500 (no consent page)' },
+    { key: 'service:account', status: 'info', effect: 'the portal, the apps and the mails have no account app to link to' }
+  ];
+  const unset = pages.filter((p) => str(config.get(p.key)) == null);
+  if (unset.length === 0) {
+    add('sign-in-pages', 'ok', 'Sign-in pages', 'access.defaultAuthUrl, oauth.consentUrl and service.account are set.');
+  } else {
+    const status = unset.reduce((worst, p) => SEVERITY[p.status] > SEVERITY[worst] ? p.status : worst, 'ok' as SetupCheckStatus);
+    add('sign-in-pages', status, 'Sign-in pages',
+      unset.map((p) => `${p.key.replace(/:/g, '.')} is not set: ${p.effect}.`).join(' ') +
+      ' Set them in the portal (Platform configuration, Sign-in pages and apps), with their pages on your auth UI (app-web-user-account: /auth, /oauth2-authorize and its base URL).');
+  }
   add('admin-key', 'info', 'Admin key scope', cfg.adminAccessKeyScope === 'break-glass'
     ? 'break-glass: the admin key reaches only the break-glass routes; administration goes through administrator sessions.'
     : 'full: the admin key still authenticates every /system route (auth.adminAccessKeyScope).');

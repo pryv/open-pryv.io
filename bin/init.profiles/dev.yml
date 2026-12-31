@@ -1,6 +1,8 @@
 # Profile "dev": a local development core on one host.
 #   PRYV_CONFIG_DIR=/tmp/pryv-dev node bin/init.js --profile=dev --non-interactive
 # Plain HTTP on :3000, SQLite, generated secrets, no mail, the published portal.
+# Every setting in the file (files: full): the sign-in pages and the OAuth
+# consent page work from the first boot, with no portal step.
 # Same format as a --config-from file; a --config-from or PRYV_INIT_<KEY> answer
 # wins over these values.
 dnsless: true
@@ -12,3 +14,4 @@ tls.strategy: none
 hfs.enabled: true
 email.enabled: false
 portal.mode: pages
+files: full

@@ -121,4 +121,17 @@ describe('[ADSC] setup checks', function () {
     const both = run({ 'storages:platform:engine': 'rqlite', 'storages:engines:rqlite:auth': null, 'core:isSingleCore': false });
     assert.match(both['cluster-credentials'].detail, /rqlite\.auth\.password is not set.*core-to-core calls/);
   });
+
+  it('[ADSIG] sign-in pages: the sign-in page or the consent page unset is a warning naming each, the account app alone is info, all set is ok', () => {
+    const pages = { 'access:defaultAuthUrl': 'https://account.example.com/auth', 'oauth:consentUrl': 'https://account.example.com/oauth2-authorize', 'service:account': 'https://account.example.com' };
+    const none = run({ 'access:defaultAuthUrl': null, 'oauth:consentUrl': '', 'service:account': null })['sign-in-pages'];
+    assert.equal(none.status, 'warn');
+    for (const key of ['access.defaultAuthUrl', 'oauth.consentUrl', 'service.account']) assert.match(none.detail, new RegExp(key.replace(/\./g, '\\.') + ' is not set'));
+    assert.match(none.detail, /Platform configuration, Sign-in pages and apps/);
+    assert.equal(run({ ...pages, 'oauth:consentUrl': '' })['sign-in-pages'].status, 'warn');
+    const accountOnly = run({ ...pages, 'service:account': 'REPLACE ME' })['sign-in-pages'];
+    assert.equal(accountOnly.status, 'info');
+    assert.doesNotMatch(accountOnly.detail, /defaultAuthUrl is not set/);
+    assert.equal(run(pages)['sign-in-pages'].status, 'ok');
+  });
 });
