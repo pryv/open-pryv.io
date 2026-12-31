@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The account list shared by `system.listUsers` and `bin/admin.js users list`
+
+- `components/api-server/src/methods/helpers/usersList.ts` (new): `usersListQueryOf` (the route's parameters,
+  `UsersListParamError` for the 400), `listUsers` (the entries and `total`, dependencies injected) and
+  `listedFieldNames`; `system.listUsers` calls them (no change to its answer), and so does the new shell command,
+  so the two cannot drift. Audit method id `admin.cli.users.listed` in `audit/src/apiMethods/adminOps.ts`.
+
 ### Certificates: DNS-01 propagation wait on every nameserver
 
 - `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone

@@ -33,6 +33,8 @@
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
 //   node bin/admin.js limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]
 //                                                # what the accounts hold against the account limits (read-only)
+//   node bin/admin.js users list [--fields <name>,...] [--json | --csv]
+//                                                # the accounts of this core, as GET /system/admin/users lists them
 //
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
@@ -134,6 +136,7 @@ require('@pryv/boiler').init({
       case 'delegation': status = await auditDelegatesCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       case 'limits': status = await limitsReportCommand(ctx, args); break;
+      case 'users': status = await usersListCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     await exitOnceWritten(status);
@@ -1049,6 +1052,56 @@ async function limitsReportCommand ({ config }, a) {
   return report.failed.length > 0 ? 1 : 0;
 }
 
+/** The fields of `users list` without `--fields`, in the text and CSV forms (JSON: every field). */
+const USERS_LIST_DEFAULT_FIELDS = Object.freeze(['username', 'id', 'email', 'language']);
+
+/**
+ * `users list [--fields <name>,...] [--json | --csv]`: the accounts of this
+ * core, by username, with the fields `GET /system/admin/users` answers (the
+ * same function, helpers/usersList.ts): for the operator's scripts where the
+ * admin key does not reach that route (`auth.adminAccessKeyScope:
+ * break-glass`). Reads only; the run is recorded in the platform trail (the
+ * fields, the format and the count, never a name nor an email) before
+ * anything is printed, as the route's call is.
+ */
+async function usersListCommand ({ config }, a) {
+  const { listUsers, listedFieldNames, usersListDeps } = require('../components/api-server/src/methods/helpers/usersList.ts');
+  const deps = await usersListDeps();
+  let fields = null;
+  if (a.fields != null) {
+    const known = listedFieldNames(deps.platform.isSingleCore);
+    fields = [...new Set(a.fields.split(',').map((f) => f.trim()))];
+    const unknown = fields.filter((f) => !known.includes(f));
+    if (unknown.length > 0) {
+      console.error('admin: --fields: not a field of the list: ' + unknown.map((f) => JSON.stringify(f)).join(', ') + ' (the fields: ' + known.join(', ') + ')');
+      return 2;
+    }
+  }
+  if (refusedUnrecorded(config, 'users.listed')) return 1;
+  const format = a.json ? 'json' : a.csv ? 'csv' : 'text';
+  const { total, users } = await listUsers(deps, { sorted: true, search: null, skip: 0, limit: null });
+  const recorded = await recordAct(config, 'users.listed', { fields: fields != null ? fields.join(',') : 'default', format }, { accounts: users.length });
+  if (!recorded) return 1;
+  if (format === 'json') {
+    const pick = (u) => fields == null ? u : Object.fromEntries(fields.map((f) => [f, u[f] ?? null]));
+    console.log(JSON.stringify({ total, users: users.map(pick) }, null, 2));
+    return 0;
+  }
+  const shown = fields ?? USERS_LIST_DEFAULT_FIELDS;
+  const text = (v) => v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
+  if (format === 'csv') {
+    const cell = (v) => { const s = text(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    console.log(shown.map(cell).join(','));
+    for (const u of users) console.log(shown.map((f) => cell(u[f])).join(','));
+    return 0;
+  }
+  // One line per account, the fields separated by a tab; a control character in a value shows as `?`.
+  // eslint-disable-next-line no-control-regex
+  const line = (v) => text(v).replace(/[\u0000-\u001f\u007f]/g, '?');
+  for (const u of users) console.log(shown.map((f) => line(u[f])).join('\t'));
+  return 0;
+}
+
 /**
  * The consent relationships of this core's accounts whose counterparty does
  * not verify against the host it names, or is outside cmc.allowedPeerHosts
@@ -1287,6 +1340,7 @@ const ACT_METHOD_IDS = Object.freeze({
   'cmc.peers-audited': 'admin.cli.cmc.peersAudited',
   'delegation.delegates-audited': 'admin.cli.delegation.delegatesAudited',
   'access.revoked': 'admin.cli.access.revoked',
+  'users.listed': 'admin.cli.users.listed',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
   'trail.pruned': 'admin.platformTrail.pruned',
   'trail.accounts-pruned': 'admin.accountTrails.pruned'
@@ -1401,7 +1455,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [], apply: false, users: [], days: null, maxMinutes: null };
+  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [], apply: false, users: [], days: null, maxMinutes: null, fields: null, csv: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -1438,6 +1492,8 @@ function parseArgs (list) {
     else if (a === '--user') out.users.push(value());
     else if (a === '--days') out.days = daysOf(value());
     else if (a === '--max-minutes') out.maxMinutes = maxMinutesOf(value());
+    else if (a === '--fields') out.fields = fieldsOf(value());
+    else if (a === '--csv') out.csv = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -1446,7 +1502,8 @@ function parseArgs (list) {
   if (out.command !== 'cmc' && out.maxHosts != null) throw new Error('--max-hosts is an option of cmc audit-peers');
   if (out.command !== 'cmc' && out.command !== 'delegation' && out.offline) throw new Error('--offline is an option of cmc audit-peers and delegation audit-delegates');
   if (out.command !== 'delegation' && out.apply) throw new Error('--apply is an option of delegation audit-delegates');
-  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation' && out.command !== 'audit') throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates and audit prune-users');
+  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation' && out.command !== 'audit' && out.command !== 'users') throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates, audit prune-users and users list');
+  if (out.command !== 'users' && (out.fields != null || out.csv)) throw new Error('--fields and --csv are options of users list');
   if (out.command !== 'audit' && (out.users.length > 0 || out.days != null || out.maxMinutes != null)) throw new Error('--user, --days and --max-minutes are options of audit prune-users');
   if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
   switch (out.command) {
@@ -1463,6 +1520,17 @@ function parseArgs (list) {
       out.sub = rest.shift() ?? null;
       if (out.sub === 'report' && rest.length === 0) break;
       throw new Error('limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]');
+    case 'users': {
+      out.sub = rest.shift() ?? null;
+      const usage = 'users list [--fields <name>,...] [--json | --csv]';
+      // Options of other commands are refused, not ignored (a `--username` meant as a filter).
+      const stray = { '--new': out.new, '--hash': out.hash, '--force': out.force, '--yes': out.yes, '--dry-run': out.dryRun, '--role': out.role, '--scope': out.scope, '--ttl': out.ttl, '--expires': out.expires, '--method': out.method, '--since': out.since, '--until': out.until, '--before': out.before, '--out': out.out, '--limit': out.limit, '--username': out.username, '--account': out.account };
+      const given = Object.keys(stray).filter((k) => stray[k] != null && stray[k] !== false);
+      if (given.length > 0) throw new Error(given.join(', ') + ': not an option of ' + usage);
+      if (out.json && out.csv) throw new Error('--json and --csv are exclusive');
+      if (out.sub === 'list' && rest.length === 0) break;
+      throw new Error(usage);
+    }
     case 'setup-code':
       if (out.new && out.hash) throw new Error('--new and --hash are exclusive');
       if (!out.hash && rest.length > 0) throw new Error('setup-code takes no argument (a code is hashed with --hash <code>)');
@@ -1540,6 +1608,12 @@ function maxMinutesOf (raw) {
   const n = /^[0-9]+(\.[0-9]+)?$/.test(raw) ? Number(raw) : NaN;
   if (!(n > 0) || n > 50) throw new Error('--max-minutes is a number of minutes, more than 0 and at most 50');
   return n;
+}
+
+/** `--fields`: names separated by commas, each 1 to 64 of A-Z a-z 0-9 _ - (checked against the list's fields once the configuration is read). */
+function fieldsOf (raw) {
+  if (!/^[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64})*$/.test(raw)) throw new Error('--fields is a list of field names separated by commas (username,email,...)');
+  return raw;
 }
 
 function maxHostsOf (raw) {
@@ -1676,6 +1750,22 @@ function printUsage (stream) {
     '                                                --assume events.maxContentBytes=1000000; read-only,',
     '                                                usernames and counts only; run it on every core, as the',
     '                                                OS user the server runs as',
+    '',
+    '  node bin/admin.js users list [--fields <name>,...] [--json | --csv]',
+    '                                                the accounts this core holds (not those of the other',
+    '                                                cores: run it on each core), by username, with the',
+    '                                                fields GET /system/admin/users answers, for scripts where',
+    '                                                the admin key does not reach that route (break-glass);',
+    '                                                text: one line per account, the fields separated by a',
+    '                                                tab (default username,id,email,language); --csv: a',
+    '                                                header line, then one line per account; --json: the',
+    '                                                route\'s answer { total, users } (every field, or those',
+    '                                                of --fields). Fields: username, id, email, language, the',
+    '                                                account fields the platform shows, and core on a',
+    '                                                multi-core platform. Read-only; each run is recorded in',
+    '                                                the platform trail (fields and count, never a name), so',
+    '                                                run it as the OS user the server runs as. The output',
+    '                                                holds emails: keep it out of shared logs',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',
