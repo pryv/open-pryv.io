@@ -684,6 +684,23 @@ async function atRestRowsReport (platformDB: Omit<PlatformDB, 'listCertificates'
   return out;
 }
 
+/**
+ * The URL of the stored ACME account of `directoryUrl` (the directory in
+ * use), as the renewer picks it: the directory's own entry, else the
+ * top-level account of an earlier release when it was created on that
+ * directory and no entry holds it yet. Empty when the row has none (no
+ * account registered yet for that directory). Reads the row's public part
+ * only (no key opened).
+ */
+function storedAccountUrlsOf (row: AccountRow | null, directoryUrl: string): string[] {
+  if (row == null) return [];
+  const own = row.directories?.[directoryUrl];
+  if (typeof own?.accountUrl === 'string' && own.accountUrl !== '') return [own.accountUrl];
+  if (typeof row.accountUrl !== 'string' || row.accountUrl === '' || !row.accountKey) return [];
+  const migrated = Object.values(row.directories ?? {}).some((e) => e?.accountUrl === row.accountUrl);
+  return !migrated && legacyAccountDirectory(row.accountUrl, directoryUrl) === directoryUrl ? [row.accountUrl] : [];
+}
+
 /** An ACME account of the account row, opened (`account`) or not (`problem`: why). */
 export type StoredAcmeAccount = { part: string; directoryUrl: string | null; accountUrl: string; account: AccountEntry | null; problem: string | null };
 
@@ -802,4 +819,4 @@ function acmeChallengeName (_identifierValue: string): string {
   return '_acme-challenge';
 }
 
-export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport, storedAcmeAccounts };
+export { AT_REST_PURPOSE, AtRestKeyError, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory, atRestRowsReport, storedAcmeAccounts, storedAccountUrlsOf };

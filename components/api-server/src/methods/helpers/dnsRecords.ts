@@ -115,20 +115,74 @@ function listOf (v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
-/**
- * Whether a CAA set stops Let's Encrypt: an `issue` set that does not name
- * `letsencrypt.org`, or an `issuewild` set that does not (wildcard names).
- */
-export function caaBlocksLetsEncrypt (caa: unknown): boolean {
-  if (!Array.isArray(caa)) return false;
-  const issuers = (tag: string) => caa
+/** The `accounturi` parameters of a CAA value (RFC 8657), as written. */
+export function caaAccountUris (value: string): string[] {
+  const semi = value.indexOf(';');
+  if (semi < 0) return [];
+  return value.slice(semi + 1).split(';')
+    .map((p) => p.trim())
+    .map((p) => /^accounturi[ \t]*=[ \t]*(.*)$/i.exec(p)?.[1]?.trim() ?? null)
+    .filter((u): u is string => u != null && u !== '');
+}
+
+const LETS_ENCRYPT_CAA = 'letsencrypt.org';
+
+function caaRecordsOf (caa: unknown[], tag: string): string[] {
+  return caa
     .filter((c) => c != null && typeof c === 'object' && (c as { tag?: unknown }).tag === tag)
-    .map((c) => caaIssuer(String((c as { value?: unknown }).value ?? '')));
+    .map((c) => String((c as { value?: unknown }).value ?? ''));
+}
+
+/**
+ * Whether a CAA set stops Let's Encrypt: an `issue` set none of whose records
+ * allows it, or an `issuewild` set none of whose records does (wildcard
+ * names). A `letsencrypt.org` record allows it when it pins no account
+ * (`accounturi`, RFC 8657), or pins one of `accountUrls`, the stored ACME
+ * account of the directory in use; `accountUrls` null (not known: no account
+ * registered yet for that directory, or the row not readable) counts every
+ * `letsencrypt.org` record as allowing, as before pins were judged.
+ */
+export function caaBlocksLetsEncrypt (caa: unknown, accountUrls: readonly string[] | null = null): boolean {
+  if (!Array.isArray(caa)) return false;
+  const allows = (value: string) => {
+    if (caaIssuer(value) !== LETS_ENCRYPT_CAA) return false;
+    const pinned = caaAccountUris(value);
+    return pinned.length === 0 || accountUrls == null || pinned.some((u) => accountUrls.includes(u));
+  };
   for (const tag of ['issue', 'issuewild']) {
-    const set = issuers(tag);
-    if (set.length > 0 && !set.includes('letsencrypt.org')) return true;
+    const set = caaRecordsOf(caa, tag);
+    if (set.length > 0 && !set.some(allows)) return true;
   }
   return false;
+}
+
+/** The accounts the `letsencrypt.org` records of a CAA set pin (`accounturi`), without repeats. */
+function pinnedAccountUris (caa: unknown): string[] {
+  if (!Array.isArray(caa)) return [];
+  const values = [...caaRecordsOf(caa, 'issue'), ...caaRecordsOf(caa, 'issuewild')].filter((v) => caaIssuer(v) === LETS_ENCRYPT_CAA);
+  return [...new Set(values.flatMap(caaAccountUris))];
+}
+
+/**
+ * The URL of the stored ACME account of the directory in use (the account
+ * row of the platform store, its public part), or null when it is not known:
+ * none registered yet for that directory (the first issuance, or after
+ * `bin/certificates.js drop --account`), or the row not readable. Null keeps
+ * the judgement of the CA name alone.
+ */
+async function letsEncryptAccountUrls (config: ConfigReader): Promise<string[] | null> {
+  try {
+    const { directoryUrlFromConfig } = await import('business/src/acme/AcmeOrchestrator.ts');
+    const { storedAccountUrlsOf } = await import('business/src/acme/CertRenewer.ts');
+    const storages = await import('storages');
+    const db = storages.platformDB as { getAcmeAccount?: () => Promise<unknown> } | null | undefined;
+    if (db == null || typeof db.getAcmeAccount !== 'function') return null;
+    const urls: string[] = storedAccountUrlsOf(await db.getAcmeAccount() as Parameters<typeof storedAccountUrlsOf>[0], directoryUrlFromConfig(config));
+    return urls.length > 0 ? urls : null;
+  } catch (err) {
+    logger.warn('the ACME account row could not be read: CAA pins (accounturi) are not judged for this write: ' + (err instanceof Error ? err.message : String(err)));
+    return null;
+  }
 }
 
 /** `isPlatformTlsName` on the platform's names as of now (a core or site added since the last read counts). */
@@ -172,7 +226,9 @@ function usesLetsEncrypt (config: ConfigReader): boolean {
  *   listed (it would drop the row: the name would stop resolving there);
  * - an MX exchange under the platform's domain whose own record is a CNAME
  *   (RFC 2181 section 10.3);
- * - a CAA set that stops Let's Encrypt, at the bare domain or a name the
+ * - a CAA set that stops Let's Encrypt (a pin of another ACME account than
+ *   the stored one of the directory in use included, when one is stored),
+ *   at the bare domain or a name the
  *   platform serves over TLS itself (`isPlatformTlsName`), while the platform
  *   renews its certificates with it (unless acknowledged; with another ACME
  *   directory a warning only); a write that keeps the name's stored CAA set
@@ -217,19 +273,27 @@ export async function zoneWriteGuards (platform: DnsPlatform, config: ConfigRead
       };
     }
   }
-  if (records.caa != null && config.get('letsEncrypt:enabled') === true && caaBlocksLetsEncrypt(records.caa) &&
+  const judgesCaa = records.caa != null && config.get('letsEncrypt:enabled') === true;
+  const accountUrls = judgesCaa && usesLetsEncrypt(config) && pinnedAccountUris(records.caa).length > 0 ? await letsEncryptAccountUrls(config) : null;
+  if (judgesCaa && caaBlocksLetsEncrypt(records.caa, accountUrls) &&
       (subdomain === APEX || await isPlatformTlsName(platform, subdomain)) &&
       !sameCaaSet(records.caa, (await platform.getDnsRecord(subdomain))?.caa)) {
     if (!usesLetsEncrypt(config)) {
       warnings.push('The CAA set does not name letsencrypt.org; the platform renews its certificates with another ACME directory: check that this set names its CA.');
     } else if (!acknowledged.includes(ACK_CAA_BLOCKS_CERTIFICATES)) {
+      const pinned = pinnedAccountUris(records.caa);
+      const byPin = pinned.length > 0 && !caaBlocksLetsEncrypt(records.caa, null);
       return {
         refusal: {
           id: 'dns-caa-blocks-certificates',
-          message: 'This CAA set does not allow letsencrypt.org, with which the platform renews its certificates: they would stop renewing. ' +
-            `Add { tag: "issue", value: "letsencrypt.org" }, or repeat with acknowledge: ["${ACK_CAA_BLOCKS_CERTIFICATES}"].`,
+          message: byPin
+            ? `This CAA set allows letsencrypt.org only for the ACME account(s) ${pinned.join(', ')} (accounturi), while the platform ` +
+              `renews its certificates with the account ${(accountUrls ?? []).join(', ')} (\`node bin/certificates.js status\`): they would stop renewing. ` +
+              `Pin that account too, or repeat with acknowledge: ["${ACK_CAA_BLOCKS_CERTIFICATES}"].`
+            : 'This CAA set does not allow letsencrypt.org, with which the platform renews its certificates: they would stop renewing. ' +
+              `Add { tag: "issue", value: "letsencrypt.org" }, or repeat with acknowledge: ["${ACK_CAA_BLOCKS_CERTIFICATES}"].`,
           httpStatus: 409,
-          data: { subdomain }
+          data: byPin ? { subdomain, pinned, accounts: accountUrls ?? [] } : { subdomain }
         },
         warnings
       };

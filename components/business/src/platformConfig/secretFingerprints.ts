@@ -7,6 +7,7 @@
 import { createHmac } from 'node:crypto';
 import { weakSecretReason } from '../secretValues.ts';
 import { decodeAtRestKey } from '../acme/atRestKeys.ts';
+import { explicitKeyBytes } from '../erasureLedger/config.ts';
 
 /**
  * The fingerprints of the platform-wide secrets a core holds in its files
@@ -50,7 +51,9 @@ const LENGTH = 8;
  */
 const DECODED_KEYS: Readonly<Record<string, (value: string) => Buffer | null>> = Object.freeze({
   'letsEncrypt.atRestKey': decodeAtRestKey,
-  'letsEncrypt.atRestKeyPrevious': decodeAtRestKey
+  'letsEncrypt.atRestKeyPrevious': decodeAtRestKey,
+  // the decoder the ledger itself uses (standard base64 of 32 bytes, surrounding spaces ignored)
+  'accountErasure.ledger.hmacKey': explicitKeyBytes
 });
 
 export function secretFingerprint (secret: string, key: string): string {

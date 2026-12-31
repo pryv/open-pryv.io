@@ -40,6 +40,18 @@ longer needs an ACME client of your own.
   `GET /system/admin/cores`, the portal's drift view, `status`) is computed on the decoded key bytes, so two spellings
   of one key (base64 and base64url, with or without padding) show the same value. **Upgrade note:** until every core
   runs this release, a core of an earlier release shows another fingerprint for the same key.
+- Changed: the CAA guard of DNS writes (`dns-caa-blocks-certificates`, `POST /system/admin/dns/records` and
+  `/reg/records`) judges ACME account pins (RFC 8657 `accounturi`): a `letsencrypt.org` record allows the renewal
+  only when it pins no account or pins the stored account of the directory in use; a set none of whose records
+  allows it (for `issue`, or for `issuewild`) answers 409 as before, its message and `data` naming the pinned URLs
+  (`pinned`) and the stored one (`accounts`), and `acknowledge: ["caa-blocks-certificates"]` still passes it. While
+  no account is stored for that directory (before the first issuance, after `drop --account`), the CA name alone is
+  judged, as before, so the account-change procedure (the first issuance with the new account registers it) keeps
+  working.
+- Changed: the fingerprint of `accountErasure.ledger.hmacKey` (`secretFingerprints`) is computed on the bytes the
+  ledger decodes (base64 of 32 bytes, with or without padding, surrounding spaces ignored); a value that does not
+  decode is fingerprinted as written. **Upgrade note:** until every core runs this release, a core of an earlier
+  release shows another fingerprint for the same key.
 - Docs: SINGLE-TO-MULTIPLE.md "After an exposure" uses the new commands (deactivate the account before the rows are
   removed, revoke last), and a new section "Pinning issuance to the platform's ACME account (CAA `accounturi`)"
   (RFC 8657): the records, and what to change when the account changes (the first issuance with a new account fails

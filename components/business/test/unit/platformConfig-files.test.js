@@ -140,4 +140,17 @@ describe('[PLCF] files report and secret fingerprints', function () {
     const fps = secretFingerprints(readerOf({ letsEncrypt: { atRestKey: base64url } }));
     assert.equal(fps['letsEncrypt.atRestKey'], secretFingerprint(base64, 'letsEncrypt.atRestKey'));
   });
+
+  it('[PLCF6] accountErasure.ledger.hmacKey is fingerprinted on the bytes the ledger decodes: with or without padding, with spaces around, one value; a value that does not decode, as written', () => {
+    const setting = 'accountErasure.ledger.hmacKey';
+    const key = Buffer.from('00ff10fffefd0001fbfffe3ffbbf00ff10fffefd0001aabbccddfbfffe3ffbbf', 'hex');
+    const padded = key.toString('base64');
+    assert.ok(padded.endsWith('='), 'a padded spelling');
+    const expected = createHmac('sha256', key).update('pryv-secret-fingerprint:' + setting).digest('hex').slice(0, 8);
+    for (const spelling of [padded, padded.replace(/=+$/, ''), '  ' + padded + '\n']) assert.equal(secretFingerprint(spelling, setting), expected, JSON.stringify(spelling));
+    const notDecoding = 'a-ledger-key-that-is-not-base64-of-32-bytes';
+    assert.equal(secretFingerprint(notDecoding, setting), createHmac('sha256', notDecoding).update('pryv-secret-fingerprint:' + setting).digest('hex').slice(0, 8));
+    const fps = secretFingerprints(readerOf({ accountErasure: { ledger: { hmacKey: padded.replace(/=+$/, '') } } }));
+    assert.equal(fps[setting], expected);
+  });
 });

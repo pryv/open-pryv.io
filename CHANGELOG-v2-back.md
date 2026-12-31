@@ -17,7 +17,12 @@
 - `CertRenewer.ts`: `storedAcmeAccounts` (the distinct accounts of the account row, opened under the configured keys,
   each with its directory); `atRestRowsReport` carries `accountUrl`; `atRestFix` names `drop --hostname` /
   `--account-only`. `AcmeOrchestrator.directoryUrlFromConfig` (shared by `build` and the tool).
-- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings keyed by their decoded bytes).
+- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings and `accountErasure.ledger.hmacKey`, through
+  `explicitKeyBytes`, keyed by their decoded bytes).
+- `dnsRecords.ts`: `caaAccountUris`, `caaBlocksLetsEncrypt(caa, accountUrls)` (null: not known, the CA name alone),
+  the stored account read from the account row's public part only when the set pins one (`storedAccountUrlsOf` in
+  `CertRenewer.ts`, the renewer's choice of entry; a read failure is logged and judged as not known). Tests
+  `[CAAP1]`-`[CAAP3]` (unit), `[DNSZ19]` (the routes, the account-change procedure), `[PLCF6]`.
 - Audit: `admin.cli.certificates.revoke` and `admin.cli.certificates.deactivate` in `adminOps.CLI_ACTS`.
 - Tests: the mock ACME server moved to `components/business/test/support/mockAcmeCa.js` (shared), with account
   deactivation, revocation (by the certificate key or the ordering account, `alreadyRevoked`) and `issueDirect`;

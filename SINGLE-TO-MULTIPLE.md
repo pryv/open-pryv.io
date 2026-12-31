@@ -637,15 +637,21 @@ issued; and once the pin names a new account, a former one cannot issue either, 
 
   (a write of `@` replaces the whole row: send every type it keeps; see "The bare domain in the platform store" in
   the DNS documentation), or the same records in the zone of an external DNS provider
-  (`example.com. CAA 0 issue "letsencrypt.org; accounturi=..."`). The platform's check of a CAA write
-  (`dns-caa-blocks-certificates`) looks at the CA name only: a record pinned to another account passes it, and the
-  issuance then fails at the CA. When the platform also uses the staging directory, pin its account too (one record
-  per account; a CA issues when any record of the set allows it).
+  (`example.com. CAA 0 issue "letsencrypt.org; accounturi=..."`). The platform's check of a CAA write in its own DNS
+  (`dns-caa-blocks-certificates`, 409 unless acknowledged) refuses a set whose `letsencrypt.org` records all pin
+  other accounts than the stored one of the directory in use (`issue` and `issuewild` judged apart); its message names
+  the pinned URLs and the stored one. While no account is stored for that directory (before the first issuance, or
+  after `drop --account`), it cannot tell which account will issue: it judges the CA name alone, as for an unpinned
+  record. A record in an external DNS provider's zone is not checked. When the platform also uses the staging
+  directory, pin its account too (one record per account; a CA issues when any record of the set allows it).
 - **When the account changes** (after an exposure, `drop --account` or `--account-only`, another `letsEncrypt.staging`
   or `letsEncrypt.directoryUrl`): the new account exists only once the `certRenewer` core registered it, at its first
   issuance with it, and that issuance fails on the pin of the former account. Let it fail once (the account is
   registered and stored; the core's log shows the CAA refusal), read the new URL with `status`, add records with the
-  new URL beside the former ones, force the issuance again, then remove the former account's records. Replacing the
+  new URL beside the former ones, force the issuance again, then remove the former account's records. The
+  platform's check passes each of these writes in its own DNS: the new URL is stored before you add it, and the set
+  already stored is not judged again until it is rewritten; once the new account is stored, a set pinning only the
+  former account is refused. Replacing the
   pin by `letsencrypt.org` alone for the issuance is shorter, but lets any account issue meanwhile: do not do it after
   an exposure. A resolver may serve the former records until their TTL expires: wait that long before forcing the
   issuance again.

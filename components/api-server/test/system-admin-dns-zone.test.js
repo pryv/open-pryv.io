@@ -213,6 +213,45 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
     assert.equal((await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [{ flags: 0, tag: 'issue', value: ';' }] } })).status, 200);
   });
 
+  it('[DNSZ19] a CAA pin (accounturi) of another ACME account than the stored one of the directory in use is refused, naming both; the account-change procedure passes', async () => {
+    const owner = await session();
+    const PROD = 'https://acme-v02.api.letsencrypt.org/directory';
+    const acct = (n) => 'https://acme-v02.api.letsencrypt.org/acme/acct/' + n;
+    const pin = (n, tag = 'issue') => ({ flags: 0, tag, value: 'letsencrypt.org; accounturi=' + acct(n) });
+    const storeAccount = (n) => db.setAcmeAccount({ directories: { [PROD]: { accountKey: 'sealed', accountUrl: acct(n), email: null } } });
+    const before = await db.getAcmeAccount();
+    const write = (caa) => coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa } });
+    try {
+      await withInjectedConfig({ letsEncrypt: { enabled: true } }, async () => {
+        await storeAccount(111);
+        const other = await write([pin(222), pin(222, 'issuewild')]);
+        assert.equal(other.status, 409, JSON.stringify(other.body));
+        assert.equal(other.body.error.id, 'dns-caa-blocks-certificates');
+        assert.match(other.body.error.message, new RegExp('only for the ACME account\\(s\\) ' + acct(222).replace(/[./]/g, '\\$&') + ' .*with the account ' + acct(111).replace(/[./]/g, '\\$&')));
+        assert.deepEqual(other.body.error.data, { subdomain: '@', pinned: [acct(222)], accounts: [acct(111)] });
+        const wildOnly = await write([pin(111), pin(222, 'issuewild')]);
+        assert.equal(wildOnly.status, 409, 'the wildcard pinned to another account: ' + JSON.stringify(wildOnly.body));
+        assert.equal((await write([pin(111), pin(111, 'issuewild')])).status, 200, 'the stored account pinned');
+        assert.equal((await write([pin(222), pin(222, 'issuewild')])).status === 409, true, 'a changed set is judged again');
+
+        // The account change: after `drop --account` no account is stored (not known: the CA name alone is judged).
+        await db.deletePlatformKv('tls-acme-account');
+        assert.equal((await write([pin(111), pin(111, 'issuewild'), { flags: 0, tag: 'iodef', value: 'mailto:ops@example.net' }])).status, 200, 'no stored account: the pin is not judged');
+        // The first issuance registered the new account (it failed on the former pin): the new pin beside the former one, then alone.
+        await storeAccount(333);
+        assert.equal((await write([pin(111), pin(333), pin(111, 'issuewild'), pin(333, 'issuewild')])).status, 200, 'the new account beside the former one');
+        assert.equal((await write([pin(333), pin(333, 'issuewild')])).status, 200, 'the new account alone');
+        assert.equal((await write([pin(111), pin(111, 'issuewild')])).status, 409, 'back to the former account only: refused');
+        // Acknowledged: written anyway.
+        const acked = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [pin(111)] }, acknowledge: ['caa-blocks-certificates'] });
+        assert.equal(acked.status, 200, JSON.stringify(acked.body));
+      });
+    } finally {
+      if (before != null) await db.setAcmeAccount(before);
+      else await db.deletePlatformKv('tls-acme-account');
+    }
+  });
+
   it('[DNSZ6] an NS set that no DNS core answers is refused (would-lock-out) unless acknowledged', async () => {
     const owner = await session();
     await inDomain(async () => {
