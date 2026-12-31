@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Restore onto PostgreSQL: data holding a NUL character or a lone UTF-16 surrogate is refused before anything is written
+
+- `bin/backup.js --restore` on a PostgreSQL core now refuses, before anything is cleared or written, a backup whose
+  account data holds a NUL character (U+0000) or a lone UTF-16 surrogate in a stream, access, profile item,
+  webhook, event, managed stream or event (managed store on PostgreSQL), or the account data. Such text could be
+  stored on SQLite before the API refused it at input (a backup taken on a SQLite core, or exported from v1).
+  PostgreSQL refuses a NUL everywhere and a lone surrogate in JSON values, and stores U+FFFD in place of a lone
+  surrogate in a text column (the row no longer matching its integrity). The error names each account, collection
+  and item id, and where the text is (for example `events: text PostgreSQL cannot store, in: <id> (a NUL character
+  at content)`). Before, the restore failed at the first such row with the database's message alone
+  (`unsupported Unicode escape sequence`, `invalid input syntax for type json`): that account was cleared (with
+  `--overwrite`, its previous data lost too), and a restore of several accounts stopped there, the accounts
+  before it restored and the ones after it not.
+- To restore such an account: on the core the backup was taken from, update the item with valid text (an update
+  with valid text is accepted: the stored value is not part of the call) or delete it, back the account up again
+  and restore that backup. A restore onto SQLite is unchanged (the values are stored as they are).
+- Not checked: the audit rows (with a PostgreSQL audit engine, the audit import of an account stops at the first
+  row holding such text, the rows after it not imported, with the warning `Audit import failed for user ...`, as
+  before) and the series.
+
 ### Certificates: DNS-01 waits for every nameserver of the zone
 
 - After writing the challenge record, the `certRenewer` core waits until **every** authoritative nameserver of

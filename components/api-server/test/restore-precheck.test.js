@@ -14,12 +14,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * [RSPC] a backup holding what the import refuses (two live accesses with
- * one name, type and device name, a row repeated) is refused before anything
- * is cleared or written: `--overwrite` leaves the account on this core as it
- * was, and a platform restore restores no account, naming the refused ones.
+ * one name, type and device name, a row repeated; on PostgreSQL, text it
+ * cannot store) is refused before anything is cleared or written:
+ * `--overwrite` leaves the account on this core as it was, and a platform
+ * restore restores no account, naming the refused ones.
  */
 
-/* global initTests, initCore, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const path = require('node:path');
 const fs = require('node:fs');
@@ -30,6 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { getStorageLayer } = require('storage');
 const { fromCallback } = require('utils');
 const { childStorageEngineEnv } = require('test-helpers');
+const { integrity } = require('business');
 const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
 const { createFilesystemBackupReader } = require('storages/interfaces/backup/index.ts');
 
@@ -183,6 +185,97 @@ describe('[RSPC] restore refused before anything is cleared or written', functio
     await assert.rejects(o.restoreUser(u.id, createFilesystemBackupReader(u.dir), { overwrite: true, skipPlatform: true }),
       (err) => err.message.includes('streams: id(s) repeated in the backup: ' + u.streamId));
     assert.deepStrictEqual(await snapshot(u), before);
+  });
+
+  /**
+   * The event content of `u`'s backup gets a NUL character and its stream name
+   * a lone UTF-16 surrogate: a backup taken on SQLite before the API refused
+   * both at input.
+   */
+  function putUnstorableText (u) {
+    rewriteBackup(u, 'events-[0-9]{4}', (items) => items.map((e) => {
+      if (e.id !== u.eventId) return e;
+      const changed = { ...e, content: 'in the\u0000backup' };
+      // As stored then: the integrity computed on that content.
+      if (changed.integrity != null) changed.integrity = integrity.events.hash(changed);
+      return changed;
+    }));
+    rewriteBackup(u, 'streams', (items) => items.map((s) => s.id === u.streamId ? { ...s, name: 'RSPC \ud800' } : s));
+  }
+
+  function baseEngine () {
+    return require('@pryv/boiler').getConfigUnsafe(true).get('storages:base:engine');
+  }
+
+  it('[RSPC5] on PostgreSQL, a backup holding a NUL character or a lone surrogate is refused naming the rows and where, the account left as it was', async function () {
+    if (baseEngine() !== 'postgresql') this.skip();
+    const u = await backedUpAccount();
+    u.eventId = (await eventIds(u))[0];
+    putUnstorableText(u);
+    await u.stream.event({ type: 'note/txt', content: 'after the backup' });
+    const before = await snapshot(u);
+    const o = await orchestrator();
+    await assert.rejects(o.restoreUser(u.id, createFilesystemBackupReader(u.dir), { overwrite: true, skipPlatform: true }), (err) => {
+      assert.match(err.message, /before anything was cleared or written/);
+      assert.ok(err.message.includes(`events: text PostgreSQL cannot store, in: ${u.eventId} (a NUL character at content)`), err.message);
+      assert.ok(err.message.includes(`streams: text PostgreSQL cannot store, in: ${u.streamId} (a lone UTF-16 surrogate at name)`), err.message);
+      assert.match(err.message, /update the item named with valid text or delete it/);
+      assert.ok(err.message.isWellFormed() && !err.message.includes('\u0000'), 'the message is printable text');
+      return true;
+    });
+    assert.deepStrictEqual(await snapshot(u), before, 'the account is left as it was');
+  });
+
+  it('[RSPC6] on SQLite, such a backup restores as it is; the event is served, and its owner can update it with valid text and delete it', async function () {
+    if (baseEngine() !== 'sqlite') this.skip();
+    const fx = getNewFixture();
+    fixtures.push(fx);
+    const username = uniqueName('rspc', 20);
+    const fu = await fx.user(username);
+    const streamId = 'rspc-' + cuid().slice(-10);
+    const stream = await fu.stream({ id: streamId, name: 'RSPC ' + streamId });
+    const event = await stream.event({ type: 'note/txt', content: 'in the backup' });
+    const token = cuid();
+    await fu.access({ type: 'app', name: 'rspc-manage', token, permissions: [{ streamId: '*', level: 'manage' }] });
+    const u = { id: fu.attrs.id, username, streamId, eventId: event.attrs.id, dir: path.join(tmpDir, username) };
+    const res = runCli(['--output', u.dir, '--user', username]);
+    assert.strictEqual(res.status, 0, 'backup\n' + res.stdout + res.stderr);
+    putUnstorableText(u);
+
+    const o = await orchestrator();
+    const report = await o.restoreUser(u.id, createFilesystemBackupReader(u.dir), { overwrite: true, skipPlatform: true });
+    assert.deepStrictEqual(report.restored.map((r) => r.userId), [u.id]);
+
+    const got = await coreRequest.get(`/${username}/events/${u.eventId}`).set('Authorization', token);
+    assert.strictEqual(got.status, 200, JSON.stringify(got.body));
+    assert.strictEqual(got.body.event.content, 'in the\u0000backup', 'served as stored');
+    const list = await coreRequest.get(`/${username}/events`).query({ streams: JSON.stringify([streamId]) }).set('Authorization', token);
+    assert.strictEqual(list.status, 200, JSON.stringify(list.body));
+    assert.deepStrictEqual(list.body.events.map((e) => e.content), ['in the\u0000backup']);
+    const streams = await coreRequest.get(`/${username}/streams`).set('Authorization', token);
+    assert.strictEqual(streams.status, 200, JSON.stringify(streams.body));
+    assert.strictEqual(streams.body.streams.find((s) => s.id === streamId)?.name, 'RSPC \ud800', 'served as stored');
+
+    // The stored value is not part of the call: an update with valid text passes the input check.
+    const updated = await coreRequest.put(`/${username}/events/${u.eventId}`).set('Authorization', token).send({ content: 'fixed' });
+    assert.strictEqual(updated.status, 200, JSON.stringify(updated.body));
+    assert.strictEqual(updated.body.event.content, 'fixed');
+    const renamed = await coreRequest.put(`/${username}/streams/${streamId}`).set('Authorization', token).send({ name: 'RSPC fixed' });
+    assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.body));
+    // Sending back the event as read, NUL included, is refused at input.
+    const resent = await coreRequest.put(`/${username}/events/${u.eventId}`).set('Authorization', token).send({ content: 'again\u0000' });
+    assert.strictEqual(resent.status, 400, JSON.stringify(resent.body));
+
+    // Restored again (the NUL content back), then deleted: trashed, then removed.
+    await o.restoreUser(u.id, createFilesystemBackupReader(u.dir), { overwrite: true, skipPlatform: true });
+    const again = await coreRequest.get(`/${username}/events/${u.eventId}`).set('Authorization', token);
+    assert.strictEqual(again.body.event?.content, 'in the\u0000backup', JSON.stringify(again.body));
+    const trashed = await coreRequest.delete(`/${username}/events/${u.eventId}`).set('Authorization', token);
+    assert.strictEqual(trashed.status, 200, JSON.stringify(trashed.body));
+    assert.strictEqual(trashed.body.event.trashed, true);
+    const deleted = await coreRequest.delete(`/${username}/events/${u.eventId}`).set('Authorization', token);
+    assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+    assert.deepStrictEqual(deleted.body.eventDeletion, { id: u.eventId });
   });
 
   it('[RSPC4] a backup without such rows restores with --overwrite (the check refuses nothing else)', async function () {

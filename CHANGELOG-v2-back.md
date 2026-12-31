@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Restore precheck: text PostgreSQL cannot store
+
+- `RestoreOrchestrator._importProblems` (`components/business/src/backup/RestoreOrchestrator.ts`) walks each item of
+  the collections it already reads (streams, accesses, profile, webhooks, events; managed streams and events; the
+  account data) with `utils.loneSurrogates.inputProblem` (no depth bound) when `_refusesUnstorableText` says the
+  store is PostgreSQL (`storages.base.engine`; `storages.managed.engine`, else the base engine, while the managed
+  store is active). Each item found is listed as `<id> (a NUL character | a lone UTF-16 surrogate at <path>)`, the
+  id quoted with `JSON.stringify` when it holds such text itself; `PRECHECK_ADVICE` says how to clear it. Not
+  covered: `_restoreManagedRetained`, the audit rows and the series.
+- Tests: `[RSPC5]` (PostgreSQL: refused naming the event and the stream and where, the account left as it was) and
+  `[RSPC6]` (SQLite: restored as it is, served by `events.get` / `streams.get`, updated with valid text, a NUL in the
+  update refused at input, trashed and deleted), `components/api-server/test/restore-precheck.test.js`.
+
 ### Certificates: DNS-01 propagation wait on every nameserver
 
 - `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone
