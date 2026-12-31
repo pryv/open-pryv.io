@@ -131,6 +131,56 @@ describe('[FRNJ] forced renewal in the background', () => {
     await job.whenIdle();
   });
 
+  it('[FRNJ8] the state row: running at the start, then ok with its end; a join writes nothing', async () => {
+    const written = [];
+    let t = 1_000;
+    const job = createForceRenewJob({ log: () => {}, now: () => t, core: 'core-a', store: { write: async (s) => { written.push(s); } } });
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    await job.recorded();
+    assert.deepEqual(written, [{ running: true, startedAt: 1_000, endedAt: null, ok: null, error: null, core: 'core-a' }]);
+    t = 2_000;
+    assert.equal(job.start(orch).alreadyRunning, true);
+    t = 5_000;
+    orch.gates[0].resolve({});
+    await job.whenIdle();
+    assert.deepEqual(written.slice(1), [{ running: false, startedAt: 1_000, endedAt: 5_000, ok: true, error: null, core: 'core-a' }], 'no row for the join');
+  });
+
+  it('[FRNJ9] a failure is written with its bounded error; a store that fails is logged and holds nothing', async () => {
+    const written = [];
+    const lines = [];
+    let fail = true;
+    const store = { write: async (s) => { if (fail) { fail = false; throw new Error('store did not answer'); } written.push(s); } };
+    const job = createForceRenewJob({ log: (l) => lines.push(l), now: () => 7, core: 'core-a', store });
+    const orch = gatedOrchestrator();
+    assert.equal(job.start(orch).ok, true, 'the start is answered although its row could not be written');
+    await job.recorded();
+    assert.match(lines.at(-1), /its state could not be written to the platform store/);
+    orch.gates[0].reject(new Error('Could not validate: see https://acme.example/acme/authz/77\n  at x (y.js:1:1)'));
+    await job.whenIdle();
+    assert.deepEqual(written, [{ running: false, startedAt: 7, endedAt: 7, ok: false, error: 'Could not validate: see <acme.example>', core: 'core-a' }]);
+  });
+
+  it('[FRNJ10] the shutdown writes the job in progress as interrupted, waiting at most its bound', async () => {
+    const written = [];
+    const job = createForceRenewJob({ log: () => {}, now: () => 9, core: 'core-a', store: { write: async (s) => { written.push(s); } } });
+    await job.interrupted(50);
+    assert.deepEqual(written, [], 'idle: nothing written');
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    await job.interrupted(50);
+    assert.deepEqual(written.at(-1), { running: false, startedAt: 9, endedAt: 9, ok: false, error: 'interrupted', core: 'core-a' });
+    // A store that never answers: the shutdown is not held longer than the bound.
+    const stuck = createForceRenewJob({ log: () => {}, store: { write: () => new Promise(() => {}) } });
+    stuck.start(gatedOrchestrator());
+    const t0 = Date.now();
+    await stuck.interrupted(50);
+    assert.ok(Date.now() - t0 < 1000, 'bounded');
+    orch.gates[0].resolve({});
+    await job.whenIdle();
+  });
+
   it('[FRNJ5] with the real orchestrator: its certificate name decides the refusal, and the issuance runs after the answer', async () => {
     const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
     const renews = [];

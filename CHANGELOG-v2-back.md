@@ -12,7 +12,16 @@
 - A job running longer than `stuckAfterMs` (20 min) refuses the next request instead of joining it: acme-client
   sets no HTTP timeout (axios 1.23 default `timeout: 0`), so a stuck order would otherwise be joined for ever.
   `interrupted()` logs a job in progress at the master's shutdown (called before the orchestrator stops; the
-  shutdown does not wait for it). The route records `startedAt` / `alreadyRunning` in the trail's `result`.
+  shutdown does not wait for the issuance). The route records `startedAt` / `alreadyRunning` in the trail's
+  `result`.
+- `components/business/src/acme/forcedRenewalState.ts` (new): the platform-store row `acme-forced-renewal` (JSON
+  `{ running, startedAt, endedAt, ok, error, core }`), `boundedError` (first line, URLs to their host, e-mails and
+  tokens of 32+ characters removed, ASCII, 200 characters), `readForcedRenewal` (null when absent or malformed;
+  a row running past `STALE_AFTER_MS`, 20 min, reads as `error: "stale"`, never rewritten by a read) and
+  `writeForcedRenewal`. `forceRenewJob` takes a `store` and the core id: it writes the start, then the end, in
+  order through one queue that never rejects (a failed write is logged); `recorded()` lets the IPC answer wait
+  for the start row (3 s at most); `interrupted()` writes `error: "interrupted"` (the shutdown waits 1 s at most).
+  The stuck bound of the job and the stale bound of the row are the same constant.
 
 ### Certificates: DNS-01 propagation wait on every nameserver
 

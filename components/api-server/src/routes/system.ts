@@ -283,7 +283,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         alreadyRunning: reply.alreadyRunning === true,
         message: (reply.alreadyRunning === true ? 'A renewal of the certificate was already running: this request joins it. ' : 'The renewal of the certificate started in the background. ') +
           'Its outcome is logged by the certRenewer core ("[acme] force-renew of ... done" or "... failed"); ' +
-          'GET /system/admin/certs shows the new issuedAt and expiresAt once the certificate is stored.'
+          'GET /system/admin/certs shows its state (`renewal`: running, then ok or error) and the new issuedAt and expiresAt once the certificate is stored.'
       });
     } catch (err) {
       logger.error('admin/certs/force-renew failed: ' + errMessage(err));
@@ -292,7 +292,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   });
   // --------------------- admin certs listing ----------------- //
   // Read-only. Returns the cert metadata PlatformDB has (hostname +
-  // validity dates), never the cert or key material itself.
+  // validity dates), never the cert or key material itself, and `renewal`:
+  // the state of the last or current forced renewal (null when none ever ran;
+  // see business/src/acme/forcedRenewalState.ts).
   expressApp.get(Paths.System + '/admin/certs', setMethodId('system.certs.list'), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const platformDB = require('storages').platformDB;
@@ -300,7 +302,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         typeof platformDB.listCertificates === 'function'
           ? await platformDB.listCertificates()
           : [];
+      const { readForcedRenewal } = require('business/src/acme/forcedRenewalState.ts');
+      const renewal = await readForcedRenewal(platformDB);
       res.status(200).json({
+        renewal,
         certs: certs.map((c) => ({
           hostname: c.hostname,
           issuedAt: c.issuedAt,

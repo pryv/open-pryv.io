@@ -8,9 +8,10 @@
   started, instead of `200` once the certificate was issued: an issuance with DNS-01 takes minutes, and the
   request was held open until a client or proxy gave up. Body: `{ ok: true, hostname, startedAt, alreadyRunning,
   message }`; it no longer carries `issuedAt` and `expiresAt`. The outcome is logged by the `certRenewer` core
-  (`[acme] force-renew of <name> done: ...` or `... failed: ...`), and `GET /system/admin/certs` shows the new
-  `issuedAt` / `expiresAt` once the certificate is stored. A client that read the dates from the answer polls
-  `GET /system/admin/certs` until `issuedAt` changes. A request while a forced renewal runs joins it (`202`,
+  (`[acme] force-renew of <name> done: ...` or `... failed: ...`), and `GET /system/admin/certs` tells it in
+  `renewal` (below) and shows the new `issuedAt` / `expiresAt` once the certificate is stored. A client that read
+  the dates from the answer polls `GET /system/admin/certs` until `renewal.startedAt` is the `startedAt` of its
+  answer and `renewal.running` is false, then reads `renewal.ok`. A request while a forced renewal runs joins it (`202`,
   `alreadyRunning: true`, the same `startedAt`) rather than ordering again. What is known before the start
   stays a `400` (`invalid-operation`): no Let's Encrypt orchestrator on the core, not the `certRenewer` core, a
   `hostname` other than the platform's certificate name; a `hostname` that is not a string stays
@@ -21,6 +22,16 @@
   `alreadyRunning`), not the outcome of the issuance. A forced renewal requested while a scheduled issuance runs
   waits for it, then orders: `startedAt` is the time of the request. A shutdown of the core during a forced
   renewal logs it as interrupted; it is not resumed after the restart.
+- **`GET /system/admin/certs` gains `renewal`** (additive, `certs` unchanged): the state of the last or current
+  FORCED renewal, `{ running, startedAt, endedAt, ok, error, core }` (times in ms, `core` the certRenewer core's
+  id), the same on every core (one row of the platform store). `null` when no forced renewal ever ran (the key is
+  always there). Running: `running: true`, `endedAt`, `ok`, `error` null. Done: `running: false`, `ok: true`,
+  `error: null`. Failed: `ok: false`, `error` a short message (one line, at most 200 printable characters, URLs
+  reduced to their host, no e-mail address nor long token). Interrupted by a shutdown of the core: `ok: false`,
+  `error: "interrupted"`. A row still running 20 minutes after `startedAt` (the core went away without its
+  shutdown, or the issuance is stuck) reads as `running: false`, `ok: false`, `endedAt: null`,
+  `error: "stale"`. The scheduled renewals do not write it. The `202` answer is sent once the start is written
+  (at most 3 s later).
 
 ### Certificates: DNS-01 waits for every nameserver of the zone
 

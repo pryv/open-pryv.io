@@ -1167,11 +1167,19 @@ if (cluster.isPrimary) {
     // answers at once: ok:false for what is known before an issuance starts
     // (no orchestrator, not the renewer core, another host name; the route
     // answers 400), otherwise the renewal runs in the background (the route
-    // answers 202) and its outcome is logged.
-    const forceRenewJob = require('business/src/acme/forceRenewJob.ts').createForceRenewJob({ log });
-    cluster.on('message', (worker, msg) => {
+    // answers 202) and its outcome is logged and written to the platform store
+    // (`renewal` of GET /system/admin/certs, on every core). The answer waits
+    // for the start to be written, at most 3 s.
+    const { writeForcedRenewal } = require('business/src/acme/forcedRenewalState.ts');
+    const forceRenewJob = require('business/src/acme/forceRenewJob.ts').createForceRenewJob({
+      log,
+      core: String(config.get('core:id') ?? 'single'),
+      store: { write: (state) => writeForcedRenewal(require('../storages/index.ts').platformDB, state) }
+    });
+    cluster.on('message', async (worker, msg) => {
       if (!msg || msg.type !== 'acme:force-renew') return;
       const answer = forceRenewJob.start(acmeSwitch.current(), msg.hostname || undefined);
+      if (answer.ok) await forceRenewJob.recorded();
       try { worker.send({ type: 'acme:force-renew:reply', requestId: msg.requestId, ...answer }); } catch (_) {}
     });
 
@@ -1194,7 +1202,8 @@ if (cluster.isPrimary) {
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         masterPlatformConfig.stop();
         // Stop ACME orchestrator (clears intervals, releases :80; no reload hook after this)
-        forceRenewJob.interrupted();
+        // A forced renewal in progress: written as interrupted (at most 1 s, the services have 2 s).
+        await forceRenewJob.interrupted(1000);
         await masterAcme.stop();
         if (dnsServer) await dnsServer.stop();
         require('../components/platform/src/index.ts').platform.stopCoreUrlRefresh();

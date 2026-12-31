@@ -728,6 +728,28 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since)).length, 1, 'recorded too');
   });
 
+  it('[FRNA2] GET /system/admin/certs answers `renewal`: null when no forced renewal ran, the stored state, stale past 20 minutes; `certs` unchanged', async () => {
+    const { FORCED_RENEWAL_ROW, writeForcedRenewal } = require('business/src/acme/forcedRenewalState.ts');
+    const get = () => coreRequest.get('/system/admin/certs').set('authorization', adminKey);
+    await db.deletePlatformKv(FORCED_RENEWAL_ROW);
+    try {
+      const never = await get();
+      assert.equal(never.status, 200, JSON.stringify(never.body));
+      assert.ok(Object.prototype.hasOwnProperty.call(never.body, 'renewal') && never.body.renewal === null, 'null, not absent');
+      assert.ok(Array.isArray(never.body.certs));
+      const t = Date.now();
+      const failed = { running: false, startedAt: t - 60_000, endedAt: t, ok: false, error: 'Could not validate: see https://acme.example/acme/authz/1', core: 'core-frna' };
+      await writeForcedRenewal(db, failed);
+      assert.deepEqual((await get()).body.renewal, { ...failed, error: 'Could not validate: see <acme.example>' });
+      await writeForcedRenewal(db, { running: true, startedAt: t - 1000, endedAt: null, ok: null, error: null, core: 'core-frna' });
+      assert.equal((await get()).body.renewal.running, true);
+      await writeForcedRenewal(db, { running: true, startedAt: t - 21 * 60_000, endedAt: null, ok: null, error: null, core: 'core-frna' });
+      assert.deepEqual((await get()).body.renewal, { running: false, startedAt: t - 21 * 60_000, endedAt: null, ok: false, error: 'stale', core: 'core-frna' });
+    } finally {
+      await db.deletePlatformKv(FORCED_RENEWAL_ROW);
+    }
+  });
+
   it('[FRNA1] a started certificate renewal answers 202 at once (the master does not wait for the issuance); a refusal before the start stays a 400', async () => {
     // Stands for the master: answers the IPC request as `forceRenewJob.start` does.
     const hadSend = Object.prototype.hasOwnProperty.call(process, 'send');

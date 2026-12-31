@@ -891,8 +891,8 @@ node bin/platform-config.js seed
     contact at the CA when the orchestrator restarts on the `certRenewer` core. `staging: true` replaces trusted
     certificates with untrusted ones at their next renewal, and `staging: false` keeps a staging certificate until
     its renewal window: force a renewal (`POST /system/admin/certs/force-renew`) to replace it at once (the route
-    answers `202` and renews in the background; the core's log gives the outcome and `GET /system/admin/certs` the
-    new dates);
+    answers `202` and renews in the background; `GET /system/admin/certs` gives the outcome in `renewal`, the core's
+    log the details, and the list the new dates);
   - OAuth: the access and refresh token lifetimes (owner only), the refresh graces, `idTokenTTL`, `developerTerms` (one
     value `{ url, version }`), the developer limits and `clientRegistration.audiences` (owner only), every
     `clientMetadataDocuments` setting but `client.scope` and `client.allowedAudiences` (owner only);
