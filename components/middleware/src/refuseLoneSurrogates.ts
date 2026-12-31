@@ -11,8 +11,9 @@ import { loneSurrogates } from 'utils';
 /**
  * For routes that do not go through the API call dispatcher (which checks
  * every method call's parameters itself): refuses a parsed body (JSON, or
- * urlencoded) or a query holding a lone UTF-16 surrogate, in a value or a key,
- * or nested more than 64 levels deep, with 400 invalid-parameters-format. See
+ * urlencoded) or a query holding a lone UTF-16 surrogate or a NUL character,
+ * in a value or a key, or nested more than 64 levels deep, with 400
+ * invalid-parameters-format. See
  * `utils/src/loneSurrogates.ts`.
  */
 function refuseLoneSurrogates (req: Request, _res: Response, next: NextFunction): void {

@@ -38,3 +38,8 @@ method; a method only says whether a code is right.
 - **Docs:** the operator page above, its table of levels included.
 
 Secrets a method keeps (TOTP's shared secret) are stored encrypted at rest; follow `totpKeys.ts`.
+
+
+# License
+
+[BSD-3-Clause](https://github.com/pryv/open-pryv.io/blob/master/LICENSE)

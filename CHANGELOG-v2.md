@@ -59,6 +59,85 @@ longer needs an ACME client of your own.
   (RFC 8657): the records, and what to change when the account changes (the first issuance with a new account fails
   on the former pin but registers the account).
 
+### Multi-core: the node certificate renewal retries transient failures for a few minutes
+
+- A renewal of a core's node certificate (its Raft TLS identity) that fails because the platform store or the CA
+  holder does not answer (rqlite `HTTP 503: leader not found`, no answer, a timeout, the CA holder or its gateway
+  answering 503, 502 or 504), as when a core starts while the rqlite leader or the CA holder restarts, is now tried
+  again after 30 s, 1, 2, 4 and 8 minutes (about 15 minutes in all), then at the usual 12-hour run. Before, the next
+  attempt came only with the 12-hour run, so a leader restarting at boot cost a whole renewal cycle. Each attempt
+  logs one line, at the level of the other renewal failures (info outside the warning window), naming when it is
+  tried again. A refusal by the CA holder (400, 401, 403, a ledger refusal), a CA holder of an earlier release
+  (404), its certificate refused by this core, an unusable answer or a local file problem is not retried before the
+  12-hour run, as before. No configuration change.
+
+### Install wizard: the config file holds the floor, the other settings are set in the portal
+
+- `bin/init.js` (`pryvio/open-pryv.io init`) can write the config file's floor (`--files=floor`, answer key
+  `files: floor`, env `PRYV_INIT_FILES`): what the core needs before the platform store answers (topology, listen
+  ports, TLS, storages, secrets, cluster credentials, logs, the portal's hosted site) and the values its first boot
+  requires (`service.name`, `home`, `support`, `terms`, `eventTypes`, `serial`, `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`, `auth.trustedApps`). The floor does not write `access.defaultAuthUrl`,
+  `oauth.consentUrl`, `service.account`, `service.assets.definitions`, `http.trustedProxies`, `cluster.apiWorkers`,
+  `cluster.hfsWorkers`, `cluster.previewsWorker` and the mail service, and does not ask for them: they are set in
+  the portal after setup (Platform configuration), where a row of the platform store applies on every core. An
+  answer given for one of them (file, environment, profile) is still written; an empty value is no answer.
+  `access.defaultAuthUrl` and `service.account` have no answer key (derived from the auth UI address): with the
+  floor they come from the portal. Until they are set, `/reg/access` answers `authUrl: null` and
+  `GET /oauth2/authorize` answers `500`, as on any core without them.
+- **Scripted installs keep the complete file:** a `--non-interactive` run that gives no `files` answer (no
+  `--files`, no `files` key in the answers file, the environment or the profile) writes every setting, as before;
+  only an explicit `files: floor` writes the floor. An interactive run asks what the file holds, `floor` by
+  default when a portal is written. `files: full` (or `--files=full`) asks for the complete file explicitly; an
+  answer key next to `--files` must say the same, a profile's value gives way to `--files`.
+- **BREAKING (profiles `production-dnsless` and `production-subdomains`):** both now set `files: floor`, so
+  `init --profile=production-dnsless` or `--profile=production-subdomains` (with or without `--non-interactive`)
+  writes the floor instead of the complete file. To keep the complete file with these profiles, add `--files=full`
+  (or `files: full` in the answers file, or `PRYV_INIT_FILES=full`). `dev` and `ci` keep the full file.
+- The full file is imposed, and an explicit `floor` refused, without a portal (`portal.mode: none`) and with a
+  lockdown profile under which the portal cannot write one of the settings left to it (the key read-only, or its
+  capability, `config` or `oauthClients`, not editable: `gitops`); a profile's `files: floor` then gives way to
+  the full file. An existing config file is never rewritten (init refuses unless `--force`).
+- The wizard asks for the portal before the settings of the platform store. With the floor, its next steps end
+  with "Continue in the portal": the portal address and the settings left to it, with the values the answers
+  suggest (for example `oauth.consentUrl` from the auth UI address).
+- `GET /system/setup/checks`: new check `sign-in-pages`: `warn` when `access.defaultAuthUrl` or
+  `oauth.consentUrl` is not set, `info` when only `service.account` is not, `ok` when all three are (a platform
+  store row counts). An empty `oauth.consentUrl` is only `info` while no OAuth app is registered and client
+  metadata documents are off (an empty consent page also keeps OAuth authorization off). The check `portal` is
+  now `ok` when a portal is configured (it stays `info` without one).
+- `bin/check-config.js`: the lines of keys the platform store holds are listed by name (never their value), by
+  what a row does to them on a running core: replaced on every core (the line is the fallback), required at boot
+  (kept on the first core of a new platform, removable once the row exists), replaced by a row of this core,
+  merged by name (`hostedSites`: a row only adds sites of other names; `adapterRoutes`: a row gives the names and
+  paths, the upstream and limits stay in the files), this core's minimum, or pinned
+  (`platform.configStore.localOnly`); under `platform.configStore.ignore: true` they apply as written. A missing
+  `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
+  hold it, and stays a warning on a core that ignores the store or pins the key.
+
+### `bin/bootstrap.js new-core` refuses a platform store without the values a joining core boots with
+
+- `new-core` now refuses to issue a bundle, before it mints a join token or writes anything, when the platform store
+  holds no row for a value the joining core's first boot requires: `service.name`, `home`, `support`, `terms`,
+  `eventTypes`, `auth.trustedApps`, and the pages of the mails that are on (`auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`), as the boot checks require them. The bundle and the join carry none of these
+  values and the install wizard writes nothing on a joining host, so such a core failed its first boot
+  ("Configuration is invalid") after its join, its single-use token spent. A row counts as the boot counts it (a
+  value the schema accepts and the boot check does not call missing). The message names the missing keys and how
+  to seed them from the first core's files: the portal's "Take over from the files" (Platform configuration), or
+  `node bin/platform-config.js seed` on that core. A store that cannot be read is refused too.
+  `--allow-unseeded-store` issues the bundle anyway, with a warning, for a new core whose own
+  `override-config.yml` sets these values. Not checked on a core that ignores the platform store
+  (`platform.configStore.ignore`). `reissue-cert` is unchanged: a core that already joined has its configuration.
+
+### `POST /reg/access`: the `poll` URL has one slash before `access/`
+
+- When `service.register` was set without a trailing slash (for example `https://reg.example.com`), the `poll` URL of
+  a new access request lost its separator (`https://reg.example.comaccess/<key>`), and an app following it polled a
+  wrong host. Every base of the `poll` URL (`core.url`, the core URL derived on a multi-core platform without
+  `core.url`, `service.register`) now ends with exactly one slash before `reg/` or `access/`. No change for a
+  platform whose register URL already ends with `/`.
+
 ### `cmc.reachId`: the entry carries `state` and `delegable`
 
 - Added: the `entry` of `cmc.reachId` (`GET /{username}/cmc/reach/id`) now holds `state` (`active` or `ended`)
@@ -82,9 +161,12 @@ longer needs an ACME client of your own.
   these routes. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749 error, `400 { "error":
   "invalid_request", "error_description": "A parameter holds a lone UTF-16 surrogate, which is not valid Unicode
   text." }`.
-- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused as
-  already used. Such a `jti` was recorded in a way the replay check did not find again, so the same proof or
-  assertion was accepted more than once.
+- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused
+  with the reason `jti is not valid Unicode text` (`invalid_dpop_proof`, `invalid_client`); the replay store
+  refuses such a `jti` too, as a second line. Before, the platform store recorded the `jti` with U+FFFD in place
+  of the surrogate: the same proof or assertion used twice was refused the second time (no replay), but such a
+  `jti` was answered "already used" on its first use when another such `jti` of the same key or client (or one
+  holding U+FFFD at the same place) had been seen within its window.
 - Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
   access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
   was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.
@@ -97,6 +179,39 @@ longer needs an ACME client of your own.
   PostgreSQL an `in` with such a value answered `500`, and on both engines the other operators compared a
   replacement character instead (`neq` matched every event).
 - Values with valid surrogate pairs (emoji) are unchanged.
+- A NUL character (U+0000, the `\u0000` JSON escape, `%00` in a query string) is refused the same way, everywhere
+  a lone surrogate is: `400 invalid-parameters-format`, `Invalid parameters: <path> holds a NUL character
+  (U+0000), which cannot be stored.` (OAuth2: `invalid_request`, `A parameter holds a NUL character, which cannot
+  be stored.`), and in the `events.get` conditions. Before, on PostgreSQL such a value in event `content`,
+  `clientData` (value or key) or `description`, or a stream name, answered `500`; on SQLite it was stored. A value
+  already stored that way on SQLite is still returned by reads, and sending it back now gets `400`.
+- SSO: a sign-in whose identity provider gives a subject (`sub`) or an `email` holding a lone surrogate or a NUL
+  fails like any other refused sign-in (`#ssoError=sso-failed`): both key a unique-value row.
+
+### CMC: an answer from a peer holding a lone UTF-16 surrogate or a NUL is not used
+
+- Accepting an invite (`consent/accept-cmc`) whose offer, as the requester's server answers it behind the
+  capability URL, holds a lone UTF-16 surrogate or a NUL character anywhere (its origin stream,
+  `requesterMeta.appId` or `displayName`, the offer's id, an offered stream id, `requesterUserId`, any key), or
+  is nested more than 128 levels deep, now fails with `cmc-handler-offer-read-failed`; `failure.detail.message`
+  names the place, for example `events[0].content.requesterMeta.appId holds a lone UTF-16 surrogate, which is
+  not valid Unicode text`. Nothing is created: no data grant, no stream. Like the other unreadable offers, the
+  accept is retried by the retry loop. Refusing such an invite fails the same way. Before, on PostgreSQL the
+  accept failed with `cmc-handler-data-grant-create-failed` when the value reached the grant; on SQLite the data
+  grant could be created with it (for example a permission on such a stream id). An OAuth2 authorization naming
+  a registered offer that holds one answers `invalid_scope`.
+- The answer of a peer to a delivery (an accept, a refusal, a chat or system message, a revocation, the reads
+  and creates of the group-account and reach accesses, the account delegation calls) is read as no body when it
+  holds one, as an answer that does not parse already was: its status still decides the outcome. For example a
+  `4xx` answer to a delivered accept is recorded as `cmc-handler-delivery-rejected` with `detail.body: null`;
+  before, on PostgreSQL that failure could not be recorded on the trigger. The whole answer is judged: one
+  access holding such a value in a peer's `GET accesses` list (possible on a SQLite peer that stored it before
+  its own input check) makes that list unreadable, so group-account and reach mints through that grant answer
+  as unreachable until the value is gone.
+- The requester's check of the access granted to it (`access-info`, `cmc-incoming-accept-grant-unreadable`)
+  treats such an answer as unreadable, and retries.
+- A trigger whose failure detail the store refuses is now marked `failed` with `detail: null` instead of staying
+  without a status.
 
 ### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
 
@@ -379,6 +494,13 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   core where it was removed; **`auth.keyRootPrevious` can be
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
+
+### Portal: platform portal 0.18.0
+
+- The default platform portal is 0.18.0 (https://pryv.github.io/app-web-platform-portal/0.18.0/): the after-setup
+  checklist walks what a config file written as the floor leaves to the portal (sign-in pages, take over from the
+  files, identity, mail, this core, certificates, portal), from the setup checks of the core (`sign-in-pages` of
+  this release included), and the configuration key descriptions of this release. Contract 1, unchanged.
 
 ## 2.0.0-rc.114 - 2026-12-29
 

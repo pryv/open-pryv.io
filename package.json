@@ -81,6 +81,7 @@
     "cuid": "^2.1.8",
     "date-utils": "latest",
     "fs-extra": "^10.1.0",
+    "glob": "^15.0.20",
     "globals": "^16.0.0",
     "lodash": "^4.17.4",
     "mocha": "^11.7.6",
@@ -100,6 +101,14 @@
   "engines": {
     "node": ">=24.24.0 <25.0.0"
   },
+  "allowScripts": {
+    "github:perki/backloop.dev-node": true,
+    "bcrypt": true,
+    "better-sqlite3": true,
+    "fs-xattr": true,
+    "unrs-resolver": true,
+    "unix-dgram": true
+  },
   "overrides": {
     "minimatch@3.1.5": {
       "brace-expansion": "^1.1.18"
@@ -108,7 +117,7 @@
       "argparse": "^2.0.1"
     },
     "test-exclude": {
-      "glob": "^14.0.6"
+      "glob": "^15.0.20"
     },
     "@protobufjs/utf8": "^1.1.1",
     "css-what": "^8.1.0",
@@ -128,15 +137,7 @@
     "socket.io-parser": "^4.2.7",
     "uuid": "^11.1.1",
     "ws": "^8.23.4",
-    "glob@<14.0.6": "^14.0.6",
+    "glob@<15.0.14": "^15.0.20",
     "minimatch@>=7.0.0 <11.0.10": "^11.0.10"
-  },
-  "allowScripts": {
-    "github:perki/backloop.dev-node": true,
-    "bcrypt": true,
-    "better-sqlite3": true,
-    "fs-xattr": true,
-    "unrs-resolver": true,
-    "unix-dgram": true
   }
 }

@@ -29,6 +29,7 @@
 //                                  [--out <path>] [--token-ttl <ms>]
 //                                  [--ca-dir <path>] [--tokens-path <path>]
 //                                  [--replace] [--keep-accounts]
+//                                  [--allow-unseeded-store]
 //   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
 //                                        [--no-write-config]
 //   node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
@@ -148,8 +149,14 @@ async function runNewCore (args) {
     replace: args.replace === true,
     keepAccounts: args['keep-accounts'] === true,
     isNameHeldByAccount: async (name) => (await require('platform').getPlatform()).isNameHeldByAccount(name),
-    trustedCaFile: ctx.trustedCaFile
+    trustedCaFile: ctx.trustedCaFile,
+    unseededBootKeys: () => require('business/src/platformConfig/joinRequirements.ts').unseededBootKeys(config, platformDB),
+    allowUnseededStore: args['allow-unseeded-store'] === true
   });
+
+  if (result.unseededWarning != null) {
+    console.error('WARNING (--allow-unseeded-store): ' + result.unseededWarning);
+  }
 
   console.log('');
   console.log('Bundle written:');
@@ -498,10 +505,10 @@ function parseTtl (raw) {
 function parseArgs (argv) {
   // Declared here: parseArgs runs before the module's later constants are initialized.
   // The flags that take no value (a word after one is a positional argument).
-  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config', 'trust-system-ca', 'keep-accounts'];
+  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config', 'trust-system-ca', 'keep-accounts', 'allow-unseeded-store'];
   // The flags each command reads: any other is refused, never ignored.
   const COMMAND_FLAGS = {
-    'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace', 'keep-accounts'],
+    'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace', 'keep-accounts', 'allow-unseeded-store'],
     'reissue-cert': ['out', 'ca-dir', 'tokens-path'],
     'request-cert': ['token-file', 'trust-system-ca'],
     'init-ca-holder': ['ca-dir', 'tls-dir', 'no-write-config'],
@@ -561,6 +568,7 @@ function printUsage (stream = process.stderr) {
                                  [--out <path>] [--token-ttl <ms>]
                                  [--ca-dir <path>] [--tokens-path <path>]
                                  [--replace] [--keep-accounts]
+                                 [--allow-unseeded-store]
   node bin/bootstrap.js init-ca-holder [--ca-dir <path>] [--tls-dir <path>]
                                        [--no-write-config]
   node bin/bootstrap.js reissue-cert <coreId> [--out <path>]
@@ -599,6 +607,12 @@ Flags:
                      accounts are still assigned to it (left by remove-core
                      --force): they are routed to the new core, so only for
                      a host that holds their data
+  --allow-unseeded-store
+                    new-core: issue the bundle although the platform store
+                     holds no value for one the new core requires at its first
+                     boot, or cannot be read (a warning instead of the
+                     refusal): only when the new core's own override-config.yml
+                     sets those values
   --ca-dir          CA directory (default: /etc/pryv/ca or cluster.ca.path)
   --tls-dir         TLS material dir for init-ca-holder (default: /etc/pryv/tls
                      or http.ssl.tlsDir)
@@ -621,8 +635,18 @@ new-core:
   and asks this core (POST /system/admin/cores/join, which must be reachable)
   for its node certificate and the platform secrets. The new core runs this
   release or a later one, with the openssl command. Refused for a name the platform's DNS answers
-  itself (lsc, reg, access, mfa), and for a core id with no core-info row
-  to which accounts are still assigned unless --keep-accounts.
+  itself (lsc, reg, access, mfa), for a core id with no core-info row
+  to which accounts are still assigned unless --keep-accounts, and, unless
+  --allow-unseeded-store, when the platform store holds no value for one
+  the new core's first boot requires (service.name, home, support, terms,
+  eventTypes, auth.trustedApps, and the pages of the mails that are on:
+  auth.passwordResetPageURL, auth.emailVerificationPageURL) or cannot be
+  read: the bundle carries none of them, and the new core's boot would fail
+  once its join token is spent. Seed them first from this core's files: the
+  portal's "Take over from the files" (Platform configuration), or
+  node bin/platform-config.js seed on this core (see SINGLE-TO-MULTIPLE.md,
+  Prerequisites). Not checked on a core that ignores the platform store
+  (platform.configStore.ignore).
 
 init-ca-holder:
   Run once on the existing (CA-holder) core before issuing the first

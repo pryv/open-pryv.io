@@ -275,6 +275,22 @@ const storeMayGive = (() => {
   };
 })();
 
+// A setting the platform store may hold that the boot does not require
+// (access.defaultAuthUrl, oauth.consentUrl, service.account): with no value
+// in the files, the running core takes the store's row, which this script
+// does not read. Its message is then a note, saying so; a warning on a core
+// that ignores the store or pins the key to its files.
+function unsetStoreSetting (key, message) {
+  const { SCHEMA } = require('../components/business/src/platformConfig/schema.ts');
+  const { configStoreSettings, isPinnedLocal } = require('../components/business/src/platformConfig/localSwitch.ts');
+  const settings = configStoreSettings(configReader);
+  if (!settings.ignore && Object.prototype.hasOwnProperty.call(SCHEMA, key) && !isPinnedLocal(settings, key)) {
+    notes.push(`${message} (Not set in the files: the platform store may hold it, set in the portal, Platform configuration; not read here.)`);
+  } else {
+    warnings.push(message);
+  }
+}
+
 // service.* required (mirrors REQUIRED_SERVICE_FIELDS in config/plugins/config-validation.js)
 const REQUIRED_SERVICE_FIELDS = ['name', 'serial', 'home', 'support', 'terms', 'eventTypes'];
 for (const field of REQUIRED_SERVICE_FIELDS) {
@@ -801,14 +817,14 @@ try {
 // warning so hand-written configs that forgot this key are caught here
 // instead of at the implementer's first sign-in attempt.
 if (isMissingOrSentinel(get('access.defaultAuthUrl'))) {
-  warnings.push('access.defaultAuthUrl missing or unset — /reg/access responses will carry authUrl=null, breaking SDK sign-in flows. Set this to the URL of your app-web-user-account deployment (e.g. https://account.pryv.me/auth).');
+  unsetStoreSetting('access.defaultAuthUrl', 'access.defaultAuthUrl missing or unset — /reg/access responses will carry authUrl=null, breaking SDK sign-in flows. Set this to the URL of your app-web-user-account deployment (e.g. https://account.pryv.me/auth).');
 }
 
 // service.account: the account app root, served in service info. Without it
 // the sign-in button's "Manage my account" link has to guess the address from
 // the auth page URL.
 if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(get('service.account'))) {
-  warnings.push('service.account is not set — clients cannot link to the account pages. Set it to the root URL of your app-web-user-account deployment (the access.defaultAuthUrl without its trailing /auth).');
+  unsetStoreSetting('service.account', 'service.account is not set — clients cannot link to the account pages. Set it to the root URL of your app-web-user-account deployment (the access.defaultAuthUrl without its trailing /auth).');
 }
 
 // oauth.consentUrl: not required at boot (OAuth has no enable flag and a core
@@ -822,7 +838,7 @@ if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(ge
     .some((key) => !isMissingOrSentinel(get(key)));
   const consentUrl = get('oauth.consentUrl');
   if (oauthMounted && (!isConsentUrlSet(consentUrl) || isMissingOrSentinel(consentUrl))) {
-    warnings.push(CONSENT_URL_WARNING);
+    unsetStoreSetting('oauth.consentUrl', CONSENT_URL_WARNING);
   }
 }
 
@@ -1215,6 +1231,68 @@ const bootReader = {
     const scope = layerOf(p.path);
     const from = scope != null ? ` (set in ${layerLabels[scope]})` : '';
     problems.push(`${dotted}: ${p.message}${from}`);
+  }
+}
+
+// The lines of this core's own layers (the files, the environment) for keys
+// the platform store holds too (business/src/platformConfig/schema.ts), told
+// as the running core treats them: a row replaces such a line, except where
+// the line is this core's minimum, is pinned, or is merged with the rows.
+// Names only, never values. This script does not read the store:
+// `node bin/platform-config.js files-report` on the core compares each line
+// with the rows (removable, movable, floor).
+{
+  const { SCHEMA, CORE_SCHEMA, BOOT_REQUIRED_KEYS } = require('../components/business/src/platformConfig/schema.ts');
+  const { configStoreSettings, isPinnedLocal } = require('../components/business/src/platformConfig/localSwitch.ts');
+  const settings = configStoreSettings(configReader);
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // Object keys whose rows are merged with the files' entries by name.
+  const MERGED = new Set(['hostedSites', 'adapterRoutes']);
+  const found = [];
+  const walk = (node, segments) => {
+    const key = segments.join('.');
+    if (segments.length > 0 && (has(SCHEMA, key) || has(CORE_SCHEMA, key))) {
+      if (node !== undefined) found.push(key);
+      return;
+    }
+    if (node != null && typeof node === 'object' && !Array.isArray(node) && segments.length < 12) {
+      for (const k of Object.keys(node)) walk(node[k], [...segments, k]);
+    }
+  };
+  walk(operatorConfig, []);
+  found.sort();
+  const list = (keys) => keys.join(', ');
+  // What a row does to the entries of a merged key (platformConfig/siteRows.ts, schema.ts).
+  const MERGED_NOTES = {
+    hostedSites: 'hostedSites: a row adds sites of other names; a site of this line stays as written here (a row site of the same name is not applied on this core)',
+    adapterRoutes: 'adapterRoutes: a row gives the names and paths of routes; their upstream and limits stay in this line'
+  };
+  if (found.length > 0 && settings.ignore) {
+    notes.push(`platform.configStore.ignore is true: this core reads no value from the platform store; the line(s) of keys it can hold apply as written: ${list(found)}.`);
+  } else if (found.length > 0) {
+    const groups = { pinned: [], minimum: [], merged: [], core: [], required: [], platform: [] };
+    for (const key of found) {
+      const def = has(SCHEMA, key) ? SCHEMA[key] : CORE_SCHEMA[key];
+      if (isPinnedLocal(settings, key)) groups.pinned.push(key);
+      else if (def.floor != null || def.lengthenOnlyLocal === true || (key === 'letsEncrypt.enabled' && get(key, operatorConfig) === true)) groups.minimum.push(key);
+      else if (MERGED.has(key)) groups.merged.push(key);
+      else if (!has(SCHEMA, key)) groups.core.push(key);
+      else if (BOOT_REQUIRED_KEYS.includes(key)) groups.required.push(key);
+      else groups.platform.push(key);
+    }
+    notes.push(`${found.length} key(s) set here that the platform store holds too (what a row does to each line on a running core: node bin/platform-config.js files-report):`);
+    if (groups.platform.length > 0) {
+      const named = groups.platform.map((k) => SCHEMA[k].perCore === true ? `${k} (a row of this core too)` : k);
+      notes.push(`  a platform row replaces the line on every core that applies it (the line is the fallback): ${list(named)}`);
+    }
+    if (groups.required.length > 0) {
+      notes.push('  required at boot, a platform row replaces the line: keep it on the first core of a new platform (no row yet); ' +
+        `removable once the row exists: ${list(groups.required)}`);
+    }
+    if (groups.core.length > 0) notes.push(`  per core, a row of this core replaces the line: ${list(groups.core)}`);
+    for (const key of groups.merged) notes.push(`  merged by name with the rows, ${MERGED_NOTES[key]}`);
+    if (groups.minimum.length > 0) notes.push(`  this core's minimum (a row applies here only when stricter): ${list(groups.minimum)}`);
+    if (groups.pinned.length > 0) notes.push(`  pinned to the files (platform.configStore.localOnly): no row applies on this core: ${list(groups.pinned)}`);
   }
 }
 

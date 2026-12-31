@@ -565,20 +565,20 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       //
       const serviceInfo = (app.config.get('service') || {}) as Record<string, unknown> & { register?: string; api?: string };
       const coreUrl = app.config.get('core:url') as string | undefined;
-      // core:url may be operator-supplied with or without trailing slash;
-      // normalize so we don't emit `https://core.x//reg/...`.
-      let coreUrlSlash = coreUrl
-        ? (coreUrl.endsWith('/') ? coreUrl : coreUrl + '/')
-        : null;
+      // Every base may be configured with or without a trailing slash:
+      // normalize to exactly one so the poll URL is never
+      // `https://core.x//reg/...` nor `https://reg.xaccess/...`.
+      const withSlash = (u: string): string => (u.endsWith('/') ? u : u + '/');
+      let coreUrlSlash = coreUrl ? withSlash(coreUrl) : null;
       // Multi-core without an explicit core:url (DNS-derived core URLs):
       // the register URL spans every core, so derive this core's own URL.
       if (coreUrlSlash == null && app.config.get('core:isSingleCore') === false) {
         const { getPlatform } = require('platform');
         const platform = await getPlatform();
         const self = platform.coreIdToUrl(platform.coreId);
-        if (typeof self === 'string' && /^https?:\/\//.test(self)) coreUrlSlash = self;
+        if (typeof self === 'string' && /^https?:\/\//.test(self)) coreUrlSlash = withSlash(self);
       }
-      const pollBase = coreUrlSlash ? coreUrlSlash + 'reg/' : (serviceInfo.register || '/reg/');
+      const pollBase = coreUrlSlash ? coreUrlSlash + 'reg/' : withSlash(serviceInfo.register || '/reg/');
       const pollUrl = pollBase + 'access/' + key;
 
       // Build the popup auth-UI URL as `authUrl`. SDKs open this in a popup

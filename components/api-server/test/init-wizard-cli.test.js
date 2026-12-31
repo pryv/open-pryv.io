@@ -190,7 +190,7 @@ describe('[INWZ] bin/init.js generated files', function () {
   });
 
   it('[INWZ6] UI assets are written explicitly, the public Pryv set by default', () => {
-    const res = runWizard(configDir);
+    const res = runWizard(configDir, ['--files=full']);
     assert.strictEqual(res.status, 0, res.output);
     const config = yaml.load(fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8'));
     assert.strictEqual(config.service.assets.definitions, 'https://pryv.github.io/assets-pryv.me/index.json');
@@ -200,7 +200,7 @@ describe('[INWZ] bin/init.js generated files', function () {
   });
 
   it('[INWZA] the OAuth consent page defaults to the auth UI\'s /oauth2-authorize route, a key default-config.yml also carries; a consent-state key of its own is generated', () => {
-    const res = runWizard(configDir);
+    const res = runWizard(configDir, ['--files=full']);
     assert.strictEqual(res.status, 0, res.output);
     const config = yaml.load(fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8'));
     assert.strictEqual(config.oauth.consentUrl, 'https://account.example.com/oauth2-authorize');
@@ -1152,6 +1152,233 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+});
+
+describe('[INWF] bin/init.js config file floor (--files)', function () {
+  this.timeout(CLI_TEST_TIMEOUT_MS);
+  let configDir;
+  const dirs = [];
+
+  before(function () {
+    if (process.platform === 'win32') this.skip();
+  });
+
+  beforeEach(() => {
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(configDir, { recursive: true, force: true });
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function freshDir () {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+    dirs.push(dir);
+    return dir;
+  }
+
+  /** The dotted paths of every leaf of `obj` (arrays are leaves). */
+  function leafPaths (obj, prefix = []) {
+    if (obj == null || typeof obj !== 'object' || Array.isArray(obj)) return [prefix.join('.')];
+    return Object.entries(obj).flatMap(([k, v]) => leafPaths(v, [...prefix, k]));
+  }
+
+  // The settings of the platform store that the floor leaves to the portal (with
+  // these answers: no mail, HFS not answered).
+  const MOVED = ['access.defaultAuthUrl', 'oauth.consentUrl', 'service.account', 'service.assets.definitions',
+    'http.trustedProxies', 'cluster.apiWorkers', 'cluster.hfsWorkers', 'cluster.previewsWorker'];
+  const ANSWERS_NO_HFS = ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '');
+  const FLOOR = 'files: floor\n';
+
+  it('[INWF1] with a portal and files: floor, the file holds the floor and the values the first boot requires; check-config passes and tells the store may hold the rest', () => {
+    const res = runWizard(configDir, [], ANSWERS_NO_HFS + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/);
+    const config = readConfig(configDir);
+    const leaves = leafPaths(config);
+    for (const key of MOVED) assert.ok(!leaves.includes(key), key + ' not written');
+    assert.strictEqual(config.access, undefined);
+    assert.strictEqual(config.services, undefined, 'no mail block');
+    // What the first boot requires (the boot checks), and what reaches the portal.
+    const { BOOT_REQUIRED_KEYS } = createRequire(import.meta.url)('business/src/platformConfig/schema.ts');
+    for (const key of BOOT_REQUIRED_KEYS) assert.ok(leaves.includes(key), key + ' written');
+    for (const key of ['service.serial', 'hostedSites.admin.proxy', 'portal.site', 'letsEncrypt.enabled', 'oauth.stateKey', 'sso.stateKey', 'cluster.peerKey', 'core.secretsKey']) {
+      assert.ok(leaves.includes(key), key + ' written');
+    }
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    assert.match(text, /^# This file holds what this core needs before the platform store answers/m);
+    assert.match(text, /^# ── OAuth consent-state key/m);
+    // Next steps: the portal, with the values the answers suggest.
+    assert.match(res.output, /Continue in the portal:\n {2}https:\/\/core\.example\.com\/admin\//);
+    assert.match(res.output, /oauth\.consentUrl +https:\/\/account\.example\.com\/oauth2-authorize/);
+    assert.match(res.output, /access\.defaultAuthUrl +https:\/\/account\.example\.com\/auth/);
+    assert.match(res.output, /open Platform configuration, section Sign-in pages and apps\n {2}\(the setup check sign-in-pages tells what is missing; a portal with the after-setup checklist\n {2}lists it first, as Sign-in pages\):/);
+    assert.match(res.output, /init --files=full writes these settings/);
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    const check = checkConfig(configDir);
+    assert.strictEqual(check.status, 0, check.output);
+    assert.doesNotMatch(check.output, /⚠ (access\.defaultAuthUrl|oauth\.consentUrl)/, 'no warning: the store may hold them');
+    assert.match(check.output, /access\.defaultAuthUrl missing or unset .*Not set in the files: the platform store may hold it/);
+    assert.match(check.output, /required at boot, a platform row replaces the line[^\n]*auth\.trustedApps/);
+  });
+
+  it('[INWF6] the floor of the first core of a new platform with subdomains passes check-config', () => {
+    const res = runWizard(configDir, [], DNS_ACTIVE_ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '') + 'cluster.mode: new\n' + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/);
+    const leaves = leafPaths(readConfig(configDir));
+    for (const key of MOVED) assert.ok(!leaves.includes(key), key + ' not written');
+    for (const key of ['dns.active', 'dns.domain', 'core.id']) assert.ok(leaves.includes(key), key + ' written');
+    const check = checkConfig(configDir);
+    assert.strictEqual(check.status, 0, check.output);
+    assert.doesNotMatch(check.output, /⚠ (access\.defaultAuthUrl|oauth\.consentUrl)/);
+  });
+
+  it('[INWF2] --files=full (or the answer key files) writes the previous file: the floor plus the settings left to the portal', () => {
+    let res = runWizard(configDir, ['--files=floor'], ANSWERS_NO_HFS);
+    assert.strictEqual(res.status, 0, res.output);
+    const floorLeaves = leafPaths(readConfig(configDir));
+    const fullDir = freshDir();
+    res = runWizard(fullDir, ['--files=full'], ANSWERS_NO_HFS);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full/);
+    assert.doesNotMatch(res.output, /Continue in the portal/);
+    const fullLeaves = leafPaths(readConfig(fullDir));
+    assert.deepStrictEqual(fullLeaves.filter((k) => !floorLeaves.includes(k)).sort(), [...MOVED].sort());
+    assert.deepStrictEqual(floorLeaves.filter((k) => !fullLeaves.includes(k)), [], 'the floor is a part of the full file');
+    const keyDir = freshDir();
+    res = runWizard(keyDir, [], ANSWERS_NO_HFS + 'files: full\n');
+    assert.strictEqual(res.status, 0, res.output);
+    assert.deepStrictEqual(leafPaths(readConfig(keyDir)).sort(), [...fullLeaves].sort());
+  });
+
+  it('[INWF3] in floor mode, an answer given for a setting left to the portal is written', () => {
+    const res = runWizard(configDir, [], ANSWERS + FLOOR + 'oauth.consenturl: https://consent.example.com/page\nservice.assets.definitions: https://assets.example.com/index.json\n');
+    assert.strictEqual(res.status, 0, res.output);
+    const config = readConfig(configDir);
+    assert.strictEqual(config.oauth.consentUrl, 'https://consent.example.com/page');
+    assert.strictEqual(config.service.assets.definitions, 'https://assets.example.com/index.json');
+    // ANSWERS says hfs.enabled: false: the HFS worker count is written (0), not the others.
+    assert.strictEqual(config.cluster.hfsWorkers, 0);
+    assert.strictEqual(config.cluster.apiWorkers, undefined);
+    assert.doesNotMatch(res.output, /oauth\.consentUrl +https:\/\/account/, 'not listed for the portal');
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    // An empty value is no answer: the setting stays left to the portal.
+    const emptyDir = freshDir();
+    const empty = runWizard(emptyDir, [], ANSWERS + FLOOR + "oauth.consenturl: ''\n");
+    assert.strictEqual(empty.status, 0, empty.output);
+    assert.strictEqual(readConfig(emptyDir).oauth.consentUrl, undefined);
+    assert.match(empty.output, /oauth\.consentUrl +https:\/\/account\.example\.com\/oauth2-authorize/);
+  });
+
+  it('[INWF4] without a portal, or with a lockdown profile that refuses the portal a setting the floor leaves to it, the full file is imposed; floor and other values are refused', () => {
+    let res = runWizard(configDir, [], ANSWERS + 'portal.mode: none\n');
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full \(no administration portal is written/);
+    assert.strictEqual(readConfig(configDir).access.defaultAuthUrl, 'https://account.example.com/auth');
+    res = runWizard(freshDir(), ['--lockdown-profile=gitops'], ANSWERS);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full \(the lockdown profile gitops refuses the portal a write of access\.defaultAuthUrl, oauth\.consentUrl, service\.account, service\.assets\.definitions: the settings go to this file\)/);
+    res = runWizard(freshDir(), ['--lockdown-profile=dokku'], ANSWERS + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/, 'a profile that locks none of these settings leaves the floor');
+    // An answer key next to --files that says the same is used, not reported as unused.
+    res = runWizard(freshDir(), ['--files=full'], ANSWERS + 'files: full\n');
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full/);
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    for (const [args, answers, expected] of [
+      [['--files=floor'], ANSWERS + 'portal.mode: none\n', /--files=floor, but no administration portal is written/],
+      [['--files=floor', '--lockdown-profile=gitops'], ANSWERS, /--files=floor, but the lockdown profile gitops refuses the portal a write of access\.defaultAuthUrl/],
+      [['--files=floor'], ANSWERS + 'files: full\n', /--files=floor, but "files" \(PRYV_INIT_FILES\) is "full"/],
+      [[], ANSWERS + 'portal.mode: none\nfiles: floor\n', /"files" \(PRYV_INIT_FILES\) is "floor", but no administration portal/],
+      [['--files=all'], ANSWERS, /invalid value "all" for --files; expected floor or full/],
+      [[], ANSWERS + 'files: everything\n', /invalid value "everything" for "files"/],
+      [['--files'], ANSWERS, /--files needs a value: --files=<floor\|full>/]
+    ]) {
+      const dir = freshDir();
+      res = runWizard(dir, args, answers);
+      assert.strictEqual(res.status, 2, res.output);
+      assert.match(res.output, expected);
+      assert.ok(!fs.existsSync(path.join(dir, 'pryv-config.yml')), 'nothing written');
+    }
+  });
+
+  it('[INWF5] an interactive run asks what the file holds, floor by default; --dry-run shows the answer key', () => {
+    const env = {};
+    for (const line of ANSWERS.split('\n')) {
+      const m = /^([a-z.]+): (.*)$/.exec(line.trim());
+      if (m) env['PRYV_INIT_' + m[1].toUpperCase().replace(/[.]/g, '_')] = m[2];
+    }
+    const res = runCli(configDir, ['--dry-run'], env, '\n'.repeat(80));
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /What should the config file hold\?\n {2}1\) floor\n {2}2\) full/);
+    assert.match(res.output, /\(PRYV_INIT_FILES\)/);
+    assert.match(res.output, /files: floor/);
+  });
+
+  it('[INWF7] a non-interactive run with no files answer writes the full file; files: floor (answer, env or a production profile) writes the floor', () => {
+    const moved = (dir) => MOVED.filter((key) => leafPaths(readConfig(dir)).includes(key)).sort();
+    // No files answer: the complete file, as before the floor existed.
+    let res = runWizard(configDir, [], ANSWERS_NO_HFS);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full\n/);
+    assert.doesNotMatch(res.output, /Continue in the portal/);
+    assert.deepStrictEqual(moved(configDir), [...MOVED].sort());
+    assert.strictEqual(readConfig(configDir).access.defaultAuthUrl, 'https://account.example.com/auth');
+    // An empty answer is no answer.
+    let dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS + "files: ''\n");
+    assert.strictEqual(res.status, 0, res.output);
+    assert.deepStrictEqual(moved(dir), [...MOVED].sort());
+    // An explicit floor, from the answers file or the environment.
+    dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/);
+    assert.deepStrictEqual(moved(dir), []);
+    dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS, { PRYV_INIT_FILES: 'floor' });
+    assert.strictEqual(res.status, 0, res.output);
+    assert.deepStrictEqual(moved(dir), []);
+    // An answers file shaped like a marketplace image's first boot (no portal.mode, no files): full.
+    dir = freshDir();
+    res = runWizard(dir, [], [
+      'dnsless: true', "publicurl: 'https://pryv.example.com'", 'db.engine: sqlite', "service.name: 'Example'",
+      'secrets.autogenerate: true', "authui.url: 'https://account.example.com'", 'tls.strategy: letsEncrypt',
+      "le.email: ''", 'le.staging: false', 'hfs.enabled: false', 'email.enabled: false', ''
+    ].join('\n'));
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full\n/);
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    const image = readConfig(dir);
+    assert.ok(image.hostedSites?.admin, 'the portal entry is written');
+    assert.strictEqual(image.access.defaultAuthUrl, 'https://account.example.com/auth');
+    assert.strictEqual(image.oauth.consentUrl, 'https://account.example.com/oauth2-authorize');
+    assert.strictEqual(image.service.account, 'https://account.example.com');
+    // The production profiles say files: floor; --files=full wins over the profile; without a
+    // portal the full file is imposed over the profile's value, without a refusal.
+    for (const [profile, env] of [
+      ['production-dnsless', { PRYV_INIT_PUBLICURL: 'https://pryv.example.com' }],
+      ['production-subdomains', { PRYV_INIT_DNSDOMAIN: 'example.invalid', PRYV_INIT_PUBLICIP: '192.0.2.10' }]
+    ]) {
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive'], env);
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: floor/, profile);
+      assert.strictEqual(readConfig(dir).access, undefined, profile);
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive', '--files=full'], env);
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: full\n/, profile);
+      assert.ok(readConfig(dir).access.defaultAuthUrl, profile);
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive'], { ...env, PRYV_INIT_PORTAL_MODE: 'none' });
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: full \(no administration portal is written/, profile);
     }
   });
 });

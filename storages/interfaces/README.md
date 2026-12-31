@@ -50,3 +50,8 @@ the host feature-detects are in no validator list and need no table change.
 | `auditStorage` | 1 | the release introducing interface versions | initial |
 | `auditStorage` | 2 | the release aligning the storage engines on one restore contract | `getEventDeletionsStreamed` leaves the contract; `countEvents` counts every row, `getOneEvent` answers the head row only, `updateEvent` answers null when no row has the id, `deleteEvents` answers `{ changes }`, a stream item holding both `any` and `not` is an error; conformance `[AUDP1]` to `[AUDP5]` |
 | `managedStorage` | 1 | the release introducing the managed store | initial: export `createManagedDataStore(options)`, a `@pryv/datastore` DataStore plus the `ManagedStorage` methods (see [`managedStorage/ManagedStorage.ts`](managedStorage/ManagedStorage.ts)); conformance `[MGE*]` |
+
+
+# License
+
+[BSD-3-Clause](https://github.com/pryv/open-pryv.io/blob/master/LICENSE)

@@ -30,6 +30,7 @@
  */
 
 import * as oidc from 'openid-client';
+import { loneSurrogates } from 'utils';
 import type { Registry } from '../providers.ts';
 import { verifyStateCookie, STATE_COOKIE_NAME, STATE_COOKIE_PATH } from '../stateCookie.ts';
 
@@ -142,6 +143,13 @@ export function handleCallback (deps: CallbackDeps) {
       const claims = tokens.claims();
       if (claims == null || typeof claims.sub !== 'string') return redirectFail(returnState);
       const email = typeof claims.email === 'string' ? claims.email : null;
+      // The subject and the address key a unique-value row: text the platform
+      // store cannot keep as sent (a lone UTF-16 surrogate, kept as U+FFFD, or
+      // a NUL) would make two identities name one row.
+      if (loneSurrogates.hasUnstorableText(claims.sub) || (email != null && loneSurrogates.hasUnstorableText(email))) {
+        deps.logger?.warn(`[sso] callback refused for provider "${provider}": the identity's subject or email is not storable text`);
+        return redirectFail(returnState);
+      }
       const emailVerified = claims.email_verified === true;
 
       const result = await deps.onIdentity({ provider, sub: claims.sub, email, emailVerified });

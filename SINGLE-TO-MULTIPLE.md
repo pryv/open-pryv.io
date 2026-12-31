@@ -21,6 +21,7 @@ Since v2 the platform DB defaults to rqlite: `bin/master.js` spawns and supervis
 - A second machine or Dokku app for the second core (with its own base storage: PostgreSQL by default, or SQLite; engine choice is per core)
 - `openssl` available on the existing core (used by `init-ca-holder` to mint the cluster CA, and to sign node certificates) and on the new core (it creates its own node key and certificate request); the Docker image ships it
 - A synchronized clock on every host (chronyd / ntpd): the join is refused when the new core's clock differs from the existing core's by more than 30 s
+- The platform store holds the values a core's first boot requires: `service.name`, `service.home`, `service.support`, `service.terms`, `service.eventTypes`, `auth.trustedApps`, and the pages of the mails that are on (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`). The new core gets none of them from its bundle or its join, and nothing writes them on its host, so without their rows its first boot fails ("Configuration is invalid") once its join token is spent. Seed them from the existing core's files: in the administration portal, Platform configuration, "Take over from the files"; or on the existing core, `node bin/platform-config.js seed`. `new-core` refuses to issue a bundle while one is missing and names it; `--allow-unseeded-store` issues it anyway (with a warning) for a new core whose own `override-config.yml` sets these values. Not checked on a core that ignores the platform store (`platform.configStore.ignore`)
 
 ## How adding a core works
 
@@ -28,6 +29,7 @@ The existing core (call it `core-a`) holds a self-signed **cluster CA** in `/etc
 
 1. On `core-a`, you run `bin/bootstrap.js new-core --id core-b --ip <ip>`. This:
    - checks that this core holds the cluster CA, created by `bin/bootstrap.js init-ca-holder` (back up `/etc/pryv/ca/`), and that it is the CA this core's rqlited trusts (`storages.engines.rqlite.tls.caFile`); it never creates a CA and refuses to issue otherwise, so run it on the CA holder,
+   - checks that the platform store holds the values `core-b`'s first boot requires (see [Prerequisites](#prerequisites)), and refuses otherwise,
    - mints a single-use join token (24h TTL by default); the names of `core-b`'s future node certificate are fixed with it,
    - pre-registers `core-b` in PlatformDB as `available:false` and publishes its DNS records,
    - writes a passphrase-encrypted bundle (version 8): the URL of `core-a`'s join route, the cluster CA certificate, `core-b`'s identity and the token. **No platform secret and no node key.**
@@ -144,7 +146,7 @@ The CLI:
 
 `core-a`'s server signs `core-b`'s certificate when `core-b` joins, so it reads the CA directory: run `bin/bootstrap.js` as the server's user. Run as root (in the Docker image, a `docker exec` without `-u node`), `new-core` and `init-ca-holder` hand the CA directory to the owner of the join-token store's directory, the server's user (the CLI says so).
 
-`new-core` refuses an id that is already registered; see "Operations: managing in-flight bundles" for `--replace`.
+`new-core` refuses an id that is already registered; see "Operations: managing in-flight bundles" for `--replace`. It also refuses while the platform store lacks a value the new core's first boot requires, naming the keys (see [Prerequisites](#prerequisites)): seed them, then run it again.
 
 ### 4. Transfer bundle + passphrase to the new core
 

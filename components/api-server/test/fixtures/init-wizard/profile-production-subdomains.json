@@ -22,11 +22,7 @@
       "eventTypes": "https://pryv.github.io/event-types/flat.json",
       "home": "https://core.example.invalid",
       "support": "https://core.example.invalid",
-      "terms": "https://core.example.invalid",
-      "assets": {
-        "definitions": "https://pryv.github.io/assets-pryv.me/index.json"
-      },
-      "account": "https://account.pryv.me"
+      "terms": "https://core.example.invalid"
     },
     "dns": {
       "active": true,
@@ -44,9 +40,6 @@
     "http": {
       "ip": "0.0.0.0",
       "port": 443,
-      "trustedProxies": [
-        "loopback"
-      ],
       "ssl": {
         "keyFile": "<DIR>/data/tls/key.pem",
         "certFile": "<DIR>/data/tls/cert.pem"
@@ -78,20 +71,13 @@
       "emailVerificationPageURL": "https://account.pryv.me/verify-email",
       "trustedApps": "*@https://core.example.invalid, *@https://account.pryv.me, *@https://reg.example.invalid, *@https://access.example.invalid, pryv-platform-portal@https://admin.example.invalid"
     },
-    "access": {
-      "defaultAuthUrl": "https://account.pryv.me/auth"
-    },
     "oauth": {
-      "consentUrl": "https://account.pryv.me/oauth2-authorize",
       "stateKey": "<secret>"
     },
     "sso": {
       "stateKey": "<secret>"
     },
     "cluster": {
-      "apiWorkers": 2,
-      "hfsWorkers": 1,
-      "previewsWorker": true,
       "peerKey": "<secret>",
       "peerAuth": "signed-only",
       "ca": {
@@ -156,7 +142,7 @@
     },
     "hostedSites": {
       "admin": {
-        "proxy": "https://pryv.github.io/app-web-platform-portal/0.17.1/",
+        "proxy": "https://pryv.github.io/app-web-platform-portal/0.18.0/",
         "forwardQuery": false,
         "headers": {
           "content-security-policy": "default-src 'self'; connect-src 'self' https://*.example.invalid; object-src 'none'; base-uri 'self'; form-action 'self'"

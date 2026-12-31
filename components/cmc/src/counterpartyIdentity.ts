@@ -26,6 +26,7 @@ import { endpointIdentity, truncated } from 'business/src/outbound/peerIdentity.
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import * as outbound from './outbound.ts';
+import { peerJsonProblem } from './peerJson.ts';
 import type { CmcAccessLike, CounterpartyVerdict, VerifyCounterparty, CmcLogger } from './_types.ts';
 
 type Failure = { ok: false; reason: string; detail: Record<string, unknown> };
@@ -168,6 +169,11 @@ function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }):
       body = typeof res.json === 'function' ? await res.json() as typeof body : JSON.parse(await res.text!()) as typeof body;
     } catch (_e) {
       return { ok: false, reason: 'unavailable', cause: 'not-json', detail: { cause: 'not-json' } };
+    }
+    // An answer holding text that cannot be stored (a lone UTF-16 surrogate, a
+    // NUL) or nested too deep is an unreadable answer too (peerJson.ts).
+    if (peerJsonProblem(body) != null) {
+      return { ok: false, reason: 'unavailable', cause: 'not-valid-json-text', detail: { cause: 'not-valid-json-text' } };
     }
     const cmc = body?.clientData?.cmc;
     if (cmc?.role !== role) return mismatch('role', { role: typeof cmc?.role === 'string' ? cmc.role : null, expected: role });

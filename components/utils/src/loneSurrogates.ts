@@ -8,12 +8,17 @@
 /**
  * Checks on the shape and text of API input, in one walk.
  *
- * Lone UTF-16 surrogates: a JSON `\uXXXX` escape can put a high surrogate
- * not followed by a low one, or a low surrogate not preceded by a high one,
- * into a JavaScript string. Such a string is not valid Unicode text:
- * PostgreSQL's jsonb refuses its escape, and text columns store U+FFFD in its
- * place, so the stored value would differ from the one an event's integrity
- * was computed on. Input holding one is refused before any method runs.
+ * Text that cannot be stored as sent, refused before any method runs:
+ * - Lone UTF-16 surrogates: a JSON `\uXXXX` escape can put a high surrogate
+ *   not followed by a low one, or a low surrogate not preceded by a high one,
+ *   into a JavaScript string. Such a string is not valid Unicode text:
+ *   PostgreSQL's jsonb refuses its escape, and PostgreSQL text columns store
+ *   U+FFFD in its place, so the stored value would differ from the one an
+ *   event's integrity was computed on.
+ * - NUL (U+0000): valid Unicode, but PostgreSQL refuses it in jsonb (its
+ *   escape) and in text columns, so a write holding one fails there.
+ * The module keeps its first name; `hasLoneSurrogate` tests surrogates only,
+ * `hasUnstorableText` tests both.
  */
 
 // `String.prototype.isWellFormed` (ES2024, native since Node 20) is false
@@ -28,6 +33,23 @@ const PLAIN_KEY_REGEXP = /^[A-Za-z_$][\w$-]*$/;
 const hasLoneSurrogate: (s: string) => boolean = typeof nativeIsWellFormed === 'function'
   ? (s) => !(nativeIsWellFormed as (this: string) => boolean).call(s)
   : (s) => LONE_SURROGATE_REGEXP.test(s);
+
+/** True when `s` holds a NUL character (U+0000). */
+function hasNul (s: string): boolean {
+  return s.includes('\u0000');
+}
+
+/** True when `s` holds a lone UTF-16 surrogate or a NUL character. */
+function hasUnstorableText (s: string): boolean {
+  return hasNul(s) || hasLoneSurrogate(s);
+}
+
+/** What is wrong with the text `s`, or null. */
+function textProblemKind (s: string): 'loneSurrogate' | 'nul' | null {
+  if (hasLoneSurrogate(s)) return 'loneSurrogate';
+  if (hasNul(s)) return 'nul';
+  return null;
+}
 
 /**
  * The nesting bound of the checks made outside the API call dispatcher (the
@@ -46,14 +68,15 @@ type InputChecks = {
   maxDepth?: number;
   /** Most keys of any one object; 0 = no limit. */
   maxObjectKeys?: number;
-  /** Refuse a lone surrogate in any string or object key. */
+  /** Refuse a lone surrogate or a NUL character in any string or object key. */
   loneSurrogates?: boolean;
 };
 
 type InputProblem =
   | { kind: 'depth' }
   | { kind: 'keys' }
-  | { kind: 'loneSurrogate'; path: string };
+  | { kind: 'loneSurrogate'; path: string }
+  | { kind: 'nul'; path: string };
 
 type Frame = { node: unknown; depth: number; parent: Frame | null; key: string | number | null };
 
@@ -73,8 +96,13 @@ function inputProblem (value: unknown, checks: InputChecks): InputProblem | null
   const maxObjectKeys = checks.maxObjectKeys ?? 0;
   const surrogates = checks.loneSurrogates === true;
   if (maxDepth <= 0 && maxObjectKeys <= 0 && !surrogates) return null;
+  const textAt = (s: string, frame: Frame | null, key: string | number | null): InputProblem | null => {
+    const kind = textProblemKind(s);
+    if (kind == null) return null;
+    return { kind, path: frame == null ? '(root)' : pathOf(frame, key!) };
+  };
   if (typeof value === 'string') {
-    return surrogates && hasLoneSurrogate(value) ? { kind: 'loneSurrogate', path: '(root)' } : null;
+    return surrogates ? textAt(value, null, null) : null;
   }
   const stack: Frame[] = [{ node: value, depth: 1, parent: null, key: null }];
   while (stack.length > 0) {
@@ -96,7 +124,8 @@ function inputProblem (value: unknown, checks: InputChecks): InputProblem | null
       for (let i = 0; i < items.length; i++) {
         const child = items[i];
         if (typeof child === 'string') {
-          if (surrogates && hasLoneSurrogate(child)) return { kind: 'loneSurrogate', path: pathOf(frame, i) };
+          const problem = surrogates ? textAt(child, frame, i) : null;
+          if (problem != null) return problem;
         } else if (child != null && typeof child === 'object') {
           stack.push({ node: child, depth, parent: frame, key: i });
         }
@@ -104,10 +133,12 @@ function inputProblem (value: unknown, checks: InputChecks): InputProblem | null
     } else {
       const object = node as Record<string, unknown>;
       for (const key of keys) {
-        if (surrogates && hasLoneSurrogate(key)) return { kind: 'loneSurrogate', path: pathOf(frame, key) };
+        const keyProblem = surrogates ? textAt(key, frame, key) : null;
+        if (keyProblem != null) return keyProblem;
         const child = object[key];
         if (typeof child === 'string') {
-          if (surrogates && hasLoneSurrogate(child)) return { kind: 'loneSurrogate', path: pathOf(frame, key) };
+          const problem = surrogates ? textAt(child, frame, key) : null;
+          if (problem != null) return problem;
         } else if (child != null && typeof child === 'object') {
           stack.push({ node: child, depth, parent: frame, key });
         }
@@ -119,25 +150,38 @@ function inputProblem (value: unknown, checks: InputChecks): InputProblem | null
 
 /**
  * The check of the routes and transports outside the API call dispatcher: a
- * lone surrogate anywhere, or nesting deeper than `maxDepth` levels.
+ * lone surrogate or a NUL character anywhere, or nesting deeper than
+ * `maxDepth` levels.
  */
 function boundedInputProblem (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): InputProblem | null {
   return inputProblem(value, { loneSurrogates: true, maxDepth });
 }
 
 /**
- * Where `value` holds a lone surrogate (string or key, at most `maxDepth`
- * levels deep), as a path like `clientData.tags[1]`, or null; deeper input
- * gives null here: use `inputRefusalMessage` to refuse both.
+ * Where `value` holds a lone surrogate or a NUL character (string or key, at
+ * most `maxDepth` levels deep), as a path like `clientData.tags[1]`, or null;
+ * deeper input gives null here: use `inputRefusalMessage` to refuse both.
  */
 function loneSurrogatePath (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): string | null {
   const problem = boundedInputProblem(value, maxDepth);
-  return problem?.kind === 'loneSurrogate' ? problem.path : null;
+  return problem?.kind === 'loneSurrogate' || problem?.kind === 'nul' ? problem.path : null;
 }
 
 /** The refusal message for a lone surrogate found at `path`. */
 function loneSurrogateMessage (path: string): string {
   return `Invalid parameters: ${path} holds a lone UTF-16 surrogate (an unpaired \\uD800-\\uDFFF escape), which is not valid Unicode text.`;
+}
+
+/** The refusal message for a NUL character found at `path`. */
+function nulMessage (path: string): string {
+  return `Invalid parameters: ${path} holds a NUL character (U+0000), which cannot be stored.`;
+}
+
+/** The refusal message of a text problem (a lone surrogate or a NUL), or null for another kind. */
+function textProblemMessage (problem: InputProblem): string | null {
+  if (problem.kind === 'loneSurrogate') return loneSurrogateMessage(problem.path);
+  if (problem.kind === 'nul') return nulMessage(problem.path);
+  return null;
 }
 
 /** The refusal message for parameters nested deeper than `maxDepth` levels. */
@@ -147,13 +191,13 @@ function depthMessage (maxDepth: number): string {
 
 /**
  * What a request's input outside the dispatcher is refused for (a lone
- * surrogate, or more than `maxDepth` levels of nesting), as the message of
- * the 400 answer, or null.
+ * surrogate, a NUL character, or more than `maxDepth` levels of nesting), as
+ * the message of the 400 answer, or null.
  */
 function inputRefusalMessage (value: unknown, maxDepth = DEFAULT_MAX_DEPTH): string | null {
   const problem = boundedInputProblem(value, maxDepth);
   if (problem == null) return null;
-  return problem.kind === 'loneSurrogate' ? loneSurrogateMessage(problem.path) : depthMessage(maxDepth);
+  return textProblemMessage(problem) ?? depthMessage(maxDepth);
 }
 
 /**
@@ -182,5 +226,5 @@ function pathOf (frame: Frame, lastKey: string | number): string {
   return out.length > MAX_PATH_SHOWN ? '...' + out.slice(out.length - (MAX_PATH_SHOWN - 3)) : out;
 }
 
-export { hasLoneSurrogate, inputProblem, boundedInputProblem, loneSurrogatePath, loneSurrogateMessage, depthMessage, inputRefusalMessage, DEFAULT_MAX_DEPTH };
+export { hasLoneSurrogate, hasNul, hasUnstorableText, inputProblem, boundedInputProblem, loneSurrogatePath, loneSurrogateMessage, nulMessage, textProblemMessage, depthMessage, inputRefusalMessage, DEFAULT_MAX_DEPTH };
 export type { InputChecks, InputProblem };

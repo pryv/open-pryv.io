@@ -28,7 +28,7 @@
 import { getLogger } from '@pryv/boiler';
 import { loneSurrogates } from 'utils';
 import type { InputProblem } from 'utils/src/loneSurrogates.ts';
-const { inputProblem, loneSurrogateMessage } = loneSurrogates;
+const { inputProblem, textProblemMessage } = loneSurrogates;
 const logger = getLogger('api:call-limits');
 
 const CALL_LIMIT_DEFAULTS = Object.freeze({
@@ -163,13 +163,14 @@ function shapeMessage (problem: InputProblem | null, limits: ShapeLimits): strin
 
 /**
  * The message a method call's parameters are refused with, or null: the shape
- * limits above, and a lone UTF-16 surrogate in any string or object key
- * (always on). One walk for both.
+ * limits above, and a lone UTF-16 surrogate or a NUL character in any string
+ * or object key (always on). One walk for both.
  */
 function callParamsProblem (value: unknown, limits: ShapeLimits): string | null {
   const problem = inputProblem(value, { maxDepth: limits.maxDepth, maxObjectKeys: limits.maxObjectKeys, loneSurrogates: true });
   if (problem == null) return null;
-  if (problem.kind === 'loneSurrogate') return loneSurrogateMessage(problem.path);
+  const textMessage = textProblemMessage(problem);
+  if (textMessage != null) return textMessage;
   return `Invalid parameters: ${shapeMessage(problem, limits)}.`;
 }
 

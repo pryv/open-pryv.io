@@ -535,6 +535,72 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(cliOps.caAccessProblem({ caDir, tokensPath: null }, { uid: 0, stat: rootLeft }), null);
     });
 
+    describe('[BNUS] a platform store without the values a joining core requires at its first boot', () => {
+      const MISSING = ['service.name', 'auth.trustedApps'];
+      const tokensOf = () => cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') });
+
+      it('[BNUS1] refuses, naming the missing keys and the ways to seed them, before any token, row or bundle', async () => {
+        const db = makeFakeDB();
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: async () => ({ ignored: false, missing: MISSING }) })), (err) => {
+          assert.match(err.message, /^new-core: the platform store holds no value for service\.name, auth\.trustedApps, which a joining core requires at its first boot/);
+          assert.match(err.message, /"Take over from the files"/);
+          assert.match(err.message, /node bin\/platform-config\.js seed/);
+          assert.match(err.message, /SINGLE-TO-MULTIPLE\.md/);
+          assert.match(err.message, /pass --allow-unseeded-store/);
+          return true;
+        });
+        assert.equal(db._coreInfos.size, 0);
+        assert.equal(db._dns.size, 0);
+        assert.deepEqual(tokensOf(), [], 'no join token minted');
+        assert.equal(fs.existsSync(path.join(tmp, 'tokens.json')), false, 'the token store is not even written');
+        assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
+      });
+
+      it('[BNUS2] a store that cannot be read refuses the same way', async () => {
+        const db = makeFakeDB();
+        const unreachable = async () => { throw new Error('rqlite: connection refused'); };
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: unreachable })),
+          /^Error: new-core: the platform store could not be read to check the values a joining core requires at its first boot \(rqlite: connection refused\)\. .*--allow-unseeded-store/);
+        assert.equal(db._coreInfos.size, 0);
+        assert.deepEqual(tokensOf(), []);
+      });
+
+      it('[BNUS3] issues once nothing is missing (or the store is ignored here), without a warning', async () => {
+        for (const answer of [{ ignored: false, missing: [] }, { ignored: true, missing: [] }]) {
+          const db = makeFakeDB();
+          const result = await cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: async () => answer }));
+          assert.equal(result.unseededWarning, null);
+          assert.ok(fs.existsSync(result.outPath));
+          assert.ok(db._coreInfos.get('core-b'));
+        }
+      });
+
+      it('[BNUS4] --allow-unseeded-store issues anyway, the problem returned as a warning', async () => {
+        const db = makeFakeDB();
+        const result = await cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: async () => ({ ignored: false, missing: MISSING }), allowUnseededStore: true }));
+        assert.match(result.unseededWarning, /^the platform store holds no value for service\.name, auth\.trustedApps/);
+        assert.ok(fs.existsSync(result.outPath));
+        assert.equal(tokensOf().length, 1);
+        const unreachable = await cliOps.newCore(optsIn(tmp, makeFakeDB(), {
+          unseededBootKeys: async () => { throw new Error('down'); }, allowUnseededStore: true, outPath: path.join(tmp, 'bundle2.age')
+        }));
+        assert.match(unreachable.unseededWarning, /could not be read .*\(down\)/);
+      });
+
+      it('[BNUS5] the earlier refusals come first: an id already registered, an invalid id', async () => {
+        const db = makeFakeDB();
+        await db.setCoreInfo('core-b', { id: 'core-b', ip: '203.0.113.7' });
+        let read = 0;
+        const unseeded = async () => { read++; return { ignored: false, missing: MISSING }; };
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: unseeded })), /core "core-b" is already registered/);
+        await assert.rejects(cliOps.newCore(optsIn(tmp, makeFakeDB(), { unseededBootKeys: unseeded, coreId: 'Core-B' })), /is invalid/);
+        assert.equal(read, 0, 'the store is not read for a request refused anyway');
+        // --replace: the same check.
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db, { unseededBootKeys: unseeded, replace: true })), /holds no value for service\.name/);
+        assert.equal(read, 1);
+      });
+    });
+
     it('rejects ttlMs that is not a positive integer', async () => {
       await assert.rejects(
         cliOps.newCore({
@@ -674,6 +740,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
         [['list-tokens', '--force', '--tokens-path', tokensPath], /--force: not an option of list-tokens/],
         [['revoke-token', 'core-x', '--replace', '--tokens-path', tokensPath], /--replace: not an option of revoke-token/],
         [['promote-core', 'core-x', '--tokens-path', tokensPath], /--tokens-path: not an option of promote-core/],
+        [['reissue-cert', 'core-x', '--allow-unseeded-store', '--tokens-path', tokensPath], /--allow-unseeded-store: not an option of reissue-cert/],
         [['new-core', '--id'], /--id needs a value/],
         [['revoke-token', 'core-x', 'core-y', '--tokens-path', tokensPath], /unexpected argument "core-y"/]
       ]) {

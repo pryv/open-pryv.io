@@ -29,6 +29,7 @@ import type { NormalizedCondition, ScalarValue, ConditionOp } from 'utils';
 const require = createRequire(import.meta.url);
 const { ROOT_PATH, parseJsonPath, resolveJsonPath, matchesConditions } = require('utils').eventMatchQuery;
 const stringHasLoneSurrogate: (s: string) => boolean = require('utils').loneSurrogates.hasLoneSurrogate;
+const stringHasNul: (s: string) => boolean = require('utils').loneSurrogates.hasNul;
 
 const MAX_CONDITIONS = 10;
 const MAX_VALUES_PER_IN = 100;
@@ -128,7 +129,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
     case 'eq':
     case 'neq':
       if (!isScalarValue(rawValue)) return fail(`'${op}' value must be a string, number or boolean (null is not allowed).`);
-      if (hasLoneSurrogate(rawValue)) return fail(`'${op}' value must not hold a lone UTF-16 surrogate.`);
+      if (textIssue(rawValue) != null) return fail(`'${op}' value must not hold ${textIssue(rawValue)}.`);
       value = rawValue;
       break;
     case 'in': {
@@ -136,7 +137,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
       if (rawValue.length > MAX_VALUES_PER_IN) return fail(`'in' accepts at most ${MAX_VALUES_PER_IN} values (got ${rawValue.length}).`);
       for (const v of rawValue) {
         if (!isScalarValue(v)) return fail("'in' values must be strings, numbers or booleans (null is not allowed).");
-        if (hasLoneSurrogate(v)) return fail("'in' values must not hold a lone UTF-16 surrogate.");
+        if (textIssue(v) != null) return fail(`'in' values must not hold ${textIssue(v)}.`);
       }
       value = rawValue as ScalarValue[];
       break;
@@ -154,7 +155,7 @@ function normalizeCondition (rawCondition: unknown, field: 'content' | 'clientDa
       break;
     case 'prefix':
       if (typeof rawValue !== 'string' || rawValue.length === 0) return fail("'prefix' value must be a non-empty string.");
-      if (hasLoneSurrogate(rawValue)) return fail("'prefix' value must not hold a lone UTF-16 surrogate.");
+      if (textIssue(rawValue) != null) return fail(`'prefix' value must not hold ${textIssue(rawValue)}.`);
       value = rawValue;
       break;
     default:
@@ -174,7 +175,11 @@ function isScalarValue (v: unknown): v is ScalarValue {
 // refuses its `\uXXXX` escape and text columns replace it with U+FFFD, so a
 // condition carrying one could neither be served nor match reliably.
 // Conditions sent as JSON strings are parsed here, after the API call
-// dispatcher's own check of the parameters.
-function hasLoneSurrogate (v: ScalarValue): boolean {
-  return typeof v === 'string' && stringHasLoneSurrogate(v);
+// dispatcher's own check of the parameters. A NUL character (U+0000) is
+// refused too: PostgreSQL refuses it in a text parameter.
+function textIssue (v: ScalarValue): string | null {
+  if (typeof v !== 'string') return null;
+  if (stringHasLoneSurrogate(v)) return 'a lone UTF-16 surrogate';
+  if (stringHasNul(v)) return 'a NUL character';
+  return null;
 }

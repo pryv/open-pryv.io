@@ -89,16 +89,19 @@ function sendJsonError (res: Response, status: number, body: { error: string; er
 export function guardRoute (handler: RouteHandler): (req: Request, res: Response, next: NextFunction) => Promise<void> {
   return async function guardedRoute (req: Request, res: Response, next: NextFunction): Promise<void> {
     // These routes do not go through the API call dispatcher, which refuses a
-    // lone UTF-16 surrogate in any method call: the same check, answered as
-    // the RFC 6749 malformed-request error the routes give for bad input, with
-    // a fixed description in the RFC's character set (no path, no value).
+    // lone UTF-16 surrogate or a NUL character in any method call: the same
+    // check, answered as the RFC 6749 malformed-request error the routes give
+    // for bad input, with a fixed description in the RFC's character set (no
+    // path, no value).
     const inputProblem = boundedInputProblem(req.body) ?? boundedInputProblem(req.query);
     if (inputProblem != null) {
       sendJsonError(res, 400, {
         error: 'invalid_request',
         error_description: inputProblem.kind === 'loneSurrogate'
           ? 'A parameter holds a lone UTF-16 surrogate, which is not valid Unicode text.'
-          : 'The parameters are nested too deep.'
+          : (inputProblem.kind === 'nul'
+              ? 'A parameter holds a NUL character, which cannot be stored.'
+              : 'The parameters are nested too deep.')
       });
       return;
     }

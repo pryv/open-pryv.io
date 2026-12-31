@@ -233,6 +233,41 @@ function checkKeyRoot (config, problems) {
   }
 }
 
+// The tests the boot checks use for a missing service field and a missing
+// `auth.trustedApps` (shared with `bootRequiredValues`).
+const serviceFieldMissing = (v) => !v;
+const trustedAppsMissing = (v) => typeof v !== 'string' || v.trim() === '';
+
+/**
+ * The keys of `BOOT_REQUIRED_KEYS` (business/src/platformConfig/schema.ts)
+ * the boot checks require a value for under `config`, each with the test
+ * those checks use for a missing value: the service fields and
+ * `auth.trustedApps` always, the pages of the mails while those mails are on
+ * (REQUIRED_WHEN, the same predicates). A key of that list these checks do
+ * not know is reported as always required, with the generic test. Read by
+ * `bin/bootstrap.js new-core` (business/src/platformConfig/joinRequirements.ts)
+ * so that what it asks of the platform store cannot differ from what a
+ * joining core's boot asks.
+ */
+function bootRequiredValues (config) {
+  const { BOOT_REQUIRED_KEYS } = require('../../components/business/src/platformConfig/schema.ts');
+  const out = [];
+  for (const key of BOOT_REQUIRED_KEYS) {
+    if (key.startsWith('service.') && REQUIRED_SERVICE_FIELDS.includes(key.slice('service.'.length))) {
+      out.push({ key, isMissing: serviceFieldMissing });
+      continue;
+    }
+    if (key === 'auth.trustedApps') {
+      out.push({ key, isMissing: trustedAppsMissing });
+      continue;
+    }
+    const rule = REQUIRED_WHEN.find((r) => r.path === key.split('.').join(':'));
+    if (rule == null) out.push({ key, isMissing: isMissingOrSentinel });
+    else if (rule.when(config)) out.push({ key, isMissing: rule.isMissing || isMissingOrSentinel });
+  }
+  return out;
+}
+
 // `auth.trustedApps` gates the browser login and password-reset flows. Absent,
 // every such call would fail at request time; a malformed entry would be
 // silently skipped. Both refuse the boot instead.
@@ -240,7 +275,7 @@ function checkTrustedApps (config, problems, defer, watch) {
   const { parseTrustedApps } = require('../../components/business/src/auth/trustedApps.ts');
   const value = config.get('auth:trustedApps');
   const message = "required configuration key 'auth:trustedApps' is missing or empty: list the origins of your auth UI and apps, e.g. '*@https://account.example.com'.";
-  const missing = (v) => typeof v !== 'string' || v.trim() === '';
+  const missing = trustedAppsMissing;
   const recheck = (c) => missing(c.get('auth:trustedApps')) ? message : null;
   if (missing(value)) {
     if (defer != null && (value == null || value === '') && defer('auth.trustedApps', message, recheck)) return;
@@ -961,8 +996,8 @@ async function validate (config, opts = {}) {
   const service = config.get('service') || {};
   const missing = REQUIRED_SERVICE_FIELDS.filter((f) => {
     const message = `required service field 'service.${f}' missing: /service/info would be invalid. Set it in your override-config.yml under \`service:\` or in the platform store.`;
-    const recheck = (c) => (c.get('service') || {})[f] ? null : message;
-    if (service[f]) {
+    const recheck = (c) => serviceFieldMissing((c.get('service') || {})[f]) ? message : null;
+    if (!serviceFieldMissing(service[f])) {
       if (watch != null) watch('service.' + f, message, recheck);
       return false;
     }
@@ -1479,6 +1514,7 @@ module.exports = {
   checkKeyRoot,
   checkDerivedServiceUrls,
   checkTrustedApps,
+  bootRequiredValues,
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,
   checkAuditChain,

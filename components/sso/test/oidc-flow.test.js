@@ -163,6 +163,24 @@ describe('[SSOC] SSO OIDC client flow', function () {
     assert.equal(lastIdentity, null);
   });
 
+  it('[SSOC24] a subject or an email holding a lone UTF-16 surrogate or a NUL → uniform failure, onIdentity NOT called; emoji passes', async () => {
+    for (const [sub, email] of [['idp-sub\ud800', 'user@example.com'], ['idp-sub', 'us\udc00er@example.com'], ['idp\u0000sub', 'user@example.com'], ['idp-sub', 'user\u0000@example.com']]) {
+      lastIdentity = null;
+      Object.assign(idp.control, { sub, email });
+      const { cookie, callbackPath } = await startFlow('test');
+      const res = await request.get(callbackPath).set('Cookie', cookie);
+      assert.equal(res.status, 302);
+      assert.ok(res.headers.location.includes('#ssoError=sso-failed'), JSON.stringify([sub, email]));
+      assert.equal(lastIdentity, null);
+    }
+    lastIdentity = null;
+    Object.assign(idp.control, { sub: 'idp-sub-😀', email: 'user@example.com' });
+    const { cookie, callbackPath } = await startFlow('test');
+    const res = await request.get(callbackPath).set('Cookie', cookie);
+    assert.ok(!res.headers.location.includes('ssoError'), res.headers.location);
+    assert.equal(lastIdentity.sub, 'idp-sub-😀');
+  });
+
   it('[SSOC5] wrong iss → uniform failure', async () => {
     idp.control.issOverride = 'https://evil.example.com';
     const { cookie, callbackPath } = await startFlow('test');
