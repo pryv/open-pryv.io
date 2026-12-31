@@ -4,8 +4,9 @@
 
 ### Install wizard floor: how `bin/init.js` decides what to write
 
-- `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files`, then an interactive choice, else
-  `floor`; `full` imposed through `forcedAnswer` when no portal is written or the lockdown profile refuses a
+- `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files` (file, env, then profile; a profile
+  value gives way to `--files` and to an imposed `full`), then an interactive choice (`floor` by default), else
+  `full` (`--non-interactive` with no answer); `full` imposed through `forcedAnswer` when no portal is written or the lockdown profile refuses a
   platform row of one of `PORTAL_PLATFORM_KEYS` (`platformKeyLockedBy`, `admin/lockdown.ts`: the key read-only,
   or the capability `config` or the key's own not editable, as the platform configuration routes check it).
   `askStored` skips a prompt for a setting of the platform store in floor mode (the default value, or the answer
@@ -21,7 +22,9 @@
   `BOOT_REQUIRED_KEYS` and `platform.configStore` (`localSwitch.ts`), without reading the store.
 - Tests: `[INWF1]` to `[INWF6]` (init floor, full, given answers, imposed full, the interactive choice, the
   subdomains floor through check-config), `[CKSB1]`, `[CKSB2]` (check-config listing and notes), `[ADSIG]`,
-  `[ADSIP]` (the setup checks), `[LK1A]` (`platformKeyLockedBy`); `[INWZ6]`, `[INWZA]` run with `--files=full`.
+  `[ADSIP]` (the setup checks), `[LK1A]` (`platformKeyLockedBy`), `[INWF7]` (the non-interactive default
+  `full`, an explicit floor, the production profiles, an answers file without `portal.mode` and `files`);
+  `[INWZ6]`, `[INWZA]` run with `--files=full`.
 
 ### Dependencies: ws 8.23.4, js-yaml 4.3.3 and 3.15.3
 
