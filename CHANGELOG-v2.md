@@ -4,23 +4,32 @@
 
 ### Restore onto PostgreSQL: data holding a NUL character or a lone UTF-16 surrogate is refused before anything is written
 
-- `bin/backup.js --restore` on a PostgreSQL core now refuses, before anything is cleared or written, a backup whose
-  account data holds a NUL character (U+0000) or a lone UTF-16 surrogate in a stream, access, profile item,
-  webhook, event, managed stream or event (managed store on PostgreSQL), or the account data. Such text could be
-  stored on SQLite before the API refused it at input (a backup taken on a SQLite core, or exported from v1).
-  PostgreSQL refuses a NUL everywhere and a lone surrogate in JSON values, and stores U+FFFD in place of a lone
-  surrogate in a text column (the row no longer matching its integrity). The error names each account, collection
-  and item id, and where the text is (for example `events: text PostgreSQL cannot store, in: <id> (a NUL character
-  at content)`). Before, the restore failed at the first such row with the database's message alone
-  (`unsupported Unicode escape sequence`, `invalid input syntax for type json`): that account was cleared (with
-  `--overwrite`, its previous data lost too), and a restore of several accounts stopped there, the accounts
-  before it restored and the ones after it not.
+- `bin/backup.js --restore` now refuses, before anything is cleared or written, a backup holding a NUL character
+  (U+0000) or a lone UTF-16 surrogate where this core would write it to PostgreSQL: with PostgreSQL as the user
+  data engine, in a stream, access, profile item, webhook, event, or the account data; with the managed store on
+  PostgreSQL, in a managed stream or event of an account, and (restore of the whole backup) in the managed data
+  retained for erased accounts; with PostgreSQL as the platform store (`storages.platform.engine: postgresql`), in
+  the platform rows of the backup (unique and indexed account fields, external-id namespaces, DNS records) and in
+  an account's external ids and SSO bindings. Such text could be stored on SQLite before the API refused it at
+  input (a backup taken on a SQLite core, or exported from v1). PostgreSQL refuses a NUL everywhere and a lone
+  surrogate in JSON values, and stores U+FFFD in place of a lone surrogate in a text column (the row no longer
+  matching its integrity, a unique value aliased). The error names each account (or the retained data of an
+  erased account, or the platform rows), the collection and the item id, and where the text is (for example
+  `events: text PostgreSQL cannot store, in: <id> (a NUL character at content)`): at most 10 items per collection,
+  each with the first such text found in it; a warning is logged for every item. A restore of the whole backup
+  restores no account while one is refused. Before, the restore failed at the first such row with the database's
+  message alone (`unsupported Unicode escape sequence`, `invalid input syntax for type json`): that account was
+  cleared (with `--overwrite`, its previous data lost too), and a restore of several accounts stopped there, the
+  accounts before it restored and the ones after it not; retained managed data failed after every account was
+  restored, before the platform rows, external ids and aliases were written.
 - To restore such an account: on the core the backup was taken from, update the item with valid text (an update
   with valid text is accepted: the stored value is not part of the call) or delete it, back the account up again
-  and restore that backup. A restore onto SQLite is unchanged (the values are stored as they are).
+  and restore that backup. Without that core (it is gone, or the backup is a v1 export): restore the backup on a
+  core whose storage is SQLite, update or delete the items there through the API, back up again and restore that
+  backup on PostgreSQL. A restore onto SQLite is unchanged (the values are stored as they are).
 - Not checked: the audit rows (with a PostgreSQL audit engine, the audit import of an account stops at the first
   row holding such text, the rows after it not imported, with the warning `Audit import failed for user ...`, as
-  before) and the series.
+  before), the series, and the backup's erasure-ledger rows (written by the cores, merged before the check).
 
 ### Let's Encrypt: after an exposure of the keys, revocation and account deactivation
 

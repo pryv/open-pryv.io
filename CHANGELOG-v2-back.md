@@ -6,14 +6,25 @@
 
 - `RestoreOrchestrator._importProblems` (`components/business/src/backup/RestoreOrchestrator.ts`) walks each item of
   the collections it already reads (streams, accesses, profile, webhooks, events; managed streams and events; the
-  account data) with `utils.loneSurrogates.inputProblem` (no depth bound) when `_refusesUnstorableText` says the
-  store is PostgreSQL (`storages.base.engine`; `storages.managed.engine`, else the base engine, while the managed
-  store is active). Each item found is listed as `<id> (a NUL character | a lone UTF-16 surrogate at <path>)`, the
-  id quoted with `JSON.stringify` when it holds such text itself; `PRECHECK_ADVICE` says how to clear it. Not
-  covered: `_restoreManagedRetained`, the audit rows and the series.
-- Tests: `[RSPC5]` (PostgreSQL: refused naming the event and the stream and where, the account left as it was) and
+  account data; external ids and SSO bindings) with `utils.loneSurrogates.inputProblem` (no depth bound), per
+  store: `_refusesUnstorableText` answers `{ base, managed, platform }` (`storages.base.engine`;
+  `storages.managed.engine`, else the base engine, while the managed store is active; `storages.platform.engine`
+  with a platform store), read once per run by `_precheckImports` and passed down. `_precheckImports` takes
+  `extra.platformRead` (both entry points: `_platformTextProblem` walks its `data`, `extIdNamespaces` and
+  `dnsRecords`, all rows of the backup for a whole restore) and `extra.managedRetained` (`restoreAllUsers`:
+  `_retainedTextProblems` walks each `readManagedRetained()` entry's record, streams and events, also for an id
+  the restore then skips). Each item found is listed as `<id> (a NUL character | a lone UTF-16 surrogate at
+  <path>)` and logged at warn; `shownId` keeps an id that is 1 to 64 printable ASCII characters as it is and
+  quotes any other with `JSON.stringify` (first 64 code units). `UNSTORABLE_TEXT_ADVICE` is added to
+  `PRECHECK_ADVICE` only when such text was found. Not covered: the audit rows, the series, the erasure-ledger
+  rows (merged before the precheck).
+- Tests: `[RSPC5]` (PostgreSQL: refused naming the event and the stream and where, the account left as it was),
   `[RSPC6]` (SQLite: restored as it is, served by `events.get` / `streams.get`, updated with valid text, a NUL in the
-  update refused at input, trashed and deleted), `components/api-server/test/restore-precheck.test.js`.
+  update refused at input, trashed and deleted), `[RSPC7]` (PostgreSQL: a platform restore of two accounts restores
+  neither, names the refused one), `components/api-server/test/restore-precheck.test.js`; `[RSTX1]` to `[RSTX7]`
+  (engine-agnostic, stub reader: one problem per collection, the base / managed / platform split, an emoji is no
+  problem, the retained managed data and the platform rows, the 10-item bound and one warning per item, no text
+  advice without such text), `components/business/test/unit/backup/restore-precheck-text.test.js`.
 
 ### Let's Encrypt: revocation, account deactivation, narrower drops
 

@@ -226,6 +226,35 @@ describe('[RSPC] restore refused before anything is cleared or written', functio
     assert.deepStrictEqual(await snapshot(u), before, 'the account is left as it was');
   });
 
+  it('[RSPC7] on PostgreSQL, a platform restore restores no account when one holds such text, and names that one', async function () {
+    if (baseEngine() !== 'postgresql') this.skip();
+    const good = await backedUpAccount();
+    const bad = await backedUpAccount();
+    bad.eventId = (await eventIds(bad))[0];
+    putUnstorableText(bad);
+    await good.stream.event({ type: 'note/txt', content: 'after the backup' });
+    const goodBefore = await snapshot(good);
+    const badBefore = await snapshot(bad);
+    const readers = [good, bad].map((u) => createFilesystemBackupReader(u.dir));
+    const manifests = [];
+    for (const r of readers) manifests.push(await r.readManifest());
+    const reader = {
+      async readManifest () { return { ...manifests[0], users: manifests.flatMap((m) => m.users) }; },
+      async openUser (userId) { return readers[userId === good.id ? 0 : 1].openUser(userId); },
+      async * readPlatformData () {},
+      async * readServerMappings () {}
+    };
+    const o = await orchestrator();
+    await assert.rejects(o.restoreAllUsers(reader, { overwrite: true, skipPlatform: true }), (err) => {
+      assert.ok(err.message.includes(`user ${bad.username} (${bad.id}): streams: text PostgreSQL cannot store`), err.message);
+      assert.ok(err.message.includes(`events: text PostgreSQL cannot store, in: ${bad.eventId} (a NUL character at content)`), err.message);
+      assert.ok(!err.message.includes(good.username), 'the account restorable is not named: ' + err.message);
+      return true;
+    });
+    assert.deepStrictEqual(await snapshot(good), goodBefore, 'no account cleared or written');
+    assert.deepStrictEqual(await snapshot(bad), badBefore);
+  });
+
   it('[RSPC6] on SQLite, such a backup restores as it is; the event is served, and its owner can update it with valid text and delete it', async function () {
     if (baseEngine() !== 'sqlite') this.skip();
     const fx = getNewFixture();

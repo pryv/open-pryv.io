@@ -235,9 +235,12 @@ class RestoreOrchestrator {
     const conflictUserIds = new Set(conflicts.map(c => c.userId));
     await this._assertNoRunningErasure(users.filter((u: UserManifest) => !conflictUserIds.has(u.userId)));
     // Every account to restore read once before the first is cleared or
-    // written: one the import would refuse stops the restore here.
+    // written: one the import would refuse stops the restore here. So are
+    // the managed data retained for erased accounts and the platform rows
+    // (all of them: the rows of an account skipped below too).
     await this._precheckImports(reader, users.filter((u: UserManifest) => !conflictUserIds.has(u.userId))
-      .map((u: UserManifest) => ({ userId: u.userId, username: u.username, targetUserId: u.userId })), opts, sourceEngineOf(manifest));
+      .map((u: UserManifest) => ({ userId: u.userId, username: u.username, targetUserId: u.userId })), opts, sourceEngineOf(manifest),
+    { platformRead, managedRetained: true });
 
     try {
       for (const userManifest of users) {
@@ -356,7 +359,7 @@ class RestoreOrchestrator {
 
     // Before the account is cleared (--overwrite) or written: the import
     // would refuse it.
-    await this._precheckImports(reader, [{ userId, username, targetUserId }], opts, sourceEngineOf(manifest));
+    await this._precheckImports(reader, [{ userId, username, targetUserId }], opts, sourceEngineOf(manifest), { platformRead });
 
     const erasuresWithdrawn: AccountErasureRow[] = [];
     const imported = await this._restoreSingleUser(reader, userId, username, opts, targetUserId, erasuresWithdrawn,
@@ -1348,25 +1351,43 @@ class RestoreOrchestrator {
    * with one name, type and device name (a pair an earlier release could
    * store on SQLite), an account-data entry repeated (a password or a field
    * version at one time, a store key); on PostgreSQL, a row holding text it
-   * cannot store (`unstorableTextAt`); and, without `overwrite`, a row this
-   * core already stores for the account under one of the backup's ids (or a
-   * live access the backup's would clash with). The error names each such
-   * account and the ids. Each account is read from the backup once more by
-   * the restore itself.
+   * cannot store (`unstorableTextAt`), in the account (its external ids and
+   * SSO bindings too when the platform store is PostgreSQL), in the platform
+   * rows of `extra.platformRead` and, with `extra.managedRetained`, in the
+   * managed data retained for erased accounts; and, without `overwrite`, a
+   * row this core already stores for the account under one of the backup's
+   * ids (or a live access the backup's would clash with). The error names
+   * each such account and the ids. Each account is read from the backup once
+   * more by the restore itself.
    */
-  async _precheckImports (reader: BackupReaderLike, accounts: Array<{ userId: string; username: string; targetUserId: string }>, opts: RestoreOptions, sourceEngine: string | null): Promise<void> {
+  async _precheckImports (reader: BackupReaderLike, accounts: Array<{ userId: string; username: string; targetUserId: string }>, opts: RestoreOptions, sourceEngine: string | null,
+    extra: { platformRead?: PlatformRead | null; managedRetained?: boolean } = {}): Promise<void> {
+    const textRefused = await this._refusesUnstorableText();
     const refused: string[] = [];
     for (const account of accounts) {
-      const problems = await this._importProblems(reader, account, opts.overwrite === true, sourceEngine);
+      const problems = await this._importProblems(reader, account, opts.overwrite === true, sourceEngine, textRefused);
       if (problems.length > 0) refused.push(`user ${account.username} (${account.userId}): ${problems.join('; ')}`);
     }
-    if (refused.length === 0) return;
-    throw new Error(`Restore aborted before anything was cleared or written: the backup holds data this core's import refuses, for ${refused.length} account(s): ` +
-      refused.join(' | ') + '. ' + PRECHECK_ADVICE);
+    const others: string[] = [];
+    if (extra.managedRetained === true && textRefused.managed) others.push(...await this._retainedTextProblems(reader));
+    if (extra.platformRead != null && textRefused.platform) {
+      const problem = this._platformTextProblem(extra.platformRead);
+      if (problem != null) others.push(problem);
+    }
+    if (refused.length === 0 && others.length === 0) return;
+    const parts = [...(refused.length > 0 ? [`for ${refused.length} account(s): ${refused.join(' | ')}`] : []), ...others];
+    const text = [...refused, ...others].some((p) => p.includes(UNSTORABLE_TEXT_LABEL));
+    throw new Error(`Restore aborted before anything was cleared or written: the backup holds data this core's import refuses, ${parts.join('; and ')}. ` +
+      PRECHECK_ADVICE + (text ? ' ' + UNSTORABLE_TEXT_ADVICE : ''));
   }
 
-  /** What the import would refuse in one account of the backup (see `_precheckImports`). */
-  async _importProblems (reader: BackupReaderLike, account: { userId: string; targetUserId: string }, overwrite: boolean, sourceEngine: string | null): Promise<string[]> {
+  /**
+   * What the import would refuse in one account of the backup (see
+   * `_precheckImports`). `textRefused`: which stores refuse such text (read
+   * from the configuration when not given).
+   */
+  async _importProblems (reader: BackupReaderLike, account: { userId: string; targetUserId: string }, overwrite: boolean, sourceEngine: string | null,
+    textRefused?: TextRefusal): Promise<string[]> {
     const userReader = await reader.openUser(account.userId);
     const user = { id: account.targetUserId };
     const problems: string[] = [];
@@ -1375,7 +1396,13 @@ class RestoreOrchestrator {
     // core indexes is refused without --overwrite by its restore, before
     // anything is written, with its own message.
     const checkStored = !overwrite && !(await this._isIndexed(account.targetUserId)) && await this._mayStoreRows(account.targetUserId);
-    const textRefused = await this._refusesUnstorableText();
+    const refusal = textRefused ?? await this._refusesUnstorableText();
+    const textProblem = (collection: string, found: string[]): void => {
+      if (found.length === 0) return;
+      // The error names at most 10 items: the log has them all.
+      for (const f of found) this.logger.warn(`Restore precheck, user ${account.userId}, ${collection}: ${UNSTORABLE_TEXT_LABEL}: ${f}`);
+      problems.push(unstorableTextProblem(collection, found));
+    };
     const collections: Array<[string, (() => AsyncIterable<unknown>) | undefined]> = [
       ['streams', userReader.readStreams],
       ['accesses', userReader.readAccesses],
@@ -1388,11 +1415,11 @@ class RestoreOrchestrator {
       const items: Array<Record<string, unknown>> = [];
       const unstorable: string[] = [];
       for await (const item of read.call(userReader)) {
-        if (textRefused.base) collectUnstorableText(item, unstorable);
+        if (refusal.base) collectUnstorableText(item, unstorable);
         // Only what the checks need: events are kept as their id.
         if (item != null && typeof item === 'object') items.push(name === 'events' ? { id: (item as { id?: unknown }).id } : item as Record<string, unknown>);
       }
-      if (unstorable.length > 0) problems.push(unstorableTextProblem(name, unstorable));
+      textProblem(name, unstorable);
       const repeated = repeatedIds(items);
       if (repeated.length > 0) problems.push(`${name}: id(s) repeated in the backup: ${listIds(repeated)}`);
       if (name === 'accesses') problems.push(...liveAccessClashes(items, []));
@@ -1409,12 +1436,24 @@ class RestoreOrchestrator {
       const ids: Array<{ id?: unknown }> = [];
       const unstorable: string[] = [];
       for await (const item of read.call(userReader)) {
-        if (textRefused.managed) collectUnstorableText(item, unstorable);
+        // Refused even where the import would drop the property or skip the
+        // account's managed data (a retention record kept here): safe side.
+        if (refusal.managed) collectUnstorableText(item, unstorable);
         if (item != null && typeof item === 'object') ids.push({ id: (item as { id?: unknown }).id });
       }
-      if (unstorable.length > 0) problems.push(unstorableTextProblem(name, unstorable));
+      textProblem(name, unstorable);
       const repeated = repeatedIds(ids);
       if (repeated.length > 0) problems.push(`${name}: id(s) repeated in the backup: ${listIds(repeated)}`);
+    }
+    // Written to the platform store by the caller once the account is restored.
+    if (refusal.platform) {
+      for (const [name, read] of [['external ids', userReader.readExternalIds], ['SSO bindings', userReader.readSsoBindings]] as const) {
+        if (typeof read !== 'function') continue;
+        const unstorable: string[] = [];
+        let n = 0;
+        for await (const item of read.call(userReader)) collectUnstorableText(item, unstorable, `#${++n}`);
+        textProblem(name, unstorable);
+      }
     }
     const readAccount = typeof userReader.readAccountData === 'function' ? await userReader.readAccountData() : null;
     if (readAccount != null) {
@@ -1429,25 +1468,67 @@ class RestoreOrchestrator {
         ? null
         : await this.userAccountStorage._exportAll(account.targetUserId) as AccountDataLike;
       problems.push(...accountDataClashes(accountData, stored));
-      if (textRefused.base) {
-        const problem = unstorableTextAt(accountData);
-        if (problem != null) problems.push(`account data: text PostgreSQL cannot store (${problem})`);
+      if (refusal.base) {
+        const where = unstorableTextAt(accountData);
+        if (where != null) textProblem('account data', [where]);
       }
     }
     return problems;
   }
 
   /**
-   * Whether the stores a restore writes on this core refuse the text
-   * `unstorableTextAt` finds: PostgreSQL as the base engine, and as the engine
-   * of the managed store when it is active.
+   * Where the managed data a backup retained for erased accounts holds text
+   * `unstorableTextAt` finds (record, streams, events), one problem per
+   * account id. Checked whole, also for an id the restore would then skip.
    */
-  async _refusesUnstorableText (): Promise<{ base: boolean; managed: boolean }> {
+  async _retainedTextProblems (reader: BackupReaderLike): Promise<string[]> {
+    if (typeof reader.readManagedRetained !== 'function') return [];
+    const out: string[] = [];
+    for await (const entry of reader.readManagedRetained()) {
+      const userId = shownId(entry?.record?.userId);
+      const found: string[] = [];
+      const where = unstorableTextAt(entry?.record);
+      if (where != null) found.push(`retention record (${where})`);
+      for await (const stream of entry.readStreams()) collectUnstorableText(stream, found);
+      for await (const event of entry.readEvents()) collectUnstorableText(event, found);
+      if (found.length === 0) continue;
+      for (const f of found) this.logger.warn(`Restore precheck, retained managed data of ${userId}: ${UNSTORABLE_TEXT_LABEL}: ${f}`);
+      out.push(`in the managed data retained for erased account ${userId}: ${UNSTORABLE_TEXT_LABEL}, in: ${listIds(found)}`);
+    }
+    return out;
+  }
+
+  /** Where the platform rows of the backup hold text `unstorableTextAt` finds, as one problem, or null. */
+  _platformTextProblem (read: PlatformRead): string | null {
+    const found: string[] = [];
+    for (const entry of read.data) {
+      const where = unstorableTextAt(entry);
+      if (where != null) found.push(`${shownId(entry.username)} ${shownId(entry.field)} (${where})`);
+    }
+    for (const entry of [...read.extIdNamespaces, ...read.dnsRecords]) {
+      const where = unstorableTextAt(entry);
+      if (where != null) found.push(`${shownId(entry.key)} (${where})`);
+    }
+    if (found.length === 0) return null;
+    for (const f of found) this.logger.warn(`Restore precheck, platform rows: ${UNSTORABLE_TEXT_LABEL}: ${f}`);
+    return `in the platform rows: ${UNSTORABLE_TEXT_LABEL}, in: ${listIds(found)}`;
+  }
+
+  /**
+   * Which stores a restore writes on this core refuse the text
+   * `unstorableTextAt` finds: PostgreSQL as the base engine, as the engine of
+   * the managed store when it is active, and as the platform store.
+   */
+  async _refusesUnstorableText (): Promise<TextRefusal> {
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
     const base = config.get('storages:base:engine');
     const managed = config.get('storages:managed:engine') || base;
-    return { base: base === 'postgresql', managed: this.managedStore != null && managed === 'postgresql' };
+    return {
+      base: base === 'postgresql',
+      managed: this.managedStore != null && managed === 'postgresql',
+      platform: this.platformDB != null && config.get('storages:platform:engine') === 'postgresql'
+    };
   }
 
   /**
@@ -2107,8 +2188,20 @@ const OTHER_CORE_ADVICE = 'Restore it on that core; or, to bring it here, back i
 const PRECHECK_ADVICE = 'Nothing was cleared or restored. Two live accesses with one name, type and device name (an earlier release could store such a pair on SQLite): ' +
   'on the core the backup was taken from, rename or delete one access of the pair, then back the account up again and restore that backup. ' +
   'A row repeated in the backup: the backup is damaged, restore another one. A row already stored without --overwrite: restore with --overwrite to replace the account\'s data. ' +
-  'Text PostgreSQL cannot store (a NUL character or a lone UTF-16 surrogate, which an earlier release could store on SQLite): on the core the backup was taken from, ' +
-  'update the item named with valid text or delete it, then back the account up again and restore that backup.';
+  'A restore of the whole backup restores no account while one is refused.';
+
+/** How a text problem is named in the precheck's error and log lines. */
+const UNSTORABLE_TEXT_LABEL = 'text PostgreSQL cannot store';
+
+/** What to do with such text (added to the error when one is found). */
+const UNSTORABLE_TEXT_ADVICE = 'Text PostgreSQL cannot store (a NUL character or a lone UTF-16 surrogate, which an earlier release could store on SQLite): ' +
+  'on the core the backup was taken from, update the item named with valid text or delete it, then back the account up again and restore that backup. ' +
+  'Without that core (it is gone, or the backup is a v1 export): restore the backup on a core whose storage is SQLite (it stores such text as it is), ' +
+  'update or delete the items there through the API, back up again and restore that backup here. ' +
+  'Each item is named with the first such text found in it, and the error with at most 10 items per collection: the warnings logged list every item.';
+
+/** Text problems found on PostgreSQL: which stores of this core refuse such text (see `RestoreOrchestrator._refusesUnstorableText`). */
+type TextRefusal = { base: boolean; managed: boolean; platform: boolean };
 
 /**
  * Where `value` holds text PostgreSQL cannot store, as `a NUL character at
@@ -2124,19 +2217,31 @@ function unstorableTextAt (value: unknown): string | null {
   return (problem.kind === 'nul' ? 'a NUL character' : 'a lone UTF-16 surrogate') + ' at ' + problem.path;
 }
 
-/** Adds `<id> (<where>)` to `out` when `item` holds text `unstorableTextAt` finds. */
-function collectUnstorableText (item: unknown, out: string[]): void {
+/**
+ * Adds `<id> (<where>)` to `out` when `item` holds text `unstorableTextAt`
+ * finds; `label` names an item without an id.
+ */
+function collectUnstorableText (item: unknown, out: string[], label = '(no id)'): void {
   const where = unstorableTextAt(item);
   if (where == null) return;
   const id = item != null && typeof item === 'object' ? (item as { id?: unknown }).id : undefined;
-  // Quoted when it holds such text itself: the message stays printable.
-  const shown = typeof id !== 'string' ? '(no id)' : (loneSurrogates.hasUnstorableText(id) ? JSON.stringify(id) : id);
-  out.push(`${shown} (${where})`);
+  out.push(`${id == null ? label : shownId(id)} (${where})`);
+}
+
+/**
+ * An id (or a name) of the backup as the precheck shows it: as it is when it
+ * is 1 to 64 printable ASCII characters without a space, else quoted with
+ * `JSON.stringify` after its first 64 code units, so a crafted id puts no
+ * line break, control character or unbounded text in the error or the log.
+ */
+function shownId (id: unknown): string {
+  const text = String(id);
+  return /^[\x21-\x7e]{1,64}$/.test(text) ? text : JSON.stringify(text.slice(0, 64)) + (text.length > 64 ? '...' : '');
 }
 
 /** The precheck problem of the items of `collection` that hold such text. */
 function unstorableTextProblem (collection: string, found: string[]): string {
-  return `${collection}: text PostgreSQL cannot store, in: ${listIds(found)}`;
+  return `${collection}: ${UNSTORABLE_TEXT_LABEL}, in: ${listIds(found)}`;
 }
 
 /** Ids listed in an error: at most 10, then a count. */
