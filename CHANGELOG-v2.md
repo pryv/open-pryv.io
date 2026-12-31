@@ -40,6 +40,14 @@
   `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
   hold it, and stays a warning on a core that ignores the store or pins the key.
 
+### `POST /reg/access`: the `poll` URL has one slash before `access/`
+
+- When `service.register` was set without a trailing slash (for example `https://reg.example.com`), the `poll` URL of
+  a new access request lost its separator (`https://reg.example.comaccess/<key>`), and an app following it polled a
+  wrong host. Every base of the `poll` URL (`core.url`, the core URL derived on a multi-core platform without
+  `core.url`, `service.register`) now ends with exactly one slash before `reg/` or `access/`. No change for a
+  platform whose register URL already ends with `/`.
+
 ### `cmc.reachId`: the entry carries `state` and `delegable`
 
 - Added: the `entry` of `cmc.reachId` (`GET /{username}/cmc/reach/id`) now holds `state` (`active` or `ended`)

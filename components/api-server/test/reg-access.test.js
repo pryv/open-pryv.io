@@ -1282,6 +1282,22 @@ describe('[RGAC] Register access authorization', () => {
         assert.strictEqual(res.body.poll, self + 'reg/access/' + res.body.key);
       });
     });
+
+    it('[RA88] the poll URL has exactly one slash before `access/`, whether the register URL ends with a slash or not', async () => {
+      for (const register of ['https://reg.ra88.test', 'https://reg.ra88.test/']) {
+        await withInjectedConfig({ core: { url: null }, service: { register } }, async () => {
+          const res = await coreRequest.post('/reg/access').send(BODY);
+          assert.strictEqual(res.status, 201, register + ': ' + JSON.stringify(res.body));
+          assert.strictEqual(res.body.poll, 'https://reg.ra88.test/access/' + res.body.key, register);
+        });
+      }
+      for (const url of ['https://core.ra88.test', 'https://core.ra88.test/']) {
+        await withInjectedConfig({ core: { url } }, async () => {
+          const res = await coreRequest.post('/reg/access').send(BODY);
+          assert.strictEqual(res.body.poll, 'https://core.ra88.test/reg/access/' + res.body.key, url);
+        });
+      }
+    });
   });
 
   describe('acting for a controlled account (actAs, delegation hint)', () => {
