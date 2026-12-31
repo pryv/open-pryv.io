@@ -58,6 +58,21 @@
   `access.defaultAuthUrl`, `service.account` or `oauth.consentUrl` is now a note saying the platform store may
   hold it, and stays a warning on a core that ignores the store or pins the key.
 
+### `bin/bootstrap.js new-core` refuses a platform store without the values a joining core boots with
+
+- `new-core` now refuses to issue a bundle, before it mints a join token or writes anything, when the platform store
+  holds no row for a value the joining core's first boot requires: `service.name`, `home`, `support`, `terms`,
+  `eventTypes`, `auth.trustedApps`, and the pages of the mails that are on (`auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`), as the boot checks require them. The bundle and the join carry none of these
+  values and the install wizard writes nothing on a joining host, so such a core failed its first boot
+  ("Configuration is invalid") after its join, its single-use token spent. A row counts as the boot counts it (a
+  value the schema accepts and the boot check does not call missing). The message names the missing keys and how
+  to seed them from the first core's files: the portal's "Take over from the files" (Platform configuration), or
+  `node bin/platform-config.js seed` on that core. A store that cannot be read is refused too.
+  `--allow-unseeded-store` issues the bundle anyway, with a warning, for a new core whose own
+  `override-config.yml` sets these values. Not checked on a core that ignores the platform store
+  (`platform.configStore.ignore`). `reissue-cert` is unchanged: a core that already joined has its configuration.
+
 ### `POST /reg/access`: the `poll` URL has one slash before `access/`
 
 - When `service.register` was set without a trailing slash (for example `https://reg.example.com`), the `poll` URL of
