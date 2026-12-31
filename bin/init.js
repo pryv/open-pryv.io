@@ -144,14 +144,17 @@ Options:
                         what this core keeps out of the API. Answer key
                         lockdown.profile. --inside-paas implies dokku; "none"
                         writes no block.
-  --files=<floor|full>  What the config file holds (answer key files). floor (the
-                        default with a portal): what this core needs before the
-                        platform store answers, plus the values its first boot
-                        requires; the other settings (sign-in pages, OAuth consent
-                        page, account app, mail, workers) are set in the portal
-                        after setup. full: every setting the wizard knows, in this
-                        file. Without a portal, or with a lockdown profile under
-                        which the portal cannot write these settings (gitops), full.
+  --files=<floor|full>  What the config file holds (answer key files). floor: what
+                        this core needs before the platform store answers, plus
+                        the values its first boot requires; the other settings
+                        (sign-in pages, OAuth consent page, account app, mail,
+                        workers) are set in the portal after setup. full: every
+                        setting the wizard knows, in this file. An interactive run
+                        asks (floor by default when a portal is written); a
+                        --non-interactive run with no files answer writes full;
+                        the production-* profiles say floor. Without a portal, or
+                        with a lockdown profile under which the portal cannot
+                        write these settings (gitops), full.
   -h, --help            Show this help and exit.
 
 The admin key scope (auth.adminAccessKeyScope): an interactive run asks
@@ -428,12 +431,14 @@ async function resolveAdminKeyScope (portalWritten) {
 
 /**
  * What the config file holds (`FILES_MODES`), from --files or the answer key
- * `files`, else asked (interactive) or `floor`. `full` is imposed, and a
+ * `files`, else asked (interactive, `floor` by default) or `full`
+ * (--non-interactive: as before the floor existed). `full` is imposed, and a
  * `floor` answer refused, when no portal is written (nowhere to continue) or
  * when the lockdown profile refuses a platform row of a setting the floor
  * leaves to the portal (`PORTAL_PLATFORM_KEYS`, as the platform configuration
  * routes refuse it: the settings are then managed in the files, gitops).
- * An answer key next to --files must say the same.
+ * An answer key (file, env) next to --files must say the same. A --profile
+ * value is a default: --files and an imposed `full` win over it.
  */
 async function resolveFilesMode (portalWritten, lockdownProfile) {
   const key = 'files';
@@ -448,15 +453,20 @@ async function resolveFilesMode (portalWritten, lockdownProfile) {
   const supplied = autoAnswer(key);
   const answer = supplied === undefined || String(supplied).trim() === '' ? null : String(supplied).trim().toLowerCase();
   if (answer != null && !FILES_MODES.includes(answer)) throw invalidAnswer(key, supplied, FILES_MODES.join(' or '));
-  if (flag != null && answer != null && answer !== flag) {
+  const fromProfile = supplied !== undefined && !(ANSWERS && ANSWERS.has(key)) && process.env[envVarFor(key)] === undefined;
+  if (flag != null && answer != null && answer !== flag && !fromProfile) {
     throw usageError(`init: --files=${flag}, but "${key}" (${envVarFor(key)}) is "${supplied}".`);
   }
   if (why != null) {
     if (flag === 'floor') throw usageError(`init: --files=floor, but ${why}.`);
-    return { mode: forcedAnswer(key, 'full', why, raw => raw === 'full'), why };
+    return { mode: fromProfile ? 'full' : forcedAnswer(key, 'full', why, raw => raw === 'full'), why };
   }
   if (flag != null) return { mode: flag, why: null };
-  if (supplied === undefined && !OPTS.nonInteractive) {
+  if (fromProfile && answer != null) return { mode: answer, why: null };
+  // A non-interactive run with no answer keeps the complete file: a scripted
+  // install gets the floor only when it asks for it.
+  if (OPTS.nonInteractive && answer == null) return { mode: 'full', why: null };
+  if (supplied === undefined) {
     console.log('  floor → this file holds what the core needs before the platform store answers; the sign-in');
     console.log('          pages, OAuth consent page, account app, mail and workers are set in the portal');
     console.log('  full  → every setting the wizard knows is written to this file');

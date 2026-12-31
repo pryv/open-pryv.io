@@ -1191,9 +1191,10 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
   const MOVED = ['access.defaultAuthUrl', 'oauth.consentUrl', 'service.account', 'service.assets.definitions',
     'http.trustedProxies', 'cluster.apiWorkers', 'cluster.hfsWorkers', 'cluster.previewsWorker'];
   const ANSWERS_NO_HFS = ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '');
+  const FLOOR = 'files: floor\n';
 
-  it('[INWF1] with a portal, the file holds the floor and the values the first boot requires; check-config passes and tells the store may hold the rest', () => {
-    const res = runWizard(configDir, [], ANSWERS_NO_HFS);
+  it('[INWF1] with a portal and files: floor, the file holds the floor and the values the first boot requires; check-config passes and tells the store may hold the rest', () => {
+    const res = runWizard(configDir, [], ANSWERS_NO_HFS + FLOOR);
     assert.strictEqual(res.status, 0, res.output);
     assert.match(res.output, /files: floor/);
     const config = readConfig(configDir);
@@ -1225,7 +1226,7 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
   });
 
   it('[INWF6] the floor of the first core of a new platform with subdomains passes check-config', () => {
-    const res = runWizard(configDir, [], DNS_ACTIVE_ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '') + 'cluster.mode: new\n');
+    const res = runWizard(configDir, [], DNS_ACTIVE_ANSWERS.replace(/^hfs\.enabled:.*\n/m, '').replace(/^email\.enabled:.*\n/m, '') + 'cluster.mode: new\n' + FLOOR);
     assert.strictEqual(res.status, 0, res.output);
     assert.match(res.output, /files: floor/);
     const leaves = leafPaths(readConfig(configDir));
@@ -1237,7 +1238,7 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
   });
 
   it('[INWF2] --files=full (or the answer key files) writes the previous file: the floor plus the settings left to the portal', () => {
-    let res = runWizard(configDir, [], ANSWERS_NO_HFS);
+    let res = runWizard(configDir, ['--files=floor'], ANSWERS_NO_HFS);
     assert.strictEqual(res.status, 0, res.output);
     const floorLeaves = leafPaths(readConfig(configDir));
     const fullDir = freshDir();
@@ -1255,7 +1256,7 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
   });
 
   it('[INWF3] in floor mode, an answer given for a setting left to the portal is written', () => {
-    const res = runWizard(configDir, [], ANSWERS + 'oauth.consenturl: https://consent.example.com/page\nservice.assets.definitions: https://assets.example.com/index.json\n');
+    const res = runWizard(configDir, [], ANSWERS + FLOOR + 'oauth.consenturl: https://consent.example.com/page\nservice.assets.definitions: https://assets.example.com/index.json\n');
     assert.strictEqual(res.status, 0, res.output);
     const config = readConfig(configDir);
     assert.strictEqual(config.oauth.consentUrl, 'https://consent.example.com/page');
@@ -1267,7 +1268,7 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     assert.doesNotMatch(res.output, /keys no prompt asked for/);
     // An empty value is no answer: the setting stays left to the portal.
     const emptyDir = freshDir();
-    const empty = runWizard(emptyDir, [], ANSWERS + "oauth.consenturl: ''\n");
+    const empty = runWizard(emptyDir, [], ANSWERS + FLOOR + "oauth.consenturl: ''\n");
     assert.strictEqual(empty.status, 0, empty.output);
     assert.strictEqual(readConfig(emptyDir).oauth.consentUrl, undefined);
     assert.match(empty.output, /oauth\.consentUrl +https:\/\/account\.example\.com\/oauth2-authorize/);
@@ -1281,7 +1282,8 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     res = runWizard(freshDir(), ['--lockdown-profile=gitops'], ANSWERS);
     assert.strictEqual(res.status, 0, res.output);
     assert.match(res.output, /files: full \(the lockdown profile gitops refuses the portal a write of access\.defaultAuthUrl, oauth\.consentUrl, service\.account, service\.assets\.definitions: the settings go to this file\)/);
-    res = runWizard(freshDir(), ['--lockdown-profile=dokku'], ANSWERS);
+    res = runWizard(freshDir(), ['--lockdown-profile=dokku'], ANSWERS + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
     assert.match(res.output, /files: floor/, 'a profile that locks none of these settings leaves the floor');
     // An answer key next to --files that says the same is used, not reported as unused.
     res = runWizard(freshDir(), ['--files=full'], ANSWERS + 'files: full\n');
@@ -1316,6 +1318,68 @@ describe('[INWF] bin/init.js config file floor (--files)', function () {
     assert.match(res.output, /What should the config file hold\?\n {2}1\) floor\n {2}2\) full/);
     assert.match(res.output, /\(PRYV_INIT_FILES\)/);
     assert.match(res.output, /files: floor/);
+  });
+
+  it('[INWF7] a non-interactive run with no files answer writes the full file; files: floor (answer, env or a production profile) writes the floor', () => {
+    const moved = (dir) => MOVED.filter((key) => leafPaths(readConfig(dir)).includes(key)).sort();
+    // No files answer: the complete file, as before the floor existed.
+    let res = runWizard(configDir, [], ANSWERS_NO_HFS);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full\n/);
+    assert.doesNotMatch(res.output, /Continue in the portal/);
+    assert.deepStrictEqual(moved(configDir), [...MOVED].sort());
+    assert.strictEqual(readConfig(configDir).access.defaultAuthUrl, 'https://account.example.com/auth');
+    // An empty answer is no answer.
+    let dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS + "files: ''\n");
+    assert.strictEqual(res.status, 0, res.output);
+    assert.deepStrictEqual(moved(dir), [...MOVED].sort());
+    // An explicit floor, from the answers file or the environment.
+    dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS + FLOOR);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: floor/);
+    assert.deepStrictEqual(moved(dir), []);
+    dir = freshDir();
+    res = runWizard(dir, [], ANSWERS_NO_HFS, { PRYV_INIT_FILES: 'floor' });
+    assert.strictEqual(res.status, 0, res.output);
+    assert.deepStrictEqual(moved(dir), []);
+    // An answers file shaped like a marketplace image's first boot (no portal.mode, no files): full.
+    dir = freshDir();
+    res = runWizard(dir, [], [
+      'dnsless: true', "publicurl: 'https://pryv.example.com'", 'db.engine: sqlite', "service.name: 'Example'",
+      'secrets.autogenerate: true', "authui.url: 'https://account.example.com'", 'tls.strategy: letsEncrypt',
+      "le.email: ''", 'le.staging: false', 'hfs.enabled: false', 'email.enabled: false', ''
+    ].join('\n'));
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(res.output, /files: full\n/);
+    assert.doesNotMatch(res.output, /keys no prompt asked for/);
+    const image = readConfig(dir);
+    assert.ok(image.hostedSites?.admin, 'the portal entry is written');
+    assert.strictEqual(image.access.defaultAuthUrl, 'https://account.example.com/auth');
+    assert.strictEqual(image.oauth.consentUrl, 'https://account.example.com/oauth2-authorize');
+    assert.strictEqual(image.service.account, 'https://account.example.com');
+    // The production profiles say files: floor; --files=full wins over the profile; without a
+    // portal the full file is imposed over the profile's value, without a refusal.
+    for (const [profile, env] of [
+      ['production-dnsless', { PRYV_INIT_PUBLICURL: 'https://pryv.example.com' }],
+      ['production-subdomains', { PRYV_INIT_DNSDOMAIN: 'example.invalid', PRYV_INIT_PUBLICIP: '192.0.2.10' }]
+    ]) {
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive'], env);
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: floor/, profile);
+      assert.strictEqual(readConfig(dir).access, undefined, profile);
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive', '--files=full'], env);
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: full\n/, profile);
+      assert.ok(readConfig(dir).access.defaultAuthUrl, profile);
+      dir = freshDir();
+      res = runCli(dir, ['--profile=' + profile, '--non-interactive'], { ...env, PRYV_INIT_PORTAL_MODE: 'none' });
+      assert.strictEqual(res.status, 0, profile + ': ' + res.output);
+      assert.match(res.output, /files: full \(no administration portal is written/, profile);
+    }
   });
 });
 
