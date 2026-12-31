@@ -69,6 +69,23 @@ describe('[LSUR] lone UTF-16 surrogates in input', function () {
     assert.deepEqual(boundedInputProblem(deep), { kind: 'depth' });
   });
 
+  it('[LSUR6] a NUL character is found too, in a value or a key, at any depth, with its own message', function () {
+    const { hasNul, hasUnstorableText, nulMessage } = require('../src/loneSurrogates.ts');
+    assert.equal(hasNul('a\u0000'), true);
+    assert.equal(hasNul('a\u0001'), false);
+    assert.equal(hasUnstorableText('a\u0000'), true);
+    assert.equal(hasUnstorableText('a\ud800'), true);
+    assert.equal(hasUnstorableText('a😀�'), false);
+    assert.equal(hasLoneSurrogate('a\u0000'), false, 'the surrogate test alone stays exact');
+    assert.deepEqual(inputProblem({ a: [{ b: 'x\u0000' }] }, { loneSurrogates: true }), { kind: 'nul', path: 'a[0].b' });
+    assert.deepEqual(inputProblem({ a: { 'k\u0000': 1 } }, { loneSurrogates: true }), { kind: 'nul', path: 'a["k?"]' });
+    assert.deepEqual(inputProblem('\u0000', { loneSurrogates: true }), { kind: 'nul', path: '(root)' });
+    assert.deepEqual(inputProblem({ a: 'x\u0000\ud800' }, { loneSurrogates: true }), { kind: 'loneSurrogate', path: 'a' });
+    assert.equal(loneSurrogatePath({ a: ['\u0000'] }), 'a[0]');
+    assert.equal(inputRefusalMessage({ a: 'x\u0000' }), 'Invalid parameters: a holds a NUL character (U+0000), which cannot be stored.');
+    assert.equal(nulMessage('a'), inputRefusalMessage({ a: '\u0000' }));
+  });
+
   it('[LSUR3] keeps the shape limits of the same walk', function () {
     assert.deepEqual(inputProblem({ a: [[1]] }, { maxDepth: 2 }), { kind: 'depth' });
     assert.deepEqual(inputProblem({ a: 1, b: 2 }, { maxObjectKeys: 1 }), { kind: 'keys' });

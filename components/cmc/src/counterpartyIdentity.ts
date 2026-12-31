@@ -170,8 +170,8 @@ function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }):
     } catch (_e) {
       return { ok: false, reason: 'unavailable', cause: 'not-json', detail: { cause: 'not-json' } };
     }
-    // An answer that is not valid Unicode text (a lone UTF-16 surrogate) or is
-    // nested too deep is an unreadable answer too (peerJson.ts).
+    // An answer holding text that cannot be stored (a lone UTF-16 surrogate, a
+    // NUL) or nested too deep is an unreadable answer too (peerJson.ts).
     if (peerJsonProblem(body) != null) {
       return { ok: false, reason: 'unavailable', cause: 'not-valid-json-text', detail: { cause: 'not-valid-json-text' } };
     }

@@ -77,6 +77,16 @@ describe('[RQKS] rqlite keyValue: a key holding a lone UTF-16 surrogate', functi
     await refused(db.releaseWindowedCounter('rqks/' + HIGH), 'releaseWindowedCounter');
   });
 
+  it('[RQKS5] an expired row whose key holds U+FFFD (how the store kept a lone surrogate) is listed and swept without a throw', async function () {
+    const k = 'rqks-sweep/a�';
+    await db.setAccessState(k, { a: 1 }, Date.now() - 1000);
+    const listed = await db.listExpiredAccessStates('rqks-sweep/');
+    assert.deepEqual(listed.map((r) => r.key), [k]);
+    const swept = await db.sweepExpiredAccessStates();
+    assert.ok(swept.removed >= 1, JSON.stringify(swept));
+    assert.deepEqual(await db.listExpiredAccessStates('rqks-sweep/'), []);
+  });
+
   it('[RQKS4] a key with an emoji, or with U+FFFD itself, is one key of its own', async function () {
     assert.equal(await db.setPlatformKvIfAbsent('rqks/e' + EMOJI, 'emoji'), true);
     assert.equal(await db.setPlatformKvIfAbsent('rqks/e�', 'replacement'), true);

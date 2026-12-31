@@ -32,6 +32,7 @@ const POLL_TIMEOUT_MS = 15_000;
 const HIGH = '\ud800';
 const LOW = '\udc00';
 const EMOJI = '😀';
+const NUL = '\u0000';
 
 function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
@@ -152,22 +153,23 @@ describe('[PJSA] cmc accept: JSON fetched from the peer holding a lone UTF-16 su
   async function bobStreamIds () {
     const res = await coreRequest.get(bob.streamsPath).set('Authorization', bob.token).query({ parentId: ':_cmc:apps:my-app' });
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-    return collectStrings(res.body.streams).filter((s) => !s.isWellFormed() || s.includes('�'));
+    return collectStrings(res.body.streams).filter((s) => !s.isWellFormed() || s.includes('�') || s.includes(NUL));
   }
 
-  for (const [code, label, mutate, path] of [
+  for (const [code, label, mutate, path, what] of [
     ['PJSA1', 'originStreamId', (o) => { o.content.originStreamId += HIGH; }, 'events[0].content.originStreamId'],
     ['PJSA2', 'requesterMeta.appId', (o) => { o.content.requesterMeta.appId = 'my' + LOW + 'app'; }, 'events[0].content.requesterMeta.appId'],
     ['PJSA3', 'the offer event id', (o) => { o.id += HIGH; }, 'events[0].id'],
     ['PJSA4', 'requesterMeta.displayName', (o) => { o.content.requesterMeta.displayName = 'Dr ' + LOW; }, 'events[0].content.requesterMeta.displayName'],
     ['PJSA5', 'an offered permission stream id', (o) => { o.content.request.permissions[0].streamId = 'fert' + HIGH; }, 'events[0].content.request.permissions[0].streamId'],
     ['PJSA6', 'requesterUserId', (o) => { o.content.requesterUserId = 'u' + LOW; }, 'events[0].content.requesterUserId'],
+    ['PJSA9', 'originStreamId (a NUL character)', (o) => { o.content.originStreamId += NUL; }, 'events[0].content.originStreamId', 'a NUL character'],
   ]) {
     it('[' + code + '] an offer holding one in ' + label + ' fails the accept with the place named, nothing is created', async function () {
       const { trigger } = await offerAndAccept({ offer: mutate });
       assert.strictEqual(trigger.content.status, 'failed', JSON.stringify(trigger.content));
       assert.strictEqual(trigger.content.failure?.reason, 'cmc-handler-offer-read-failed', JSON.stringify(trigger.content));
-      assert.ok(String(trigger.content.failure?.detail?.message).includes(path + ' holds a lone UTF-16 surrogate'), JSON.stringify(trigger.content));
+      assert.ok(String(trigger.content.failure?.detail?.message).includes(path + ' holds ' + (what ?? 'a lone UTF-16 surrogate')), JSON.stringify(trigger.content));
       assert.ok(collectStrings(trigger).every((s) => s.isWellFormed()), 'the trigger as stored is valid text');
       assert.deepStrictEqual(await grantsOf(trigger), []);
       assert.deepStrictEqual(await bobStreamIds(), []);
@@ -181,6 +183,14 @@ describe('[PJSA] cmc accept: JSON fetched from the peer holding a lone UTF-16 su
     assert.strictEqual(trigger.content.failure?.detail?.status, 400);
     assert.strictEqual(trigger.content.failure?.detail?.body, null);
     assert.ok(collectStrings(trigger).every((s) => s.isWellFormed()), 'the trigger as stored is valid text');
+    assert.deepStrictEqual(await grantsOf(trigger), []);
+  });
+
+  it('[PJSA10] a 4xx answer to the delivered accept holding a NUL: the trigger settles, recorded without the body', async function () {
+    const { trigger } = await offerAndAccept({ acceptAnswer: { status: 400, body: { error: { id: 'invalid-parameters-format', message: 'bad ' + NUL } } } });
+    assert.strictEqual(trigger.content.status, 'failed', JSON.stringify(trigger.content));
+    assert.strictEqual(trigger.content.failure?.reason, 'cmc-handler-delivery-rejected', JSON.stringify(trigger.content));
+    assert.strictEqual(trigger.content.failure?.detail?.body, null);
     assert.deepStrictEqual(await grantsOf(trigger), []);
   });
 

@@ -20,13 +20,14 @@ const assert = require('node:assert/strict');
 const { peerJsonProblem, PEER_JSON_MAX_DEPTH } = require('../src/peerJson.ts');
 const { readOfferViaCapability } = require('../src/acceptOrchestration.ts');
 const { postToPeer, requestPeer } = require('../src/outbound.ts');
-const { createGrantConfirmer } = require('../src/counterpartyIdentity.ts');
+const { createGrantConfirmer, grantFailureOf } = require('../src/counterpartyIdentity.ts');
 const { handleAccept, handleRefuse } = require('../src/handleAccept.ts');
 const { assertOutboundUrl, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
 
 const HIGH = '\ud800';
 const LOW = '\udc00';
 const EMOJI = '😀';
+const NUL = '\u0000';
 
 // The fake's text() is JSON.stringify of the body, which writes a lone
 // surrogate as its `\uXXXX` escape: what a peer sends on the wire.
@@ -106,6 +107,12 @@ const CARRIERS = [
   ['g', 'requesterUserId (memberUserId)', (o) => { o.content.requesterUserId = 'u' + HIGH; }, 'events[0].content.requesterUserId'],
   ['h', 'an object key', (o) => { o.content.requesterMeta['k' + HIGH] = 'v'; }, 'events[0].content.requesterMeta["k?"]'],
 ];
+// The same places with a NUL character (PostgreSQL refuses it in jsonb and text).
+const NUL_CARRIERS = [
+  ['a', 'originStreamId', (o) => { o.content.originStreamId = ':_cmc:apps:example-app:a' + NUL; }, 'events[0].content.originStreamId'],
+  ['b', 'the offer event id', (o) => { o.id = 'evt' + NUL; }, 'events[0].id'],
+  ['c', 'an object key', (o) => { o.content.requesterMeta['k' + NUL] = 'v'; }, 'events[0].content.requesterMeta["k?"]'],
+];
 
 const ACCEPT_TRIGGER = { id: 'evt-accept', type: 'consent/accept-cmc', content: { capabilityUrl: 'https://Tok@example.com/' } };
 const REFUSE_TRIGGER = { id: 'evt-refuse', type: 'consent/refuse-cmc', content: { capabilityUrl: 'https://Tok@example.com/' } };
@@ -125,6 +132,7 @@ describe('[CMCPJ] cmc: JSON fetched from a peer holding a lone UTF-16 surrogate'
       assert.match(peerJsonProblem({ a: [{ b: 'x' + HIGH }] }), /^a\[0\]\.b holds a lone UTF-16 surrogate/);
       assert.match(peerJsonProblem({ a: { [LOW + 'k']: 1 } }), /^a\["\?k"\] holds a lone UTF-16 surrogate/);
       assert.match(peerJsonProblem(EMOJI[1] + EMOJI[0]), /^\(root\) holds/);
+      assert.equal(peerJsonProblem({ a: ['x' + NUL] }), 'a[0] holds a NUL character (U+0000), which cannot be stored');
       for (const s of [peerJsonProblem({ [HIGH.repeat(500)]: 1 }), peerJsonProblem({ a: '‮' + HIGH })]) {
         assert.match(s, /^[\x20-\x7e]+$/);
         assert.ok(s.length < 400, s);
@@ -155,6 +163,32 @@ describe('[CMCPJ] cmc: JSON fetched from a peer holding a lone UTF-16 surrogate'
         );
       });
     }
+
+    for (const [letter, label, mutate, path] of NUL_CARRIERS) {
+      it('[PJ13' + letter + '] an offer holding a NUL in ' + label + ' is refused whole, the place named', async () => {
+        const { fetch } = fakeFetch({ status: 200, body: { events: [offer(mutate)] } });
+        await assert.rejects(
+          readOfferViaCapability({ capabilityUrl: 'https://Tok@example.com/', deps: { fetch } }),
+          (err) => err.id === 'cmc-handler-offer-read-failed' && err.message.includes(path + ' holds a NUL character (U+0000)')
+        );
+      });
+    }
+
+    it('[PJS14] an offer nested deeper than 128 levels is refused through the offer read, with the reason', async () => {
+      let deep = 'x';
+      for (let i = 0; i < PEER_JSON_MAX_DEPTH; i++) deep = [deep];
+      const { fetch } = fakeFetch({ status: 200, body: { events: [offer((o) => { o.content.extra = deep; })] } });
+      await assert.rejects(
+        readOfferViaCapability({ capabilityUrl: 'https://Tok@example.com/', deps: { fetch } }),
+        (err) => err.id === 'cmc-handler-offer-read-failed' && /it is nested more than 128 levels deep$/.test(err.message)
+      );
+    });
+
+    it('[PJS15] the reason is retried by the retry loop, as the other unreadable offers', () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      assert.equal(isRetryableReason('cmc-handler-offer-read-failed', { message: 'x' }), true);
+      assert.equal(isRetryableReason('cmc-capability-empty', { message: 'x' }), true);
+    });
 
     it('[PJS4] the same through a response that only answers json(); an offer with emoji is read', async () => {
       const bad = fakeFetch({ status: 200, body: { events: [offer(CARRIERS[1][2])] } }, { textless: true });
@@ -227,6 +261,13 @@ describe('[CMCPJ] cmc: JSON fetched from a peer holding a lone UTF-16 surrogate'
       });
     }
 
+    it('[PJS16] an answer holding a NUL reads as no body too', async () => {
+      const { fetch } = fakeFetch({ status: 400, body: { error: { id: 'x', message: 'bad ' + NUL } } });
+      const r = await postToPeer({ apiEndpoint: 'https://Tok@example.com/', path: 'events', body: {}, deps: { fetch } });
+      assert.equal(r.reason, 'http-4xx');
+      assert.equal(r.body, null);
+    });
+
     it('[PJS10] requestPeer (GET) applies the same; an answer with emoji is kept as is', async () => {
       const bad = fakeFetch({ status: 200, body: { accesses: [{ id: 'a1', clientData: { k: LOW } }] } });
       const r = await requestPeer({ apiEndpoint: 'https://Tok@example.com/', method: 'GET', path: 'accesses', deps: { fetch: bad.fetch } });
@@ -267,6 +308,7 @@ describe('[CMCPJ] cmc: JSON fetched from a peer holding a lone UTF-16 surrogate'
       const bad = fakeFetch({ status: 200, body: accessInfo({ note: 'x' + HIGH }) });
       const v = await createGrantConfirmer({ fetch: bad.fetch })(params);
       assert.deepEqual(v, { ok: false, reason: 'unavailable', cause: 'not-valid-json-text', detail: { cause: 'not-valid-json-text' } });
+      assert.deepEqual(grantFailureOf(v), { ok: false, reason: 'cmc-incoming-accept-grant-unreadable', detail: { cause: 'not-valid-json-text' } });
       const good = fakeFetch({ status: 200, body: accessInfo({ note: 'x' + EMOJI }) });
       assert.deepEqual(await createGrantConfirmer({ fetch: good.fetch })(params), { ok: true });
     });

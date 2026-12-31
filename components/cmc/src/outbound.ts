@@ -171,7 +171,7 @@ async function requestPeer (params: {
     } catch (_e) {
       parsed = null;
     }
-    // A body holding a lone UTF-16 surrogate, or nested deeper than any core
+    // A body holding a lone UTF-16 surrogate or a NUL, or nested deeper than any core
     // answers, reads as no body, like one that does not parse: callers write
     // parts of these answers through the mall, past the API's input check.
     const problem = peerJsonProblem(parsed);

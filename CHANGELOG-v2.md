@@ -17,9 +17,12 @@
   these routes. The OAuth2 endpoints (`/oauth2/*`) answer such a body with their RFC 6749 error, `400 { "error":
   "invalid_request", "error_description": "A parameter holds a lone UTF-16 surrogate, which is not valid Unicode
   text." }`.
-- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused as
-  already used. Such a `jti` was recorded in a way the replay check did not find again, so the same proof or
-  assertion was accepted more than once.
+- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is refused
+  with the reason `jti is not valid Unicode text` (`invalid_dpop_proof`, `invalid_client`); the replay store
+  refuses such a `jti` too, as a second line. Before, the platform store recorded the `jti` with U+FFFD in place
+  of the surrogate: the same proof or assertion used twice was refused the second time (no replay), but such a
+  `jti` was answered "already used" on its first use when another such `jti` of the same key or client (or one
+  holding U+FFFD at the same place) had been seen within its window.
 - Before, on PostgreSQL such a value in event `content` or `clientData`, stream or access `clientData`, an
   access name or the profile answered `500`; on both engines a text field (event `description`, stream `name`)
   was stored with U+FFFD in its place, so the stored event no longer matched its `integrity`.
@@ -32,28 +35,39 @@
   PostgreSQL an `in` with such a value answered `500`, and on both engines the other operators compared a
   replacement character instead (`neq` matched every event).
 - Values with valid surrogate pairs (emoji) are unchanged.
+- A NUL character (U+0000, the `\u0000` JSON escape, `%00` in a query string) is refused the same way, everywhere
+  a lone surrogate is: `400 invalid-parameters-format`, `Invalid parameters: <path> holds a NUL character
+  (U+0000), which cannot be stored.` (OAuth2: `invalid_request`, `A parameter holds a NUL character, which cannot
+  be stored.`), and in the `events.get` conditions. Before, on PostgreSQL such a value in event `content`,
+  `clientData` (value or key) or `description`, or a stream name, answered `500`; on SQLite it was stored. A value
+  already stored that way on SQLite is still returned by reads, and sending it back now gets `400`.
+- SSO: a sign-in whose identity provider gives a subject (`sub`) or an `email` holding a lone surrogate or a NUL
+  fails like any other refused sign-in (`#ssoError=sso-failed`): both key a unique-value row.
 
-### CMC: an answer from a peer holding a lone UTF-16 surrogate is not used
+### CMC: an answer from a peer holding a lone UTF-16 surrogate or a NUL is not used
 
 - Accepting an invite (`consent/accept-cmc`) whose offer, as the requester's server answers it behind the
-  capability URL, holds a lone UTF-16 surrogate anywhere (its origin stream, `requesterMeta.appId` or
-  `displayName`, the offer's id, an offered stream id, `requesterUserId`, any key), or is nested more than 128
-  levels deep, now fails with `cmc-handler-offer-read-failed`; `failure.detail.message` names the place, for
-  example `events[0].content.requesterMeta.appId holds a lone UTF-16 surrogate, which is not valid Unicode
-  text`. Nothing is created: no data grant, no stream. Like the other unreadable offers, the accept is retried
-  by the retry loop. Refusing such an invite fails the same way. Before, on PostgreSQL the accept failed with
-  `cmc-handler-data-grant-create-failed`; on SQLite the data grant was created with the value in its name or
-  `clientData`. An OAuth2 authorization naming a registered offer that holds one answers `invalid_scope`.
+  capability URL, holds a lone UTF-16 surrogate or a NUL character anywhere (its origin stream,
+  `requesterMeta.appId` or `displayName`, the offer's id, an offered stream id, `requesterUserId`, any key), or
+  is nested more than 128 levels deep, now fails with `cmc-handler-offer-read-failed`; `failure.detail.message`
+  names the place, for example `events[0].content.requesterMeta.appId holds a lone UTF-16 surrogate, which is
+  not valid Unicode text`. Nothing is created: no data grant, no stream. Like the other unreadable offers, the
+  accept is retried by the retry loop. Refusing such an invite fails the same way. Before, on PostgreSQL the
+  accept failed with `cmc-handler-data-grant-create-failed` when the value reached the grant; on SQLite the data
+  grant could be created with it (for example a permission on such a stream id). An OAuth2 authorization naming
+  a registered offer that holds one answers `invalid_scope`.
 - The answer of a peer to a delivery (an accept, a refusal, a chat or system message, a revocation, the reads
   and creates of the group-account and reach accesses, the account delegation calls) is read as no body when it
   holds one, as an answer that does not parse already was: its status still decides the outcome. For example a
   `4xx` answer to a delivered accept is recorded as `cmc-handler-delivery-rejected` with `detail.body: null`;
-  before, on PostgreSQL that failure could not be recorded on the trigger.
+  before, on PostgreSQL that failure could not be recorded on the trigger. The whole answer is judged: one
+  access holding such a value in a peer's `GET accesses` list (possible on a SQLite peer that stored it before
+  its own input check) makes that list unreadable, so group-account and reach mints through that grant answer
+  as unreachable until the value is gone.
 - The requester's check of the access granted to it (`access-info`, `cmc-incoming-accept-grant-unreadable`)
   treats such an answer as unreadable, and retries.
-- OAuth2: a DPoP proof or a `private_key_jwt` client assertion whose `jti` holds a lone surrogate is now refused
-  with the reason `jti is not valid Unicode text` (`invalid_dpop_proof`, `invalid_client`), no longer as already
-  used.
+- A trigger whose failure detail the store refuses is now marked `failed` with `detail: null` instead of staying
+  without a status.
 
 ### PostgreSQL: `storages.contentIndexes` serves lookups by key per account (issue 188)
 

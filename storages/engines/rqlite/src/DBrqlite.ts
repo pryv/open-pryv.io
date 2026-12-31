@@ -1308,12 +1308,15 @@ function getAccessStateKey (key: string) {
 }
 
 /**
- * A `keyValue` key must be valid Unicode text. The store keeps a lone UTF-16
- * surrogate as U+FFFD, so two different keys (`a\uD800`, `a\uDBFF`, `a�`)
- * would name one row: a single-use or replay record then refused, or found,
- * for another key. Callers build their keys from server values, hashes or
- * input the API already refused such text in; this makes the next one that
- * does not fail closed (an error) instead of writing under an alias.
+ * A `keyValue` key must be valid Unicode text. rqlite (its JSON decoding,
+ * measured on v10.1.0) keeps a lone UTF-16 surrogate as U+FFFD, so different
+ * keys (`a` followed by the escape D800, by DBFF, or by U+FFFD itself) would
+ * name one row: a single-use record then refused for another key. Callers
+ * build their keys from server values, hashes or input the API already
+ * refused such text in; this makes the next one that does not fail closed
+ * (an error) instead of writing under an alias. Used by the generic
+ * key-value, access-state and counter methods only: the user and core row
+ * deletes take keys built from stored values, which a throw would block.
  */
 function checkKey (method: string, key: string): void {
   if (typeof key === 'string' && loneSurrogates.hasLoneSurrogate(key)) {

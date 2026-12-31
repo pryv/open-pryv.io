@@ -569,7 +569,7 @@ function offerTooLarge (): ApiError {
  * Capped read of the success-path offer body. Propagates the oversize
  * rejection; a parse failure degrades to `null` (→ empty-offer path,
  * matching the prior `safeJson` behaviour). An offer that parses but holds
- * a lone UTF-16 surrogate, or is nested too deep (peerJson.ts), is refused
+ * a lone UTF-16 surrogate or a NUL, or is nested too deep (peerJson.ts), is refused
  * whole (`cmc-handler-offer-read-failed`, the cause in the message): parts
  * of it are written through the mall, past the API's own input check.
  */
