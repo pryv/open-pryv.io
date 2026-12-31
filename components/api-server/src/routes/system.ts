@@ -253,10 +253,12 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // --------------------- admin force-renew --------------------- //
   // POST /system/admin/certs/force-renew: operator-triggered ACME
   // rollover. The orchestrator lives in the master process; this worker
-  // delegates via cluster IPC and waits for the master's reply.
+  // delegates via cluster IPC. The master starts the renewal in the
+  // background and answers at once (an issuance with DNS-01 takes minutes).
   // Use cases: key compromise, manual rotation, debugging. Body:
   //   { hostname?: string }   // omit to renew the core's primary host
-  // Returns: { ok, hostname, issuedAt, expiresAt }.
+  // Returns 202 { ok, hostname, startedAt, alreadyRunning, message }; what is
+  // known before the start (not the renewer core, another host name) is a 400.
   expressApp.post(Paths.System + '/admin/certs/force-renew', contentType.json, setMethodId('system.certs.renew'), adminRoute(), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const { forceRenew } = require('./forceRenewIpc.ts');
@@ -268,15 +270,18 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       const reply = await forceRenew({ hostname });
       if (!reply.ok) {
         // 400 invalid-operation covers "not the renewer core", "letsEncrypt
-        // not enabled" and ACME failures. The reply.error string is
+        // not enabled" and another host name. The reply.error string is
         // operator-grade and safe to surface (no secret material).
         return next(errors.invalidOperation(reply.error ?? 'The certificate was not renewed.'));
       }
-      return res.status(200).json({
+      return res.status(202).json({
         ok: true,
-        hostname: reply.hostname,
-        issuedAt: reply.issuedAt,
-        expiresAt: reply.expiresAt
+        hostname: reply.hostname ?? null,
+        startedAt: reply.startedAt,
+        alreadyRunning: reply.alreadyRunning === true,
+        message: (reply.alreadyRunning === true ? 'A renewal of the certificate was already running: this request joins it. ' : 'The renewal of the certificate started in the background. ') +
+          'Its outcome is logged by the certRenewer core ("[acme] force-renew of ... done" or "... failed"); ' +
+          'GET /system/admin/certs shows the new issuedAt and expiresAt once the certificate is stored.'
       });
     } catch (err) {
       logger.error('admin/certs/force-renew failed: ' + errMessage(err));

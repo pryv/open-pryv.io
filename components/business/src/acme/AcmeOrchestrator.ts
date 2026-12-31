@@ -365,6 +365,11 @@ class AcmeOrchestrator {
     return this.#isRenewer;
   }
 
+  /** The certificate name this core renews (the only `hostname` `forceRenew` takes). */
+  get commonName () {
+    return this.#hostSpec.commonName;
+  }
+
   /**
    * Issue a new cert immediately, ignoring the stored cert's expiresAt.
    * Materializes the result on this core right away; other cores pick it

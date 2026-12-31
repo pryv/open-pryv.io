@@ -890,7 +890,9 @@ node bin/platform-config.js seed
     when that cannot be told), so flipping `staging` needs no clean-up; a change of `email` updates the account's
     contact at the CA when the orchestrator restarts on the `certRenewer` core. `staging: true` replaces trusted
     certificates with untrusted ones at their next renewal, and `staging: false` keeps a staging certificate until
-    its renewal window: force a renewal (`POST /system/admin/certs/force-renew`) to replace it at once;
+    its renewal window: force a renewal (`POST /system/admin/certs/force-renew`) to replace it at once (the route
+    answers `202` and renews in the background; the core's log gives the outcome and `GET /system/admin/certs` the
+    new dates);
   - OAuth: the access and refresh token lifetimes (owner only), the refresh graces, `idTokenTTL`, `developerTerms` (one
     value `{ url, version }`), the developer limits and `clientRegistration.audiences` (owner only), every
     `clientMetadataDocuments` setting but `client.scope` and `client.allowedAudiences` (owner only);

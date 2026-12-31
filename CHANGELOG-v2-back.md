@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Certificates: forced renewal in the background
+
+- `components/business/src/acme/forceRenewJob.ts` (new): the master's side of the forced renewal. `start`
+  checks the orchestrator (present, renewer, certificate name through its new `commonName` getter), starts
+  `forceRenew` without waiting and logs its outcome; one forced renewal at a time, a request meanwhile joins it.
+  `bin/master.js` answers the `acme:force-renew` IPC request with it at once; `forceRenewIpc.ts` waits 30 s for
+  that answer (180 s before, when it waited for the issuance).
+
 ### Certificates: DNS-01 propagation wait on every nameserver
 
 - `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone

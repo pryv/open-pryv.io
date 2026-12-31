@@ -1,0 +1,128 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [FRNJ] The master's side of the forced renewal (`forceRenewJob.ts`): the
+ * checks known before an issuance answer at once, the renewal runs in the
+ * background with its outcome logged, and a request while one runs joins it.
+ */
+
+const assert = require('node:assert/strict');
+const { createForceRenewJob } = require('../../src/acme/forceRenewJob.ts');
+
+/** An orchestrator whose forceRenew waits until the test settles it. */
+function gatedOrchestrator ({ isRenewer = true, commonName = '*.ex.com' } = {}) {
+  const calls = [];
+  const gates = [];
+  return {
+    isRenewer,
+    commonName,
+    calls,
+    gates,
+    forceRenew (hostname) {
+      calls.push(hostname);
+      return new Promise((resolve, reject) => gates.push({ resolve, reject }));
+    }
+  };
+}
+
+describe('[FRNJ] forced renewal in the background', () => {
+  it('[FRNJ1] answers at once while the issuance is still running, then logs its outcome', async () => {
+    const lines = [];
+    const job = createForceRenewJob({ log: (l) => lines.push(l), now: () => 1_700_000_000_000 });
+    const orch = gatedOrchestrator();
+    const answer = job.start(orch, undefined);
+    assert.deepEqual(answer, { ok: true, hostname: '*.ex.com', startedAt: 1_700_000_000_000, alreadyRunning: false });
+    assert.equal(orch.calls.length, 1, 'the issuance started');
+    assert.equal(job.running, true, 'not waited for');
+    assert.match(lines[0], /force-renew of \*\.ex\.com started in the background/);
+    orch.gates[0].resolve({ renewed: true, hostname: '*.ex.com', expiresAt: Date.UTC(2027, 2, 1) });
+    await job.whenIdle();
+    assert.equal(job.running, false);
+    assert.match(lines.at(-1), /force-renew of \*\.ex\.com done: certificate issued and stored, expires 2027-03-01T00:00:00\.000Z/);
+  });
+
+  it('[FRNJ2] a second request while one runs joins it: same start, no second order', async () => {
+    const lines = [];
+    let t = 1000;
+    const job = createForceRenewJob({ log: (l) => lines.push(l), now: () => t++ });
+    const orch = gatedOrchestrator();
+    const first = job.start(orch, '*.ex.com');
+    const second = job.start(orch, undefined);
+    assert.equal(first.ok && first.alreadyRunning, false);
+    assert.deepEqual(second, { ok: true, hostname: '*.ex.com', startedAt: first.startedAt, alreadyRunning: true });
+    assert.equal(orch.calls.length, 1, 'one order only');
+    assert.match(lines.at(-1), /joined, no second order/);
+    orch.gates[0].resolve({ hostname: '*.ex.com' });
+    await job.whenIdle();
+    // Once it ended, a new request starts a new renewal.
+    const third = job.start(orch, undefined);
+    assert.equal(third.ok && third.alreadyRunning, false);
+    assert.equal(orch.calls.length, 2);
+    orch.gates[1].resolve({});
+    await job.whenIdle();
+  });
+
+  it('[FRNJ3] what is known before the start is refused at once, and no issuance starts', () => {
+    const job = createForceRenewJob({ log: () => {} });
+    assert.deepEqual(job.start(null), { ok: false, error: 'letsEncrypt orchestrator not running on this core' });
+    const follower = gatedOrchestrator({ isRenewer: false });
+    assert.deepEqual(job.start(follower), { ok: false, error: 'not the certRenewer core' });
+    const renewer = gatedOrchestrator();
+    const other = job.start(renewer, 'other.ex.com');
+    assert.equal(other.ok, false);
+    assert.match(other.error, /"other\.ex\.com" is not this platform's certificate name \("\*\.ex\.com"\); omit the hostname/);
+    assert.equal(follower.calls.length + renewer.calls.length, 0);
+    assert.equal(job.running, false);
+  });
+
+  it('[FRNJ4] a failed issuance is logged (never thrown) and frees the next request', async () => {
+    const lines = [];
+    const job = createForceRenewJob({ log: (l) => lines.push(l) });
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    orch.gates[0].reject(new Error('Could not validate authorization'));
+    await job.whenIdle();
+    assert.match(lines.at(-1), /force-renew of \*\.ex\.com failed: Could not validate authorization/);
+    // A forceRenew that throws synchronously is logged the same way.
+    const throwing = { isRenewer: true, commonName: '*.ex.com', forceRenew () { throw new Error('boom'); } };
+    assert.equal(job.start(throwing).ok, true);
+    await job.whenIdle();
+    assert.match(lines.at(-1), /failed: boom/);
+  });
+
+  it('[FRNJ5] with the real orchestrator: its certificate name decides the refusal, and the issuance runs after the answer', async () => {
+    const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
+    const renews = [];
+    let release;
+    const orch = new AcmeOrchestrator({
+      hostSpec: { commonName: '*.ex.com', altNames: ['ex.com'], challenge: 'dns-01' },
+      certRenewer: {
+        renew: (opts) => { renews.push(opts.hostname); return new Promise((resolve) => { release = () => resolve({ hostname: opts.hostname, expiresAt: Date.now() + 1000 }); }); },
+        getCertificate: async () => null
+      },
+      fileMaterializer: { checkOnce: async () => ({ rotated: false }) },
+      dnsWriter: {},
+      isRenewer: true,
+      log: () => {}
+    });
+    assert.equal(orch.commonName, '*.ex.com');
+    const lines = [];
+    const job = createForceRenewJob({ log: (l) => lines.push(l) });
+    assert.equal(job.start(orch, 'ex.com').ok, false, 'not the certificate name');
+    const answer = job.start(orch);
+    assert.equal(answer.ok, true);
+    for (let i = 0; i < 20 && renews.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(renews, ['*.ex.com'], 'the order is running, the answer did not wait for it');
+    release();
+    await job.whenIdle();
+    assert.match(lines.at(-1), /done: certificate issued and stored/);
+  });
+});

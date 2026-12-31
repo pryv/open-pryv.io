@@ -1163,33 +1163,16 @@ if (cluster.isPrimary) {
     // Admin force-renew IPC. The api-server route
     // POST /system/admin/certs/force-renew runs in a worker; it sends
     // `acme:force-renew` to the master, which holds the
-    // AcmeOrchestrator, and waits for `acme:force-renew:reply`. Non-
-    // renewer cores reply with ok:false so the route can return a 400.
-    cluster.on('message', async (worker, msg) => {
+    // AcmeOrchestrator, and waits for `acme:force-renew:reply`. The master
+    // answers at once: ok:false for what is known before an issuance starts
+    // (no orchestrator, not the renewer core, another host name; the route
+    // answers 400), otherwise the renewal runs in the background (the route
+    // answers 202) and its outcome is logged.
+    const forceRenewJob = require('business/src/acme/forceRenewJob.ts').createForceRenewJob({ log });
+    cluster.on('message', (worker, msg) => {
       if (!msg || msg.type !== 'acme:force-renew') return;
-      const reply = { type: 'acme:force-renew:reply', requestId: msg.requestId };
-      try {
-        const acmeOrchestrator = acmeSwitch.current();
-        if (acmeOrchestrator == null) {
-          worker.send({ ...reply, ok: false, error: 'letsEncrypt orchestrator not running on this core' });
-          return;
-        }
-        if (!acmeOrchestrator.isRenewer) {
-          worker.send({ ...reply, ok: false, error: 'not the certRenewer core' });
-          return;
-        }
-        const result = await acmeOrchestrator.forceRenew(msg.hostname || undefined);
-        worker.send({
-          ...reply,
-          ok: true,
-          hostname: result.hostname,
-          issuedAt: result.issuedAt,
-          expiresAt: result.expiresAt
-        });
-      } catch (err) {
-        log('[acme] force-renew failed: ' + err.message);
-        try { worker.send({ ...reply, ok: false, error: err.message }); } catch (_) {}
-      }
+      const answer = forceRenewJob.start(acmeSwitch.current(), msg.hostname || undefined);
+      try { worker.send({ type: 'acme:force-renew:reply', requestId: msg.requestId, ...answer }); } catch (_) {}
     });
 
     // --- Shutdown ---

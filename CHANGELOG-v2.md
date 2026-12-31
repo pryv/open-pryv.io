@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Certificates: a forced renewal answers at once
+
+- **BREAKING (`POST /system/admin/certs/force-renew`):** the route answers **`202`** as soon as the renewal is
+  started, instead of `200` once the certificate was issued: an issuance with DNS-01 takes minutes, and the
+  request was held open until a client or proxy gave up. Body: `{ ok: true, hostname, startedAt, alreadyRunning,
+  message }`; it no longer carries `issuedAt` and `expiresAt`. The outcome is logged by the `certRenewer` core
+  (`[acme] force-renew of <name> done: ...` or `... failed: ...`), and `GET /system/admin/certs` shows the new
+  `issuedAt` / `expiresAt` once the certificate is stored. A client that read the dates from the answer polls
+  `GET /system/admin/certs` until `issuedAt` changes. A request while a forced renewal runs joins it (`202`,
+  `alreadyRunning: true`, the same `startedAt`) rather than ordering again. What is known before the start
+  stays a `400` (`invalid-operation`): no Let's Encrypt orchestrator on the core, not the `certRenewer` core, a
+  `hostname` other than the platform's certificate name; a `hostname` that is not a string stays
+  `invalid-parameters-format`. An ACME failure (validation, rate limit) is no longer an answer of the route: it
+  is in the log.
+
 ### Certificates: DNS-01 waits for every nameserver of the zone
 
 - After writing the challenge record, the `certRenewer` core waits until **every** authoritative nameserver of
