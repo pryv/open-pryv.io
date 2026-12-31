@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Dependencies: ws 8.23.4, js-yaml 4.3.3 and 3.15.3
+
+- **`ws` 8.23.1 to 8.23.4** (root `overrides` floor raised to `^8.23.4`): GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525 (high, denial of service through crafted WebSocket frames or compressed
+  payloads). **Reachable:** `ws` is the WebSocket transport of the socket.io server (`engine.io`), which any client
+  can open on a core that serves socket.io. Update promptly.
+- **`js-yaml` 4.3.2 to 4.3.3** (`boiler` floor raised to `^4.3.3`) and **3.15.2 to 3.15.3** (through `charlatan`, a
+  development dependency): GHSA-2xrw-5p2q-h55j (high, resource consumption on crafted YAML). Not reachable by API
+  callers: the core parses YAML only from its own configuration files, a join bundle from its CA holder and the
+  operator's command-line tools.
+
 ### Input check for lone UTF-16 surrogates: where it sits
 
 - `utils.loneSurrogates` (`components/utils/src/loneSurrogates.ts`): `inputProblem(value, { maxDepth,
