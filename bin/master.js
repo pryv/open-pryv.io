@@ -1194,6 +1194,7 @@ if (cluster.isPrimary) {
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         masterPlatformConfig.stop();
         // Stop ACME orchestrator (clears intervals, releases :80; no reload hook after this)
+        forceRenewJob.interrupted();
         await masterAcme.stop();
         if (dnsServer) await dnsServer.stop();
         require('../components/platform/src/index.ts').platform.stopCoreUrlRefresh();

@@ -9,6 +9,10 @@
   `forceRenew` without waiting and logs its outcome; one forced renewal at a time, a request meanwhile joins it.
   `bin/master.js` answers the `acme:force-renew` IPC request with it at once; `forceRenewIpc.ts` waits 30 s for
   that answer (180 s before, when it waited for the issuance).
+- A job running longer than `stuckAfterMs` (20 min) refuses the next request instead of joining it: acme-client
+  sets no HTTP timeout (axios 1.23 default `timeout: 0`), so a stuck order would otherwise be joined for ever.
+  `interrupted()` logs a job in progress at the master's shutdown (called before the orchestrator stops; the
+  shutdown does not wait for it). The route records `startedAt` / `alreadyRunning` in the trail's `result`.
 
 ### Certificates: DNS-01 propagation wait on every nameserver
 

@@ -274,6 +274,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         // operator-grade and safe to surface (no secret material).
         return next(errors.invalidOperation(reply.error ?? 'The certificate was not renewed.'));
       }
+      // The trail records the request (a start or a join), not the outcome of the issuance.
+      setAdminAct(res, { result: { startedAt: reply.startedAt, alreadyRunning: reply.alreadyRunning === true } });
       return res.status(202).json({
         ok: true,
         hostname: reply.hostname ?? null,

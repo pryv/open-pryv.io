@@ -98,6 +98,39 @@ describe('[FRNJ] forced renewal in the background', () => {
     assert.match(lines.at(-1), /failed: boom/);
   });
 
+  it('[FRNJ6] a request while a renewal runs past 20 minutes is refused as stuck, not joined; the stuck one is not cleared', async () => {
+    const lines = [];
+    let t = Date.UTC(2027, 0, 1, 12, 0, 0);
+    const job = createForceRenewJob({ log: (l) => lines.push(l), now: () => t });
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    t += 19 * 60 * 1000;
+    assert.equal(job.start(orch).alreadyRunning, true, 'joined below the bound');
+    t += 2 * 60 * 1000;
+    const refused = job.start(orch);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /a forced renewal started at 2027-01-01T12:00:00\.000Z has not ended; see the certRenewer core's log, and restart that core if it is stuck/);
+    assert.match(lines.at(-1), /force-renew refused: a forced renewal started at/);
+    assert.equal(orch.calls.length, 1, 'no second order');
+    assert.equal(job.running, true, 'the stuck one stays the running one');
+    orch.gates[0].resolve({});
+    await job.whenIdle();
+  });
+
+  it('[FRNJ7] the shutdown logs a renewal in progress as interrupted, without waiting; nothing when idle', async () => {
+    const lines = [];
+    const job = createForceRenewJob({ log: (l) => lines.push(l), now: () => Date.UTC(2027, 0, 1) });
+    job.interrupted();
+    assert.equal(lines.length, 0, 'idle: no line');
+    const orch = gatedOrchestrator();
+    job.start(orch);
+    job.interrupted();
+    assert.match(lines.at(-1), /force-renew of \*\.ex\.com \(started 2027-01-01T00:00:00\.000Z\) interrupted by the shutdown, which does not wait for it/);
+    assert.equal(job.running, true);
+    orch.gates[0].resolve({});
+    await job.whenIdle();
+  });
+
   it('[FRNJ5] with the real orchestrator: its certificate name decides the refusal, and the issuance runs after the answer', async () => {
     const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
     const renews = [];

@@ -14,7 +14,9 @@
  * stored certificate (`GET /system/admin/certs`) shows the new dates.
  *
  * One forced renewal at a time: a request while one runs joins it (answered
- * as accepted, `alreadyRunning: true`), it does not start a second order.
+ * as accepted, `alreadyRunning: true`), it does not start a second order;
+ * once that one has run longer than `stuckAfterMs` (20 min), a request is
+ * refused with an error saying so.
  */
 
 type LogLine = (msg: string) => void;
@@ -33,7 +35,10 @@ type Running = { hostname: string | null; startedAt: number; done: Promise<void>
 
 const messageOf = (err: unknown) => err instanceof Error ? err.message : String(err);
 
-function createForceRenewJob ({ log, now = Date.now }: { log: LogLine; now?: () => number }) {
+/** A forced renewal running longer than this is taken as stuck: a request then is refused, not joined. */
+const DEFAULT_STUCK_AFTER_MS = 20 * 60 * 1000;
+
+function createForceRenewJob ({ log, now = Date.now, stuckAfterMs = DEFAULT_STUCK_AFTER_MS }: { log: LogLine; now?: () => number; stuckAfterMs?: number }) {
   let running: Running | null = null;
 
   /**
@@ -51,7 +56,15 @@ function createForceRenewJob ({ log, now = Date.now }: { log: LogLine; now?: () 
       return { ok: false, error: `"${hostname}" is not this platform's certificate name ("${target}"); omit the hostname` };
     }
     if (running != null) {
-      log(`[acme] force-renew requested while one runs (started ${new Date(running.startedAt).toISOString()}): joined, no second order`);
+      const since = new Date(running.startedAt).toISOString();
+      // Nothing bounds an issuance (the CA client sets no HTTP timeout): a stuck
+      // one is said as such rather than joined for ever.
+      if (now() - running.startedAt > stuckAfterMs) {
+        const error = `a forced renewal started at ${since} has not ended; see the certRenewer core's log, and restart that core if it is stuck`;
+        log(`[acme] force-renew refused: ${error}`);
+        return { ok: false, error };
+      }
+      log(`[acme] force-renew requested while one runs (started ${since}): joined, no second order`);
       return { ok: true, hostname: running.hostname, startedAt: running.startedAt, alreadyRunning: true };
     }
     const startedAt = now();
@@ -76,12 +89,22 @@ function createForceRenewJob ({ log, now = Date.now }: { log: LogLine; now?: () 
     return { ok: true, hostname: running.hostname, startedAt, alreadyRunning: false };
   }
 
-  /** Resolves once no forced renewal runs (for tests and the shutdown). */
+  /** Resolves once no forced renewal runs (tests; the shutdown does not wait for it, see `interrupted`). */
   async function whenIdle (): Promise<void> {
     for (let current = running; current != null; current = running) await current.done;
   }
 
-  return { start, whenIdle, get running () { return running != null; } };
+  /**
+   * At the master's shutdown: logs that the forced renewal in progress, if
+   * any, will not end (the scheduled check after the restart sees a stored
+   * certificate that is not due, and does not order it again). Never waits.
+   */
+  function interrupted (): void {
+    if (running == null) return;
+    log(`[acme] force-renew of ${running.hostname ?? '(primary host)'} (started ${new Date(running.startedAt).toISOString()}) interrupted by the shutdown, which does not wait for it: unless a "done" line follows, request it again once the core is back`);
+  }
+
+  return { start, whenIdle, interrupted, get running () { return running != null; } };
 }
 
-export { createForceRenewJob };
+export { createForceRenewJob, DEFAULT_STUCK_AFTER_MS };

@@ -755,12 +755,15 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
       assert.equal(started.body.expiresAt, undefined, 'no certificate dates: the issuance has not ended');
       const [rec] = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
       assert.ok(rec != null && !String(rec.type).includes('error'), 'recorded as done');
+      assert.deepEqual(rec.content.record.result, { status: 202, startedAt: 1_767_225_600_000, alreadyRunning: false }, 'a start, told from a join');
 
       answer = { ok: true, hostname: '*.frna.example.com', startedAt: 1_767_225_600_000, alreadyRunning: true };
       const joined = await renew({ hostname: '*.frna.example.com' });
       assert.equal(joined.status, 202, JSON.stringify(joined.body));
       assert.equal(joined.body.alreadyRunning, true);
       assert.match(joined.body.message, /already running: this request joins it/);
+      const both = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since, 2);
+      assert.deepEqual(both.map((r) => r.content.record.result.alreadyRunning).sort(), [false, true], 'the join is recorded as one');
 
       answer = { ok: false, error: '"other.example.com" is not this platform\'s certificate name ("*.frna.example.com"); omit the hostname' };
       since = now();

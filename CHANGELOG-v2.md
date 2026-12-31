@@ -15,7 +15,12 @@
   stays a `400` (`invalid-operation`): no Let's Encrypt orchestrator on the core, not the `certRenewer` core, a
   `hostname` other than the platform's certificate name; a `hostname` that is not a string stays
   `invalid-parameters-format`. An ACME failure (validation, rate limit) is no longer an answer of the route: it
-  is in the log.
+  is in the log. A request while a forced renewal started more than 20 minutes ago still runs is a `400`
+  (`invalid-operation`, "has not ended; ... restart that core if it is stuck") rather than a join: nothing bounds
+  an issuance stuck at the CA. The platform trail records the request (`result`: `status: 202`, `startedAt`,
+  `alreadyRunning`), not the outcome of the issuance. A forced renewal requested while a scheduled issuance runs
+  waits for it, then orders: `startedAt` is the time of the request. A shutdown of the core during a forced
+  renewal logs it as interrupted; it is not resumed after the restart.
 
 ### Certificates: DNS-01 waits for every nameserver of the zone
 
