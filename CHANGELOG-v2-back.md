@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Dependency (development): glob 15.0.20
+
+The development tools' copies of `glob` (through `mocha`, `c8` / `test-exclude` and `source-licenser` / `globby`)
+move from 14.0.7 / 14.0.8 to 15.0.20 through the root `overrides`: GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v,
+GHSA-ph72-6qx5-m2gq (moderate) and GHSA-w4g8-mp59-hhc3 (low), ignore patterns bypassed. Nothing ships in the image.
+`glob` is now a direct development dependency: `scripts/ci-test-shard` requires it, and relied until now on the copy
+npm happened to hoist. Checked: the unit suites under mocha, a `just test-cover` run, `just license` walking the
+tree, and the CI shards.
+
 ### Install wizard floor: how `bin/init.js` decides what to write
 
 - `resolveFilesMode` (`bin/init.js`): `--files`, then the answer key `files` (file, env, then profile; a profile
@@ -54,6 +63,33 @@
   covered); `guardRoute` in `components/oauth2/src/routes.ts` for the OAuth2 routes; socket.io `subscribe` in
   `socket-io/Manager.ts`. Conditions given as JSON strings to `events.get` are parsed after the dispatcher and
   keep their own check (`storages/shared/contentQueryConditions.ts`).
+
+### Peer JSON and platform store keys: lone UTF-16 surrogates and NUL
+
+- `utils.loneSurrogates` (module name kept) now finds a NUL character too: `inputProblem` answers
+  `{ kind: 'nul', path }`, new `hasNul`, `hasUnstorableText`, `nulMessage` and `textProblemMessage`;
+  `hasLoneSurrogate` stays exact. So the dispatcher (`callParamsProblem`), `middleware.refuseLoneSurrogates`,
+  OAuth2 `guardRoute`, socket.io `subscribe`, the HF server and `peerJsonProblem` refuse both, and
+  `storages/shared/contentQueryConditions.ts` refuses a NUL in a condition value.
+- CMC `markFailed` (`cmc/src/dispatch.ts`): when the failure stamp throws, it is written once more with
+  `detail: null`.
+- SSO `callback.ts`: a `sub` or `email` claim holding a lone surrogate or a NUL ends as `redirectFail`.
+- CMC: `peerJsonProblem` (`components/cmc/src/peerJson.ts`) checks a parsed peer answer whole with
+  `utils.loneSurrogates.boundedInputProblem` (128 levels: twice the API input bound, as an answer wraps content
+  written up to that deep). Used where peer JSON is parsed: `readOfferBody` (throws
+  `cmc-handler-offer-read-failed`) and `safeJson` in `acceptOrchestration.ts`, `requestPeer` in `outbound.ts`
+  (the body becomes `null`, a warning is logged) and the grant confirmer in `counterpartyIdentity.ts`
+  (unavailable, cause `not-valid-json-text`).
+- rqlite platform store (`storages/engines/rqlite/src/DBrqlite.ts`): the generic key-value methods
+  (`*PlatformKv*` and their prefixes), the access-state methods and the windowed counters throw on a key holding
+  a lone surrogate. rqlite (its JSON decoding, measured on v10.1.0) stores such a key as U+FFFD, so different
+  keys named one row. No caller builds one from input the API did not already refuse; keys read back from the
+  store are valid text, so the sweeps and the listings that reuse them are unaffected. Not covered: the user rows
+  (unique and indexed fields, user-core), the core rows (external ids), `core-info/`, `dns-record/`, `tls-cert/`,
+  `observability/`, `mail-template/` and `importAll`; their deletes take keys built from stored values, which a
+  throw would block.
+- OAuth2: `verifyDPoPProof` and `verifyClientAssertion` refuse such a `jti` themselves; the check in
+  `markDPoPJtiUsed` / `markClientAssertionJtiUsed` stays as a second line.
 
 ### Dependency (development): minimatch 11.0.31
 

@@ -151,6 +151,13 @@ describe('[OAUTH-DPV] DPoP proof verification (RFC 9449)', () => {
     await rejects(await makeProof(key, { payload: { jti: 'x'.repeat(300) } }), {}, /jti/);
   });
 
+  it('[DPVU1] a jti holding a lone UTF-16 surrogate is refused for that reason; a jti with an emoji verifies', async () => {
+    await rejects(await makeProof(key, { payload: { jti: 'a\ud800' } }), {}, /^jti is not valid Unicode text$/);
+    await rejects(await makeProof(key, { payload: { jti: '\udc00b' } }), {}, /^jti is not valid Unicode text$/);
+    const res = await verifyDPoPProof(await makeProof(key, { payload: { jti: 'a😀' } }), OPTS);
+    assert.equal(res.jti, 'a😀');
+  });
+
   it('[DPV12] a key from a DIFFERENT pair fails verification (signature, not shape)', async () => {
     const otherKey = await makeKeyPair();
     // Proof signed with key A but advertising key B in the header.

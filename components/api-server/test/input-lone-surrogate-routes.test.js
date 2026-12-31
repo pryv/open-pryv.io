@@ -121,7 +121,7 @@ describe('[ISRT] lone UTF-16 surrogates on routes outside the method dispatcher'
     assertRefused(viaReg, '/reg/access', 'requestedPermissions[0].defaultName');
   });
 
-  it('[ISRT8] a JWT jti holding a lone surrogate is answered as already used (the replay store would not find it again)', async function () {
+  it('[ISRT8] a JWT jti holding a lone surrogate is answered as already used by the replay store (the line behind the verifiers)', async function () {
     const { markDPoPJtiUsed, markClientAssertionJtiUsed } = require('oauth2/src/storage.ts');
     const exp = Date.now() + 300_000;
     const jkt = 'isrt-jkt-' + cuid().slice(-8);
