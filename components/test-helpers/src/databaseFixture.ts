@@ -472,7 +472,9 @@ class FixtureWebhook extends FixtureItem {
   fakeAttributes () {
     return {
       id: generateId(),
-      url: `https://${Charlatan.Internet.domainName()}/notifications`
+      // Unique: two webhooks of one access cannot share a url (a random
+      // domain name alone repeats now and then).
+      url: `https://${Charlatan.Internet.domainName()}/notifications/${generateId()}`
     };
   }
 }

@@ -9,6 +9,226 @@
   `listedFieldNames`; `system.listUsers` calls them (no change to its answer), and so does the new shell command,
   so the two cannot drift. Audit method id `admin.cli.users.listed` in `audit/src/apiMethods/adminOps.ts`.
 
+### Tests: a fixture webhook gets a unique url (test only)
+
+`FixtureWebhook.fakeAttributes` (`components/test-helpers/src/databaseFixture.ts`) appends an id to its default url:
+two webhooks of one access with no url given (as in `[WH06]`) took a random domain name each, and when the two names
+were the same PostgreSQL refused the second (`idx_webhook_url`, unique per account, access and url), failing the
+suite's `before all` hook now and then.
+
+### Restore precheck: text PostgreSQL cannot store
+
+- `RestoreOrchestrator._importProblems` (`components/business/src/backup/RestoreOrchestrator.ts`) walks each item of
+  the collections it already reads (streams, accesses, profile, webhooks, events; managed streams and events; the
+  account data; external ids and SSO bindings) with `utils.loneSurrogates.inputProblem` (no depth bound), per
+  store: `_refusesUnstorableText` answers `{ base, managed, platform }` (`storages.base.engine`;
+  `storages.managed.engine`, else the base engine, while the managed store is active; `storages.platform.engine`
+  with a platform store), read once per run by `_precheckImports` and passed down. `_precheckImports` takes
+  `extra.platformRead` (both entry points: `_platformTextProblem` walks its `data`, `extIdNamespaces` and
+  `dnsRecords`, all rows of the backup for a whole restore) and `extra.managedRetained` (`restoreAllUsers`:
+  `_retainedTextProblems` walks each `readManagedRetained()` entry's record, streams and events, also for an id
+  the restore then skips). Each item found is listed as `<id> (a NUL character | a lone UTF-16 surrogate at
+  <path>)` and logged at warn; `shownId` keeps an id that is 1 to 64 printable ASCII characters as it is and
+  quotes any other with `JSON.stringify` (first 64 code units). `UNSTORABLE_TEXT_ADVICE` is added to
+  `PRECHECK_ADVICE` only when such text was found. Not covered: the audit rows, the series, the erasure-ledger
+  rows (merged before the precheck).
+- Tests: `[RSPC5]` (PostgreSQL: refused naming the event and the stream and where, the account left as it was),
+  `[RSPC6]` (SQLite: restored as it is, served by `events.get` / `streams.get`, updated with valid text, a NUL in the
+  update refused at input, trashed and deleted), `[RSPC7]` (PostgreSQL: a platform restore of two accounts restores
+  neither, names the refused one), `components/api-server/test/restore-precheck.test.js`; `[RSTX1]` to `[RSTX7]`
+  (engine-agnostic, stub reader: one problem per collection, the base / managed / platform split, an emoji is no
+  problem, the retained managed data and the platform rows, the 10-item bound and one warning per item, no text
+  advice without such text), `components/business/test/unit/backup/restore-precheck-text.test.js`.
+
+### Certificates: forced renewal in the background
+
+- `components/business/src/acme/forceRenewJob.ts` (new): the master's side of the forced renewal. `start`
+  checks the orchestrator (present, renewer, certificate name through its new `commonName` getter), starts
+  `forceRenew` without waiting and logs its outcome; one forced renewal at a time, a request meanwhile joins it.
+  `bin/master.js` answers the `acme:force-renew` IPC request with it at once; `forceRenewIpc.ts` waits 30 s for
+  that answer (180 s before, when it waited for the issuance).
+- A job running longer than `stuckAfterMs` (20 min) refuses the next request instead of joining it: acme-client
+  sets no HTTP timeout (axios 1.23 default `timeout: 0`), so a stuck order would otherwise be joined for ever.
+  `interrupted()` logs a job in progress at the master's shutdown (called before the orchestrator stops; the
+  shutdown does not wait for the issuance). The route records `startedAt` / `alreadyRunning` in the trail's
+  `result`.
+- `components/business/src/acme/forcedRenewalState.ts` (new): the platform-store row `acme-forced-renewal` (JSON
+  `{ running, startedAt, endedAt, ok, error, core }`), `boundedError` (first line, URLs to their host, e-mails and
+  tokens of 32+ characters removed, ASCII, 200 characters), `readForcedRenewal` (null when absent or malformed;
+  a row running past `STALE_AFTER_MS`, 20 min, reads as `error: "stale"`, never rewritten by a read) and
+  `writeForcedRenewal`. `forceRenewJob` takes a `store` and the core id: it writes the start, then the end, in
+  order through one queue that never rejects (a failed write is logged); `recorded()` lets the IPC answer wait
+  for the start row (3 s at most); `interrupted()` writes `error: "interrupted"` (the shutdown waits 1 s at most).
+  The stuck bound of the job and the stale bound of the row are the same constant.
+- `boundedError` cuts the first line to 2000 characters before its replacements (the URL and e-mail patterns are
+  not linear on a long run without spaces: a store or proxy body of 1 MB in a message), and reduces absolute paths
+  to `<path>/` and their last part. The read takes the row as a foreign one: `core` kept only at 1 to 64 printable
+  ASCII characters (also at the write), `running: true` without `startedAt` is not a state (null). The master's
+  `acme:force-renew` listener catches a throw of `start` and answers `ok: false`.
+
+### Storage interface: `baseStorage` version 5
+
+- `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the
+  account-transfer identities) is a new required method of `UserAccountStorage`, so `INTERFACE_VERSIONS.baseStorage`
+  goes from 4 to 5, with the PostgreSQL and SQLite manifests, the contract pins and the history in
+  `storages/interfaces/README.md`. A `baseStorage` engine maintained elsewhere must implement it and declare
+  version 5, or the server refuses to start with it.
+
+### Key root: re-key of stored envelopes (account-transfer identities)
+
+- `keys/envelopeKeys.ts`: `ENVELOPE_PURPOSES` gains `transfer-identity`
+  (`account.autoDeletion.transfer.identitySecretsKey`, previous `...identitySecretsKeyPrevious`, label
+  `account-auto-deletion-identity-v1`): the start rule, the per-core row, the problems of the previous setting, the
+  setup check and `bin/keys.js status` cover it with no other change.
+- `keys/envelopeRekey.ts`: `walkTransferIdentities` (as `walkTotpSecrets`, over the account field
+  `autoDeletionTransferIdentity`, context `transfer-identity:<userId>`; the write is the new conditional in-place
+  rewrite, a lost condition read once more).
+- Storage: `UserAccountStorage.rewriteAccountFieldValue(userId, field, expected, next)` on both engines: one
+  statement replacing the latest version's value while it equals `expected` (JSON as stored), same time and author, no
+  version added; true when that one row changed (PostgreSQL `UPDATE ... RETURNING`, SQLite `changes`).
+- `autoDeletion/state.ts`: `IDENTITY_KEY_SETTING`, `IDENTITY_KEY_PREVIOUS_SETTING`, `resolveIdentityKeyPrevious`,
+  `identityContext` exported; `getIdentity` takes a key or a list of keys (the key in effect, then the previous one).
+  `autoDeletion/config.ts`: `transfer.identitySecretsKeyPrevious` (normalized, validated as its sibling).
+- `helpers/autoDeletionPolicy.ts`: `transferIdentityKeys` (in effect, then previous; used for the beneficiary name of
+  the mails); `transferLinkKeys` candidate 4: the link key the previous identity key derives,
+  and the one a root held derives while that previous key is a pin of it.
+- `keys/keyRootGuard.ts` `transferLinksRenewal`: `renew` also while `identitySecretsKeyPrevious` is set, whatever the
+  state of the root (the sweep's renewal and its `key-root/links/<coreId>` report are reused as they are); `ended` on
+  a platform that never changed its root, where the sweep then releases a row left by a re-key of the identities
+  (`releaseTransferLinksRow` `onlyAfterReport`: no row added on a core that never reported). The sweep's warning for
+  transfers still waiting at the release names the setting removed (`auth.keyRootPrevious` or
+  `identitySecretsKeyPrevious`), on both kinds of platform.
+- `autoDeletion/config.ts`: an empty `identitySecretsKeyPrevious` reads as not set (as its TOTP sibling).
+- `backup/RestoreOrchestrator.ts` `_rebindIdentityFields`: called for every restore (also under the same id); an
+  identity under the previous key is sealed under the key in effect (bound to the target id), one under neither is kept
+  and logged; `transferIdentityKeyPrevious` override for tests.
+- `bin/keys.js rekey-envelopes`: the identity walk, `run` without `--purposes` takes the purposes whose previous key is
+  set, `status` adds for the identities the transfer-links block of every core (a report counted when made after the
+  core's last start; a `released` one only after the latest start of the re-key; one released with transfers still
+  waiting shows them and the way back) and holds `removable` until it is done. Classification and schema entries for
+  the new setting (secret, platform-wide, YAML only); default config and
+  the `bin/init.js` appendix.
+- Tests: `[KRE9a]`-`[KRE9c]` (business unit), `[KRES1]` (storage conformance, both engines), `[KREL1]` (link keys),
+  `[KREL2]` (the sweep's renewal during a re-key, the mails' dual read, `rekey-envelopes status`), `[KREL3]` (the
+  release after the previous key is removed), `[KREI1]`-`[KREI4]` (`[KREI1]`: "can be removed" per links row), `[KRER3]`
+  (api-server, both engines); `[KRE3b]` pins the identity key too where it changes the root; the TOTP acceptance
+  tests pass `--purposes totp` to `status`.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
+- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
+- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
+  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
+
+### Key root: the account transfer parts
+
+- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
+  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
+  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
+  links are still minted with `transferLinkKey`.
+- `keys/keyStatus.ts`: the transfer-links note says the former links still verify. `bin/keys.js pin`: `--purposes`
+  takes `transfer-identity`; `--include-identity` adds it (no-op without `--purposes`); the links warning is gone.
+- Bootstrap bundle v7: optional `platformSecrets.account.transferIdentitySecretsKey` (base64 of 32 bytes, read with
+  `isBase64Key32` on both sides).
+- `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
+- Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
+- `keys/keyRootGuard.ts`: `transferLinksRenewal` answers `{ renewal, changedAt }`; `releaseTransferLinksRow(kv, coreId,
+  at, changedAt)` rewrites a `released` row of an earlier change and carries `left` / `unprocessed`;
+  `transferLinksState(kv, coreIds, since, releasedSince)` (`missing: 'before-change'`). The transfer links keep
+  `readKeyRootPrevious`.
+- Transfer links mailed again after a change: `autoDeletion/transfer.ts` `linkKeyId(key)` (HMAC under the link key,
+  16 hex), `linkRenewalDue` / `linkRenewalWaiting`, `LINK_RENEWAL_RETRY_SECONDS`; `TransferRecord` gains
+  `claimMailKeyId`, `namedKeyId` and `linkRenewal { keyId, at, doneAt? }`. `sweep.ts`: deps `linkKeyId`,
+  `linkRenewal` (read once per pass), `reportLinkRenewal`; every claim mail and notice at setup records its key id;
+  `renewLinks` reads the record again (changed meanwhile: next pass), marks it, then sends (`claim` or `named`, not
+  counted in `claimMailsSent`); `PassResult` gains `linksRenewed`, `linksWaiting`. `keys/keyRootGuard.ts`:
+  `transferLinksToRenew` (a change declared, or finished with `auth.keyRootPrevious` set), transfer-links rows
+  `key-root/links/<coreId>` (`writeTransferLinksRow`, `parseTransferLinksRow`, `transferLinksState`),
+  `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
+  `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
+  `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
+  report); `finish` output and INSTALL step 5 rewritten. A report counts only when made after the core's last start
+  (`transferLinksState` reads the progress rows: `missing: 'before-start'`), and `done` only when every listed core
+  is `released`, `off`, or a real pass that renews, processed every account and found nothing waiting; a core whose
+  link key comes from the root counts every transfer holding a live link (`liveLinkMail`); a dry run counts and
+  reports (`dryRun`); the row gains `unprocessed` (accounts failed or changed meanwhile, `PassResult.unprocessed`)
+  and `mailOff` (`PassResult.linksMailOff`: a mail kind off keeps the transfer waiting, no `doneAt`); after a
+  finished change a core without `auth.keyRootPrevious` marks its row `released` (`transferLinksRenewal`,
+  `releaseTransferLinksRow`). A renewal not sent for its transport, template or kind is unmarked (next pass), a
+  refused one stays marked (a day); the write after the send goes onto the record read again
+  (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
+- Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
+  both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
+
+## 2.0.0-rc.115 - 2026-12-31
+
+### Let's Encrypt: revocation, account deactivation, narrower drops
+
+- `AcmeClient.deactivateAccount` (account URL, `status: deactivated`, a CA answer naming a deactivated account read
+  as done before) and `AcmeClient.revokeCertificate` (signed with the certificate key in JWK form through
+  acme-client's request helper `api.apiResourceRequest`, since its `revokeCertificate()` signs with an account; reason
+  1, `keyCompromise`; `alreadyRevoked` read as done before).
+- `acme/formerCertificates.ts`: reading the folder set aside (`readFormerCertificates`, key checked against the
+  certificate, `leftOut` entries), `servedFiles` (every `fullchain.pem` under `tlsDir`, and `http.ssl.certFile`),
+  `servedFileOf`, and `revocationVerdict` (expired first; refuses the live certificate of a hostname, one served,
+  one with no live certificate for its names, one compared with an unreadable stored one, one whose covering
+  hostname has no served file). `AcmeClient` returns the CA's text (`detail`) with an "already" answer; the
+  deactivated match is `status "deactivated"` / `has been deactivated` only.
+- `CertRenewer.ts`: `storedAcmeAccounts` (the distinct accounts of the account row, opened under the configured keys,
+  each with its directory); `atRestRowsReport` carries `accountUrl`; `atRestFix` names `drop --hostname` /
+  `--account-only`. `AcmeOrchestrator.directoryUrlFromConfig` (shared by `build` and the tool).
+- `secretFingerprints.ts`: `DECODED_KEYS` (the two at-rest settings and `accountErasure.ledger.hmacKey`, through
+  `explicitKeyBytes`, keyed by their decoded bytes).
+- `dnsRecords.ts`: `caaAccountUris`, `caaBlocksLetsEncrypt(caa, accountUrls)` (null: not known, the CA name alone),
+  the stored account read from the account row's public part only when the set pins one (`storedAccountUrlsOf` in
+  `CertRenewer.ts`, the renewer's choice of entry; a read failure is logged and judged as not known). Tests
+  `[CAAP1]`-`[CAAP3]` (unit), `[DNSZ19]` (the routes, the account-change procedure), `[PLCF6]`.
+- Audit: `admin.cli.certificates.revoke` and `admin.cli.certificates.deactivate` in `adminOps.CLI_ACTS`.
+- Tests: the mock ACME server moved to `components/business/test/support/mockAcmeCa.js` (shared), with account
+  deactivation, revocation (by the certificate key or the ordering account, `alreadyRevoked`) and `issueDirect`;
+  `[ACMK4]`, `[ACMK5]` (acme-client against it), `[ACFC1]` to `[ACFC6]` (the verdict and the folder walk),
+  `[PLCF5]` (fingerprint on decoded bytes), `[DNCA1]` (the CAA `accounturi` recipe passes the record validation),
+  `[CRTC7]` to `[CRTC9]` (`drop --hostname`, `--account-only`, `status`), `[CRTV1]` to `[CRTV7]` (`retire` against
+  the mock server, from a child process).
+
 ### Certificates: DNS-01 propagation wait on every nameserver
 
 - `components/business/src/acme/dnsPropagation.ts` (new): `waitForTxtPropagation` reads the NS set of the zone
@@ -236,138 +456,6 @@ change.
 - Tests: `[EDP1]`-`[EDP13]` (both engines; `[EDP9]`, `[EDP11]` SQLite only; `[EDP7]` now runs the chain),
   `[EDR1]`-`[EDR7]`, `[PDX8B]`, `[PDX8C]` (`bin/platform-config.js set`, refused then `--force`), `[RLRCE]`,
   `[PCD1]`/`[PCD2]` updated, `[AUG8]` lists the new act.
-
-### Storage interface: `baseStorage` version 5
-
-- `rewriteAccountFieldValue` (the conditional in-place rewrite of an account field, added for the re-key of the
-  account-transfer identities) is a new required method of `UserAccountStorage`, so `INTERFACE_VERSIONS.baseStorage`
-  goes from 4 to 5, with the PostgreSQL and SQLite manifests, the contract pins and the history in
-  `storages/interfaces/README.md`. A `baseStorage` engine maintained elsewhere must implement it and declare
-  version 5, or the server refuses to start with it.
-
-### Key root: re-key of stored envelopes (account-transfer identities)
-
-- `keys/envelopeKeys.ts`: `ENVELOPE_PURPOSES` gains `transfer-identity`
-  (`account.autoDeletion.transfer.identitySecretsKey`, previous `...identitySecretsKeyPrevious`, label
-  `account-auto-deletion-identity-v1`): the start rule, the per-core row, the problems of the previous setting, the
-  setup check and `bin/keys.js status` cover it with no other change.
-- `keys/envelopeRekey.ts`: `walkTransferIdentities` (as `walkTotpSecrets`, over the account field
-  `autoDeletionTransferIdentity`, context `transfer-identity:<userId>`; the write is the new conditional in-place
-  rewrite, a lost condition read once more).
-- Storage: `UserAccountStorage.rewriteAccountFieldValue(userId, field, expected, next)` on both engines: one
-  statement replacing the latest version's value while it equals `expected` (JSON as stored), same time and author, no
-  version added; true when that one row changed (PostgreSQL `UPDATE ... RETURNING`, SQLite `changes`).
-- `autoDeletion/state.ts`: `IDENTITY_KEY_SETTING`, `IDENTITY_KEY_PREVIOUS_SETTING`, `resolveIdentityKeyPrevious`,
-  `identityContext` exported; `getIdentity` takes a key or a list of keys (the key in effect, then the previous one).
-  `autoDeletion/config.ts`: `transfer.identitySecretsKeyPrevious` (normalized, validated as its sibling).
-- `helpers/autoDeletionPolicy.ts`: `transferIdentityKeys` (in effect, then previous; used for the beneficiary name of
-  the mails); `transferLinkKeys` candidate 4: the link key the previous identity key derives,
-  and the one a root held derives while that previous key is a pin of it.
-- `keys/keyRootGuard.ts` `transferLinksRenewal`: `renew` also while `identitySecretsKeyPrevious` is set, whatever the
-  state of the root (the sweep's renewal and its `key-root/links/<coreId>` report are reused as they are); `ended` on
-  a platform that never changed its root, where the sweep then releases a row left by a re-key of the identities
-  (`releaseTransferLinksRow` `onlyAfterReport`: no row added on a core that never reported). The sweep's warning for
-  transfers still waiting at the release names the setting removed (`auth.keyRootPrevious` or
-  `identitySecretsKeyPrevious`), on both kinds of platform.
-- `autoDeletion/config.ts`: an empty `identitySecretsKeyPrevious` reads as not set (as its TOTP sibling).
-- `backup/RestoreOrchestrator.ts` `_rebindIdentityFields`: called for every restore (also under the same id); an
-  identity under the previous key is sealed under the key in effect (bound to the target id), one under neither is kept
-  and logged; `transferIdentityKeyPrevious` override for tests.
-- `bin/keys.js rekey-envelopes`: the identity walk, `run` without `--purposes` takes the purposes whose previous key is
-  set, `status` adds for the identities the transfer-links block of every core (a report counted when made after the
-  core's last start; a `released` one only after the latest start of the re-key; one released with transfers still
-  waiting shows them and the way back) and holds `removable` until it is done. Classification and schema entries for
-  the new setting (secret, platform-wide, YAML only); default config and
-  the `bin/init.js` appendix.
-- Tests: `[KRE9a]`-`[KRE9c]` (business unit), `[KRES1]` (storage conformance, both engines), `[KREL1]` (link keys),
-  `[KREL2]` (the sweep's renewal during a re-key, the mails' dual read, `rekey-envelopes status`), `[KREL3]` (the
-  release after the previous key is removed), `[KREI1]`-`[KREI4]` (`[KREI1]`: "can be removed" per links row), `[KRER3]`
-  (api-server, both engines); `[KRE3b]` pins the identity key too where it changes the root; the TOTP acceptance
-  tests pass `--purposes totp` to `status`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
-- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
-- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
-- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
-  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
-
-### Key root: the account transfer parts
-
-- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
-  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
-  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
-  links are still minted with `transferLinkKey`.
-- `keys/keyStatus.ts`: the transfer-links note says the former links still verify. `bin/keys.js pin`: `--purposes`
-  takes `transfer-identity`; `--include-identity` adds it (no-op without `--purposes`); the links warning is gone.
-- Bootstrap bundle v7: optional `platformSecrets.account.transferIdentitySecretsKey` (base64 of 32 bytes, read with
-  `isBase64Key32` on both sides).
-- `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
-- Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
-- `keys/keyRootGuard.ts`: `transferLinksRenewal` answers `{ renewal, changedAt }`; `releaseTransferLinksRow(kv, coreId,
-  at, changedAt)` rewrites a `released` row of an earlier change and carries `left` / `unprocessed`;
-  `transferLinksState(kv, coreIds, since, releasedSince)` (`missing: 'before-change'`). The transfer links keep
-  `readKeyRootPrevious`.
-- Transfer links mailed again after a change: `autoDeletion/transfer.ts` `linkKeyId(key)` (HMAC under the link key,
-  16 hex), `linkRenewalDue` / `linkRenewalWaiting`, `LINK_RENEWAL_RETRY_SECONDS`; `TransferRecord` gains
-  `claimMailKeyId`, `namedKeyId` and `linkRenewal { keyId, at, doneAt? }`. `sweep.ts`: deps `linkKeyId`,
-  `linkRenewal` (read once per pass), `reportLinkRenewal`; every claim mail and notice at setup records its key id;
-  `renewLinks` reads the record again (changed meanwhile: next pass), marks it, then sends (`claim` or `named`, not
-  counted in `claimMailsSent`); `PassResult` gains `linksRenewed`, `linksWaiting`. `keys/keyRootGuard.ts`:
-  `transferLinksToRenew` (a change declared, or finished with `auth.keyRootPrevious` set), transfer-links rows
-  `key-root/links/<coreId>` (`writeTransferLinksRow`, `parseTransferLinksRow`, `transferLinksState`),
-  `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
-  `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
-  `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
-  report); `finish` output and INSTALL step 5 rewritten. A report counts only when made after the core's last start
-  (`transferLinksState` reads the progress rows: `missing: 'before-start'`), and `done` only when every listed core
-  is `released`, `off`, or a real pass that renews, processed every account and found nothing waiting; a core whose
-  link key comes from the root counts every transfer holding a live link (`liveLinkMail`); a dry run counts and
-  reports (`dryRun`); the row gains `unprocessed` (accounts failed or changed meanwhile, `PassResult.unprocessed`)
-  and `mailOff` (`PassResult.linksMailOff`: a mail kind off keeps the transfer waiting, no `doneAt`); after a
-  finished change a core without `auth.keyRootPrevious` marks its row `released` (`transferLinksRenewal`,
-  `releaseTransferLinksRow`). A renewal not sent for its transport, template or kind is unmarked (next pass), a
-  refused one stays marked (a day); the write after the send goes onto the record read again
-  (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
-- Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRLS1]`-`[KRLS5]` (api-server,
-  both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the key id of the notice at setup).
 
 ### Portal default version 0.18.0
 

@@ -365,6 +365,11 @@ class AcmeOrchestrator {
     return this.#isRenewer;
   }
 
+  /** The certificate name this core renews (the only `hostname` `forceRenew` takes). */
+  get commonName () {
+    return this.#hostSpec.commonName;
+  }
+
   /**
    * Issue a new cert immediately, ignoring the stored cert's expiresAt.
    * Materializes the result on this core right away; other cores pick it
@@ -523,15 +528,11 @@ function build (opts: BuildOpts = {} as BuildOpts) {
   const email = typeof configuredEmail === 'string' && configuredEmail !== '' && configuredEmail !== 'REPLACE ME'
     ? configuredEmail
     : null;
-  const staging = !!config.get('letsEncrypt:staging');
   const renewBeforeDays = (config.get('letsEncrypt:renewBeforeDays') ?? 30) as number;
   const tlsDir = (config.get('letsEncrypt:tlsDir') || 'var-pryv/tls') as string;
   const isRenewer = !!config.get('letsEncrypt:certRenewer');
   const onRotateScript = (config.get('letsEncrypt:onRotateScript') || null) as string | null;
-  const directoryUrl = (config.get('letsEncrypt:directoryUrl') ||
-    (staging
-      ? 'https://acme-staging-v02.api.letsencrypt.org/directory'
-      : 'https://acme-v02.api.letsencrypt.org/directory')) as string;
+  const directoryUrl = directoryUrlFromConfig(config);
 
   const clockSkewSeconds = clockSkewSecondsFromConfig(config.get('cluster:clockSkewSeconds'));
 
@@ -583,4 +584,16 @@ function build (opts: BuildOpts = {} as BuildOpts) {
   });
 }
 
-export { AcmeOrchestrator, build, DAY_MS };
+/**
+ * The ACME directory in use: `letsEncrypt.directoryUrl`, else Let's
+ * Encrypt's staging directory when `letsEncrypt.staging` is on, else its
+ * production directory.
+ */
+function directoryUrlFromConfig (config: { get (key: string): unknown }): string {
+  return (config.get('letsEncrypt:directoryUrl') ||
+    (config.get('letsEncrypt:staging')
+      ? 'https://acme-staging-v02.api.letsencrypt.org/directory'
+      : 'https://acme-v02.api.letsencrypt.org/directory')) as string;
+}
+
+export { AcmeOrchestrator, build, directoryUrlFromConfig, DAY_MS };

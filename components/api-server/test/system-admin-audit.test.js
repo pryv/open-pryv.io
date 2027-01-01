@@ -728,6 +728,76 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since)).length, 1, 'recorded too');
   });
 
+  it('[FRNA2] GET /system/admin/certs answers `renewal`: null when no forced renewal ran, the stored state, stale past 20 minutes; `certs` unchanged', async () => {
+    const { FORCED_RENEWAL_ROW, writeForcedRenewal } = require('business/src/acme/forcedRenewalState.ts');
+    const get = () => coreRequest.get('/system/admin/certs').set('authorization', adminKey);
+    await db.deletePlatformKv(FORCED_RENEWAL_ROW);
+    try {
+      const never = await get();
+      assert.equal(never.status, 200, JSON.stringify(never.body));
+      assert.ok(Object.prototype.hasOwnProperty.call(never.body, 'renewal') && never.body.renewal === null, 'null, not absent');
+      assert.ok(Array.isArray(never.body.certs));
+      const t = Date.now();
+      const failed = { running: false, startedAt: t - 60_000, endedAt: t, ok: false, error: 'Could not validate: see https://acme.example/acme/authz/1', core: 'core-frna' };
+      await writeForcedRenewal(db, failed);
+      assert.deepEqual((await get()).body.renewal, { ...failed, error: 'Could not validate: see <acme.example>' });
+      await writeForcedRenewal(db, { running: true, startedAt: t - 1000, endedAt: null, ok: null, error: null, core: 'core-frna' });
+      assert.equal((await get()).body.renewal.running, true);
+      await writeForcedRenewal(db, { running: true, startedAt: t - 21 * 60_000, endedAt: null, ok: null, error: null, core: 'core-frna' });
+      assert.deepEqual((await get()).body.renewal, { running: false, startedAt: t - 21 * 60_000, endedAt: null, ok: false, error: 'stale', core: 'core-frna' });
+    } finally {
+      await db.deletePlatformKv(FORCED_RENEWAL_ROW);
+    }
+  });
+
+  it('[FRNA1] a started certificate renewal answers 202 at once (the master does not wait for the issuance); a refusal before the start stays a 400', async () => {
+    // Stands for the master: answers the IPC request as `forceRenewJob.start` does.
+    const hadSend = Object.prototype.hasOwnProperty.call(process, 'send');
+    const originalSend = process.send;
+    const sent = [];
+    let answer = null;
+    process.send = (msg) => {
+      sent.push(msg);
+      setImmediate(() => process.emit('message', { type: 'acme:force-renew:reply', requestId: msg.requestId, ...answer }));
+      return true;
+    };
+    try {
+      const renew = (body) => coreRequest.post('/system/admin/certs/force-renew').set('authorization', adminKey).send(body);
+      answer = { ok: true, hostname: '*.frna.example.com', startedAt: 1_767_225_600_000, alreadyRunning: false };
+      let since = now();
+      const started = await renew({});
+      assert.equal(started.status, 202, JSON.stringify(started.body));
+      assert.deepEqual(sent.map((m) => [m.type, m.hostname]), [['acme:force-renew', null]]);
+      assert.equal(started.body.ok, true);
+      assert.equal(started.body.hostname, '*.frna.example.com');
+      assert.equal(started.body.startedAt, 1_767_225_600_000);
+      assert.equal(started.body.alreadyRunning, false);
+      assert.match(started.body.message, /started in the background/);
+      assert.match(started.body.message, /GET \/system\/admin\/certs/);
+      assert.equal(started.body.expiresAt, undefined, 'no certificate dates: the issuance has not ended');
+      const [rec] = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
+      assert.ok(rec != null && !String(rec.type).includes('error'), 'recorded as done');
+      assert.deepEqual(rec.content.record.result, { status: 202, startedAt: 1_767_225_600_000, alreadyRunning: false }, 'a start, told from a join');
+
+      answer = { ok: true, hostname: '*.frna.example.com', startedAt: 1_767_225_600_000, alreadyRunning: true };
+      const joined = await renew({ hostname: '*.frna.example.com' });
+      assert.equal(joined.status, 202, JSON.stringify(joined.body));
+      assert.equal(joined.body.alreadyRunning, true);
+      assert.match(joined.body.message, /already running: this request joins it/);
+      const both = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since, 2);
+      assert.deepEqual(both.map((r) => r.content.record.result.alreadyRunning).sort(), [false, true], 'the join is recorded as one');
+
+      answer = { ok: false, error: '"other.example.com" is not this platform\'s certificate name ("*.frna.example.com"); omit the hostname' };
+      since = now();
+      const refused = await renew({ hostname: 'other.example.com' });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'invalid-operation');
+      assert.match(refused.body.error.message, /omit the hostname/);
+    } finally {
+      if (hadSend) process.send = originalSend; else delete process.send;
+    }
+  });
+
   it('[SYAU17] the whole public traffic opted in: a refused MFA recovery stores no account name', async () => {
     const audit = require('audit').default;
     const target = await freshUser('syaumfa');
