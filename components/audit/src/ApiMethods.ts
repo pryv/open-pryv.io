@@ -14,13 +14,14 @@ import * as oauthApps from './apiMethods/oauthApps.ts';
 import * as adminErasure from './apiMethods/adminErasure.ts';
 import * as managedStorage from './apiMethods/managedStorage.ts';
 import * as oauthSigningKeys from './apiMethods/oauthSigningKeys.ts';
+import * as adminTokens from './apiMethods/adminTokens.ts';
 
 /**
  * Areas that declare their method ids in their own file (apiMethods/), joined
  * into the three lists below: new ids of those areas go there, not here.
  */
 const AREAS: ReadonlyArray<{ all: readonly string[]; notAudited: readonly string[]; withoutUser: readonly string[] }> =
-  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, adminErasure, managedStorage, oauthSigningKeys];
+  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, adminErasure, managedStorage, oauthSigningKeys, adminTokens];
 
 const ALL_METHODS = [
   'getAccessInfo',

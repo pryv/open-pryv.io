@@ -19,7 +19,9 @@
 //   node bin/admin.js roles list
 //   node bin/admin.js roles grant <userId | username> --role <r> --scope <s> [--expires 30d] [--force]
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
-//   node bin/admin.js sessions revoke <userId | username>
+//   node bin/admin.js sessions revoke <userId | username>   # its script tokens too
+//   node bin/admin.js tokens list [--json]                  # the script tokens (AdminToken), never a secret
+//   node bin/admin.js tokens revoke <tokenId>
 //   node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
 //                                                # one access deleted as accesses.delete does, without the owner's token
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
@@ -137,6 +139,7 @@ require('@pryv/boiler').init({
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       case 'limits': status = await limitsReportCommand(ctx, args); break;
       case 'users': status = await usersListCommand(ctx, args); break;
+      case 'tokens': status = args.sub === 'revoke' ? await tokensRevokeCommand(ctx, args) : await tokensListCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     await exitOnceWritten(status);
@@ -754,7 +757,62 @@ async function sessionsCommand (ctx, a) {
     return 1;
   }
   await recordAct(ctx.config, 'sessions.revoked', { target: userId });
-  console.log('Every administrator session of ' + userId + ' opened until now is refused from its next request.');
+  console.log('Every administrator session of ' + userId + ' opened until now is refused from its next request, and every script token it holds minted until now.');
+  return 0;
+}
+
+/**
+ * `tokens list [--json]`: every script token of the platform (the rows are
+ * platform-wide) with its state as this core reads it (active, expired,
+ * revoked, holder-without-role); ids, names, holders, never a secret.
+ * Reads only, not recorded (as the route's list).
+ */
+async function tokensListCommand ({ db }, a) {
+  const { listTokens } = require('../components/business/src/admin/tokens.ts');
+  const list = await listTokens(db, Date.now());
+  if (a.json) {
+    process.stdout.write(JSON.stringify({ tokens: list }) + '\n');
+    return 0;
+  }
+  if (list.length === 0) {
+    console.log('No script token.');
+    return 0;
+  }
+  for (const t of list) {
+    console.log([t.id, t.state, JSON.stringify(t.name), 'holder ' + t.holder, t.permissions.join(','), 'expires ' + iso(t.expiresAt),
+      ...(t.revokedAt != null ? ['revoked ' + iso(t.revokedAt) + ' by ' + t.revokedBy] : [])].join('\t'));
+  }
+  return 0;
+}
+
+/**
+ * `tokens revoke <tokenId>`: a script token refused from its next request on
+ * every core (its row kept, marked revoked by `cli`); recorded in the
+ * platform trail (`admin.cli.token.revoked`: the id and the holder). A
+ * revoked token answers as such, unchanged.
+ */
+async function tokensRevokeCommand ({ config, db }, a) {
+  const { revokeToken, isTokenIdInput } = require('../components/business/src/admin/tokens.ts');
+  const id = String(a.target).toLowerCase();
+  if (!isTokenIdInput(id)) {
+    console.error('admin: a token id is 16 to 64 hex characters (the id of tokens list)');
+    return 2;
+  }
+  if (refusedUnrecorded(config, 'token.revoked')) return 1;
+  const done = await revokeToken(db, id, { now: Date.now(), by: 'cli' });
+  if (done.outcome === 'unknown') {
+    console.error('admin: no script token has the id ' + id);
+    return 1;
+  }
+  if (done.outcome === 'ambiguous') {
+    console.error('admin: ' + done.count + ' script tokens start with ' + id + ': give a longer prefix of the hash (17 to 64 hex characters)');
+    return 1;
+  }
+  const view = done.view;
+  await recordAct(config, 'token.revoked', { target: view.holder, tokenId: view.id, alreadyRevoked: done.outcome === 'already-revoked' ? 'true' : 'false' });
+  console.log(done.outcome === 'revoked'
+    ? 'Revoked: the script token ' + view.id + ' (' + JSON.stringify(view.name) + ', holder ' + view.holder + ') is refused from its next request on every core.'
+    : 'Already revoked at ' + iso(view.revokedAt) + ' by ' + view.revokedBy + ': the script token ' + view.id + ' is unchanged.');
   return 0;
 }
 
@@ -1355,7 +1413,7 @@ function removeSetupCodeFile () {
   }
 }
 
-/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts, adminAudit.ts and adminOps.ts). */
+/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts, adminAudit.ts, adminOps.ts and adminTokens.ts). */
 const ACT_METHOD_IDS = Object.freeze({
   'setup-code.replaced': 'admin.cli.setupCode.replaced',
   'setup.finished': 'admin.cli.setup.finished',
@@ -1370,6 +1428,7 @@ const ACT_METHOD_IDS = Object.freeze({
   'delegation.delegates-audited': 'admin.cli.delegation.delegatesAudited',
   'access.revoked': 'admin.cli.access.revoked',
   'users.listed': 'admin.cli.users.listed',
+  'token.revoked': 'admin.cli.token.revoked',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
   'trail.pruned': 'admin.platformTrail.pruned',
   'trail.accounts-pruned': 'admin.accountTrails.pruned'
@@ -1531,7 +1590,9 @@ function parseArgs (list) {
   if (out.command !== 'cmc' && out.maxHosts != null) throw new Error('--max-hosts is an option of cmc audit-peers');
   if (out.command !== 'cmc' && out.command !== 'delegation' && out.offline) throw new Error('--offline is an option of cmc audit-peers and delegation audit-delegates');
   if (out.command !== 'delegation' && out.apply) throw new Error('--apply is an option of delegation audit-delegates');
-  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation' && out.command !== 'audit' && out.command !== 'users') throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates, audit prune-users and users list');
+  if (out.json && !['limits', 'cmc', 'delegation', 'audit', 'users', 'tokens'].includes(out.command)) {
+    throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates, audit prune-users, users list and tokens list');
+  }
   if (out.command !== 'users' && (out.fields != null || out.csv)) throw new Error('--fields and --csv are options of users list');
   if (out.command !== 'audit' && (out.users.length > 0 || out.days != null || out.maxMinutes != null)) throw new Error('--user, --days and --max-minutes are options of audit prune-users');
   if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
@@ -1620,6 +1681,11 @@ function parseArgs (list) {
         if ((out.action === 'create' || out.action === 'delete') && rest.length === 1) { out.target = rest[0]; break; }
       }
       throw new Error('managed-storage status <username> | managed-storage root create <username> | managed-storage root delete <username>');
+    case 'tokens':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'list' && rest.length === 0) break;
+      if (out.sub === 'revoke' && rest.length === 1 && !out.json) { out.target = rest[0]; break; }
+      throw new Error('tokens list [--json] | tokens revoke <tokenId>');
     default:
       throw new Error('unknown command ' + JSON.stringify(out.command));
   }
@@ -1681,7 +1747,13 @@ function printUsage (stream) {
     '  node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]',
     '                                                remove grants; the last owner grant needs --force',
     '  node bin/admin.js sessions revoke <userId|username>',
-    '                                                refuse every administrator session opened until now',
+    '                                                refuse every administrator session opened until now,',
+    '                                                and every script token the account holds minted until now',
+    '  node bin/admin.js tokens list [--json]        every script token (AdminToken) of the platform with its',
+    '                                                state on this core: id, name, holder, permissions, expiry;',
+    '                                                never a secret (none is stored); --json: one object',
+    '  node bin/admin.js tokens revoke <tokenId>     refuse a script token from its next request on every core',
+    '                                                (the id of tokens list); recorded in the platform trail',
     '  node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]',
     '                                                delete one access of an account of this core without its',
     '                                                owner\'s token, as accesses.delete does: the accesses it',

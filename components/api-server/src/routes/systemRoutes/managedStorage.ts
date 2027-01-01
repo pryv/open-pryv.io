@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import type { SystemRouteEntry } from './common.ts';
+import { WITH_TOKEN } from './common.ts';
 
 /**
  * Route table entries of the managed store (platform-controlled per-account
@@ -13,11 +14,13 @@ import type { SystemRouteEntry } from './common.ts';
  * is a platform-only write (the data is per core: a core-scoped grant is
  * meaningful).
  *
- * Accounts: an account's status, its root access minted (or the existing one
- * answered) and deleted.
+ * Accounts: an account's status (also a script token's), its root access
+ * minted (or the existing one answered) and deleted. The root is never a
+ * script token's: it answers a data-plane credential, behind a recent second
+ * factor (over a shell: `bin/admin.js managed-storage root create`).
  */
 export const MANAGED_STORAGE_ACCOUNT_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
-  { method: 'GET', path: '/system/admin/managed-storage/accounts/:username', methodId: 'system.managedStorage.getAccount', rule: { auth: 'admin', permission: 'managedStorage:read' } },
+  { method: 'GET', path: '/system/admin/managed-storage/accounts/:username', methodId: 'system.managedStorage.getAccount', rule: { auth: 'admin', permission: 'managedStorage:read', accepts: WITH_TOKEN } },
   { method: 'POST', path: '/system/admin/managed-storage/accounts/:username/root', methodId: 'system.managedStorage.createRoot', rule: { auth: 'admin', permission: 'managedStorage:write' } },
   { method: 'DELETE', path: '/system/admin/managed-storage/accounts/:username/root', methodId: 'system.managedStorage.deleteRoot', rule: { auth: 'admin', permission: 'managedStorage:write' } }
 ] as SystemRouteEntry[]);

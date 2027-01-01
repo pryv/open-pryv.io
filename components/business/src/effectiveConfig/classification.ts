@@ -255,6 +255,9 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['admin.localPolicy.localGrants', P, c],
   // Absent by default; capability names and key lists under it.
   ['admin.lockdown.**', P, c],
+  // Each core decides whether it takes script tokens, and for how long at most.
+  ['admin.scriptTokens.accept', P, c],
+  ['admin.scriptTokens.maxTtlDays', P, c],
   ['adapterRoutes', P, p],
   ['adapterRoutes.*.upstream', U, c],
   ['adapterRoutes.*.paths', P, p],

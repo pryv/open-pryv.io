@@ -81,7 +81,11 @@ export const PERMISSIONS = Object.freeze([
   'bootstrap:issue',
   'managedStorage:read',
   'managedStorage:write',
-  'managedStorage:delete'
+  'managedStorage:delete',
+  // Script tokens (`Authorization: AdminToken ...`, tokens.ts): list them;
+  // mint and revoke them (owner only, platform-only, a recent second factor).
+  'adminTokens:read',
+  'adminTokens:write'
 ] as const);
 
 export type AdminPermission = typeof PERMISSIONS[number];
@@ -101,7 +105,9 @@ export const STEP_UP_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPe
   'users:delete',
   // a root access of an account's managed store; the purge of retained data
   'managedStorage:write',
-  'managedStorage:delete'
+  'managedStorage:delete',
+  // a script token minted or revoked by a session
+  'adminTokens:write'
 ]);
 
 /**
@@ -125,7 +131,9 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'cores:write',
   'cores:availability',
   'bootstrap:issue',
-  'delegation:write'
+  'delegation:write',
+  // Script tokens are platform-wide rows: a token is read on every core.
+  'adminTokens:write'
 ]);
 
 /**
@@ -145,8 +153,17 @@ export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<Admi
   'users:erase',
   'dns:zone',
   'config:security',
-  'coreConfig:security'
+  'coreConfig:security',
+  'adminTokens:write'
 ]);
+
+/**
+ * What a script token may carry (tokens.ts), closed in code, never widened by
+ * configuration: reads only, none of them a step-up, owner-only or
+ * platform-only permission (a unit test pins it). A route a token reaches also
+ * lists the kind `token` in its `accepts` (the route table, pinned by a test).
+ */
+export const TOKEN_PERMISSIONS: readonly AdminPermission[] = Object.freeze(['users:read', 'managedStorage:read'] as AdminPermission[]);
 
 /**
  * OAuth client and publisher permissions: given by grants at scope

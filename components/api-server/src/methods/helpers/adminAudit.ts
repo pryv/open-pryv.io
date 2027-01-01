@@ -100,10 +100,11 @@ for (const entry of SYSTEM_ROUTES) {
  * core: the first active grant of its row that gives it here (its scope
  * covers this core and this core's local policy accepts it), else this
  * core's local grant that gives it (`scope: core:<this core>`, `local: true`).
- * Null for the admin key, a setup session, a route without a permission.
+ * A script token: the same, from its holder's row. Null for the admin key, a
+ * setup session, a route without a permission.
  */
 export function grantGiving (subject: AdminSubject, permission: AdminPermission | undefined, config: ConfigReader = getConfigSync()): GrantStamp | null {
-  if (subject.kind !== 'session' || subject.role == null || permission == null) return null;
+  if ((subject.kind !== 'session' && subject.kind !== 'token') || subject.role == null || permission == null) return null;
   const now = Date.now();
   const core = coreContext(config);
   const policy = readLocalPolicy(config);
@@ -130,7 +131,14 @@ const AUDIT_ACCESS_IDS: Readonly<Record<string, string>> = Object.freeze({
   key: 'admin',
   session: 'admin-session',
   peer: 'core-peer',
-  setup: 'setup-session'
+  setup: 'setup-session',
+  token: 'admin-token'
+});
+
+/** `subject.via` of a record, by kind of subject (the kind itself otherwise). */
+const AUDIT_VIAS: Readonly<Record<string, string>> = Object.freeze({
+  key: 'admin-key',
+  token: 'admin-token'
 });
 
 /** Who acted, as recorded: the access id of the record and its `subject`. */
@@ -145,11 +153,14 @@ function attribution (kind: 'subject' | 'personal' | 'public', context: AdminAud
   if (kind !== 'public' && subject != null) {
     // Each kind named: a kind this table does not know is never recorded as another one.
     accessId = AUDIT_ACCESS_IDS[subject.kind] ?? 'admin-unknown';
-    record.via = subject.kind === 'key' ? 'admin-key' : subject.kind;
+    record.via = AUDIT_VIAS[subject.kind] ?? subject.kind;
     // A signed core-to-core call: the core it names (informative, the key is shared).
     if (subject.peerFrom != null) record.from = subject.peerFrom;
     if (subject.userId != null) record.userId = subject.userId;
     if (subject.sessionId != null) record.sessionId = subject.sessionId.slice(0, SESSION_ID_LENGTH);
+    // A script token: its id and its name (never the token nor its full hash).
+    if (subject.tokenId != null) record.tokenId = subject.tokenId;
+    if (subject.tokenName != null) record.tokenName = subject.tokenName;
     const grant = grantGiving(subject, methodId == null ? undefined : permissionOfMethod.get(methodId));
     if (grant != null) {
       record.role = grant.role;
@@ -226,16 +237,31 @@ function recordedTarget (context: AdminAuditContext): AdminTarget | undefined {
 }
 
 /**
+ * The account in whose own trail an act of `subject` is also recorded: the
+ * administrator of a session, the holder of a script token; none otherwise.
+ */
+function actingAccount (subject: AdminSubject | undefined): string | null {
+  if ((subject?.kind === 'session' || subject?.kind === 'token') && subject.userId != null) return subject.userId;
+  return null;
+}
+
+/** The `admin.act` row of the acting account's trail (a script token's id with it). */
+function actRow (subject: AdminSubject, methodId: string, target: AdminTarget | undefined): Record<string, unknown> {
+  return { methodId, ...(target != null ? { target } : {}), ...(subject.kind === 'token' && subject.tokenId != null ? { tokenId: subject.tokenId } : {}) };
+}
+
+/**
  * The method step (last of a chain) that writes the act in the acting
  * administrator's own trail (`admin.act`), when the subject is an
- * administrator session whose account is on this core. Best-effort.
+ * administrator session, or a script token, whose account is on this core.
+ * Best-effort.
  */
 export function inActorTrail () {
   return async function recordInActorTrail (context: AdminAuditContext, _params: unknown, _result: ResultBag, next: Next) {
     const subject = context.adminSubject;
-    if (subject?.kind === 'session' && subject.userId != null && context.methodId != null) {
-      const target = recordedTarget(context);
-      await auditAdminAct(subject.userId, 'admin.act', target == null ? { methodId: context.methodId } : { methodId: context.methodId, target });
+    const account = actingAccount(subject);
+    if (subject != null && account != null && context.methodId != null) {
+      await auditAdminAct(account, 'admin.act', actRow(subject, context.methodId, recordedTarget(context)));
     }
     next();
   };
@@ -319,8 +345,9 @@ export function adminRoute (opts: { recordRefusals?: boolean } = {}) {
         if (act.targetUserId != null && act.targetAction != null) {
           await auditAdminAct(act.targetUserId, act.targetAction, { methodId, subject, ...(act.diff != null ? { diff: act.diff } : {}) });
         }
-        if (context.adminSubject?.kind === 'session' && context.adminSubject.userId != null) {
-          await auditAdminAct(context.adminSubject.userId, 'admin.act', act.target == null ? { methodId } : { methodId, target: act.target });
+        const account = actingAccount(context.adminSubject);
+        if (context.adminSubject != null && account != null) {
+          await auditAdminAct(account, 'admin.act', actRow(context.adminSubject, methodId, act.target));
         }
       })().catch((err) => getLogger('system-admin').error(`administration audit records of "${methodId}" not written`, err));
     });

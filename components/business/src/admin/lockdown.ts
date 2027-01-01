@@ -90,8 +90,13 @@ export type Lockdown = {
 
 export const LOCKDOWN_STATES: readonly LockdownState[] = Object.freeze(['editable', 'readonly', 'hidden']);
 
-/** Capabilities lockdown never locks: setup, role management, claim codes. */
-export const NEVER_LOCKED_CAPABILITIES: ReadonlySet<string> = new Set(['setup', 'roles', 'claimCodes']);
+/**
+ * Capabilities lockdown never locks: setup, role management, claim codes, and
+ * script tokens (`adminTokens`: a copied lockdown profile must never block a
+ * revocation; a core that takes no script token says so with
+ * `admin.scriptTokens.accept`).
+ */
+export const NEVER_LOCKED_CAPABILITIES: ReadonlySet<string> = new Set(['setup', 'roles', 'claimCodes', 'adminTokens']);
 
 /**
  * Permissions `permissions.refused` may name: those that allow acts of their
@@ -152,7 +157,7 @@ export function parseLockdown (raw: unknown, schemaKeys: ReadonlySet<string> | n
             } else if (!(LOCKDOWN_STATES as readonly unknown[]).includes(state)) {
               problem(path, `must be one of: ${LOCKDOWN_STATES.join(', ')}`);
             } else if (state !== 'editable' && NEVER_LOCKED_CAPABILITIES.has(name)) {
-              problem(path, 'cannot be locked: setup, role management and claim codes stay reachable through the API ' +
+              problem(path, 'cannot be locked: setup, role management, claim codes and script tokens stay reachable through the API ' +
                 '(restrict them with auth.adminAccessKeyScope and administrator roles); remove the entry');
             } else if (state !== 'editable') {
               capabilities.set(name, state as 'readonly' | 'hidden');

@@ -46,7 +46,7 @@ export const ADMIN_ACT_METHODS: readonly string[] = Object.freeze(PLATFORM_TRAIL
  */
 export const PUBLIC_REFUSAL_METHODS: readonly string[] = Object.freeze(['system.setup.createSession', 'auth.delete', 'system.adminSession.create', 'system.roles.claim']);
 /** The subjects (`content.record.subject.via`) of an administrator. */
-export const ADMIN_SUBJECT_VIAS: readonly string[] = Object.freeze(['admin-key', 'session', 'setup']);
+export const ADMIN_SUBJECT_VIAS: readonly string[] = Object.freeze(['admin-key', 'session', 'setup', 'admin-token']);
 export const DEFAULT_PLATFORM_TRAIL_FILTER: FilterParam = Object.freeze({ methods: Object.freeze({ include: [ADMIN_ACTS], exclude: [] }) }) as FilterParam;
 
 class AuditFilter {

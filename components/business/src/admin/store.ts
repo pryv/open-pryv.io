@@ -20,6 +20,7 @@ import type { PlatformDB } from '../../../../storages/interfaces/platformStorage
  * | `setup/state`                       | platform KV        | none                 |
  * | `admin-role/<userId>`               | platform KV        | none                 |
  * | `admin-lockdown-hash/<coreId>`      | platform KV        | none (lockdownBoot.ts) |
+ * | `admin-token/<sha256(token)>`       | platform KV        | none: script tokens (tokens.ts), expiry in the row |
  * | `setup-code/<sha256(code)>`         | access state       | setup.codeTtlHours   |
  * | `setup-session/<sha256(token)>`     | access state       | 2 h                  |
  * | `admin-claim/<sha256(code)>`        | access state       | 15 min (max 24 h)    |
@@ -85,6 +86,7 @@ export const KEYS = Object.freeze({
   claimCodePrefix: 'admin-claim/',
   adminSessionPrefix: 'admin-session/',
   adminSessionEndedPrefix: 'admin-session-ended/',
+  adminTokenPrefix: 'admin-token/',
   setupAttemptsPrefix: 'setup-attempts/',
   claimAttemptsPrefix: 'admin-claim-attempts/'
 });

@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import type { SystemRouteEntry } from './systemRoutes/common.ts';
-import { PEER_OR_KEY, SESSION_ONLY, SETUP_ONLY, WITH_SETUP } from './systemRoutes/common.ts';
+import { PEER_OR_KEY, SESSION_ONLY, SETUP_ONLY, WITH_SETUP, WITH_TOKEN } from './systemRoutes/common.ts';
 import { ROLE_ROUTES } from './systemRoutes/roles.ts';
 import { AUDIT_ROUTES } from './systemRoutes/audit.ts';
 import { PLATFORM_CONFIG_ROUTES } from './systemRoutes/platformConfig.ts';
@@ -16,6 +16,7 @@ import { DNS_ROUTES } from './systemRoutes/dns.ts';
 import { ACCOUNT_ERASURE_ROUTES } from './systemRoutes/accountErasure.ts';
 import { MANAGED_STORAGE_ROUTES } from './systemRoutes/managedStorage.ts';
 import { OAUTH_SIGNING_KEYS_ROUTES } from './systemRoutes/oauthSigningKeys.ts';
+import { TOKEN_ROUTES } from './systemRoutes/tokens.ts';
 
 /**
  * Every route under `/system` and what it accepts: the permission an
@@ -27,12 +28,14 @@ import { OAUTH_SIGNING_KEYS_ROUTES } from './systemRoutes/oauthSigningKeys.ts';
  *
  * The table is the main list below followed by one list per area, each in
  * its own file under `systemRoutes/` (roles, audit, platform configuration,
- * OAuth review, invitations, observability, DNS records, account erasure, managed store, OpenID Connect signing keys). A route of an area
+ * OAuth review, invitations, observability, DNS records, account erasure, managed store, OpenID Connect signing keys,
+ * script tokens). A route of an area
  * goes in that area's list, never in this file. The matcher takes the first
  * entry that matches, in that order.
  *
  * Break-glass routes: core to core, setup code and checks, claim codes, role
- * listing and revocation, the cores list, the portal context, status. Core-to-core routes accept a signed call of another
+ * listing and revocation, the script tokens' list and revocation, the cores list, the portal context, status.
+ * Two reads accept a script token (`WITH_TOKEN`). Core-to-core routes accept a signed call of another
  * core (`cluster.peerKey`) or the admin key, and no session; with
  * `cluster.peerAuth: signed-only` the signed call only.
  */
@@ -45,7 +48,8 @@ const MAIN_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   { method: 'GET', path: '/system/user-info/:username', methodId: 'system.getUserInfo', rule: { auth: 'admin', permission: 'users:read' } },
   { method: 'DELETE', path: '/system/users/:username/mfa', methodId: 'system.deactivateMfa', rule: { auth: 'admin', permission: 'users:resetMfa' } },
   { method: 'GET', path: '/system/accesses/:accessId', methodId: 'system.getAccess', rule: { auth: 'admin', permission: 'users:read' } },
-  { method: 'GET', path: '/system/admin/users', methodId: 'system.listUsers', rule: { auth: 'admin', permission: 'users:read' } },
+  // Also a script token's (this core's accounts; multi-core: each core is called).
+  { method: 'GET', path: '/system/admin/users', methodId: 'system.listUsers', rule: { auth: 'admin', permission: 'users:read', accepts: WITH_TOKEN } },
   { method: 'POST', path: '/system/users/validate', methodId: 'system.users.validate', rule: { auth: 'admin', permission: 'users:write' } },
   { method: 'PUT', path: '/system/users', methodId: 'system.users.update', rule: { auth: 'admin', permission: 'users:write' } },
   { method: 'DELETE', path: '/system/users/:username', methodId: 'system.users.delete', rule: { auth: 'admin', permission: 'users:delete' } },
@@ -121,7 +125,8 @@ export const SYSTEM_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   ...DNS_ROUTES,
   ...ACCOUNT_ERASURE_ROUTES,
   ...MANAGED_STORAGE_ROUTES,
-  ...OAUTH_SIGNING_KEYS_ROUTES
+  ...OAUTH_SIGNING_KEYS_ROUTES,
+  ...TOKEN_ROUTES
 ]);
 
 type Compiled = { entry: SystemRouteEntry; segments: string[] };

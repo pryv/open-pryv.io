@@ -1223,6 +1223,9 @@ ${hasLockdown ? '# # The admin: block above already holds this core\'s lockdown:
 # #     acceptReplicatedGrants: true   # false: only localGrants count here
 # #     requireLocalScope: []          # permissions only localGrants give here
 # #     localGrants: []                # [{ userId, role }]
+# #   scriptTokens:  # this core only: script tokens (AdminToken), read-only credentials for scripts
+# #     accept: false                  # true: this core takes them (set it on every core a script calls)
+# #     maxTtlDays: 90                 # the longest lifetime this core takes (1 to 366)
 ${hasLockdown
   ? ''
   : `# #   lockdown:      # this core only: managed elsewhere, not editable through the API

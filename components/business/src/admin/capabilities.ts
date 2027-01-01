@@ -44,7 +44,9 @@ const CAPABILITIES: readonly CapabilityDef[] = Object.freeze([
   { name: 'oauthClients' },
   { name: 'publishers' },
   { name: 'bootstrap' },
-  { name: 'managedStorage', offered: (c) => c.get('managedStorage:active') === true }
+  { name: 'managedStorage', offered: (c) => c.get('managedStorage:active') === true },
+  // Script tokens: listed and revoked on every core; minted where `admin.scriptTokens.accept` is true.
+  { name: 'adminTokens' }
 ]);
 
 /** Every capability name this release knows. */

@@ -28,8 +28,9 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
  * `system.audit.get`: the platform trail of this core, the stored records of
  * the audited calls without an account of this core (administration acts),
  * most recent first. Filters: `fromTime` / `toTime` (seconds), `methodId`
- * (read by the storage), `subject` (an administrator's user id, `admin-key`,
- * `setup` or `cli`), `target` (a value the act names) and `targetUsername`
+ * (read by the storage), `subject` (an administrator's user id, a script
+ * token's holder included, `admin-key`, `setup`, `cli` or `admin-token`: every
+ * script token), `target` (a value the act names) and `targetUsername`
  * (an account name, matched by its keyed hash, never echoed; it needs
  * `users:read` besides the route's `audit:read`) applied before the page is
  * cut (`readPlatformTrail`); `hasMore` says whether matching records may
@@ -77,7 +78,7 @@ function actedBy (event: TrailEvent, subject: string): boolean {
   const s = event.content?.record?.subject;
   if (s == null) return false;
   if (s.userId === subject) return true;
-  return (subject === 'admin-key' || subject === 'setup' || subject === 'cli') && s.via === subject;
+  return (subject === 'admin-key' || subject === 'setup' || subject === 'cli' || subject === 'admin-token') && s.via === subject;
 }
 
 /** Whether the record names `target` as (one of the values of) the object of the act. */
@@ -264,6 +265,7 @@ type ExpiringState = {
 function readerOf (subject: AdminSubject | undefined): string {
   if (subject == null) return 'none';
   if ((subject.kind === 'session' || subject.kind === 'setup') && subject.sessionId != null) return subject.kind + ':' + subject.sessionId;
+  if (subject.kind === 'token' && subject.tokenId != null) return 'token:' + subject.tokenId;
   return subject.kind;
 }
 

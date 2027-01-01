@@ -7,7 +7,7 @@
 import { createRequire } from 'node:module';
 import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
-import type { AdminSubject } from 'middleware/src/adminAuth.ts';
+import type { AdminSubject, TokenRefusedInfo } from 'middleware/src/adminAuth.ts';
 import { withInProcessMail } from '../methods/helpers/mailing.ts';
 import { clientIp } from 'middleware/src/clientIp.ts';
 import * as coreJoinBudget from './coreJoinBudget.ts';
@@ -96,8 +96,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   const logger = getLogger('routes:system');
   /**
    * The gate of every /system/* route (middleware/src/adminAuth.ts): the admin
-   * key, an administrator session, a setup session or a signed core-to-core
-   * call, checked against the route's entry in system-permissions.ts; the
+   * key, an administrator session, a setup session, a signed core-to-core
+   * call or a script token, checked against the route's entry in system-permissions.ts; the
    * routes with their own credential (bootstrap ack, personal-token routes) or
    * none go through. Any refusal answers 404, except a session lacking a
    * recent second factor (403 `stepUp`). Then the lockdown
@@ -131,6 +131,18 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       const context = Object.assign(Object.create(Object.getPrototypeOf(req.context)), req.context,
         { adminSubject: subject, access: null, auditIntegrityPayload: undefined });
       await recordAdminAct(context, methodId, { target: { stepUp: true }, result: { status: 403, error: 'forbidden' } }, 'error');
+    },
+    // A known script token refused (404 whatever the reason): recorded with
+    // its id, the method id of the route it called and the reason, by its
+    // holder (never the token nor its hash).
+    onTokenRefused: async (req: PryvRequest, refusal: TokenRefusedInfo) => {
+      if (req.context == null) return;
+      const methodId = matchRoute(req.method, req.path)?.methodId ?? undefined;
+      const subject: AdminSubject = { kind: 'token', userId: refusal.holder, permissions: new Set(), denied: [], tokenId: refusal.tokenId, tokenName: refusal.tokenName };
+      const context = Object.assign(Object.create(Object.getPrototypeOf(req.context)), req.context,
+        { adminSubject: subject, access: null, auditIntegrityPayload: undefined });
+      await recordAdminAct(context, 'admin.token.refused',
+        { target: { tokenId: refusal.tokenId, ...(methodId != null ? { methodId } : {}) }, result: { status: 404, reason: refusal.reason } });
     }
   }), adminLockdown({ rule: ruleOf, config }),
   // Many /system routes answer without the API call dispatcher, which
@@ -1025,4 +1037,5 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   require('./system-admin-ops.ts').default(expressApp, app);
   require('./system-admin-erasure.ts').default(expressApp, app);
   require('./system-admin-managed-storage.ts').default(expressApp, app);
+  require('./system-admin-tokens.ts').default(expressApp, app);
 }

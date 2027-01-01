@@ -502,3 +502,139 @@ describe('[PRAU] /system gate: signed core-to-core calls', function () {
     assert.equal((await call(multi, HOLDS, signedFor(HOLDS))).err, undefined, 'core.url still is a destination');
   });
 });
+
+/**
+ * [ADTG] script tokens at the gate: the scheme, the admitted subject, each
+ * refusal of a known token reaching `onTokenRefused` with its reason (and a
+ * 404), an unknown value never reaching it, no CORS header.
+ */
+describe('[ADTG] script tokens at the /system gate', function () {
+  const { mintToken } = require('business/src/admin/tokens.ts');
+  const TOKEN_RULES = {
+    'GET /system/admin/users': { auth: 'admin', permission: 'users:read', accepts: ['key', 'session', 'token'] },
+    'GET /system/admin/managed-storage/accounts/x': { auth: 'admin', permission: 'managedStorage:read', accepts: ['key', 'session', 'token'] },
+    'GET /system/admin/roles': { auth: 'admin', permission: 'roles:read', breakGlass: true },
+    'POST /system/admin/claim-codes': { auth: 'admin', permission: 'claimCodes:mint', breakGlass: true, accepts: ['key', 'session', 'setup', 'token'] },
+    'GET /system/admin/session': { auth: 'admin', permission: null, accepts: ['session', 'token'] },
+    'GET /system/setup/status': { auth: 'public' }
+  };
+  let db, refusals, logged;
+
+  function tokenGate (values = {}) {
+    const config = configOf(Object.assign({ 'admin:scriptTokens:accept': true }, values));
+    return adminAuth({
+      rule: (m, p) => TOKEN_RULES[m + ' ' + p] ?? null,
+      config,
+      store: () => db,
+      onRefused: (_req, reason) => logged.push(reason),
+      onTokenRefused: (_req, info) => { refusals.push(info); }
+    });
+  }
+
+  async function mint (holder = 'adtg-holder', { role = 'auditor', scope = 'platform', permissions = ['users:read', 'managedStorage:read'], now = Date.now(), days = 30 } = {}) {
+    await grantRole(db, holder, { role, scope, grantedBy: 'test', via: 'grant', now: now - 1000 });
+    return await mintToken(db, { name: 'adtg job', holder, permissions, now, expiresAt: now + days * 24 * 3600 * 1000, createdBy: 'adtg-owner', createdOn: 'core-a' });
+  }
+
+  const get = (g, path, authorization, headers = {}) => run(g, { path, headers: Object.assign({ authorization }, headers) });
+
+  beforeEach(() => {
+    db = memoryStore();
+    refusals = [];
+    logged = [];
+  });
+
+  it('[ADTG1] the AdminToken scheme, case-insensitively; a raw value is another credential', () => {
+    assert.deepEqual(parseAdminAuthorization('AdminToken pryv-adm-abc'), { kind: 'token', token: 'pryv-adm-abc' });
+    assert.deepEqual(parseAdminAuthorization('admintoken   pryv-adm-abc  '), { kind: 'token', token: 'pryv-adm-abc' });
+    assert.equal(parseAdminAuthorization('AdminToken').kind, 'other');
+    assert.equal(parseAdminAuthorization('pryv-adm-abc').kind, 'other');
+    assert.equal(parseAdminAuthorization('Bearer pryv-adm-abc').kind, 'other');
+  });
+
+  it('[ADTG2] admitted on a route that accepts token, holding the listed permissions its holder has here; no session, no bearer kept', async () => {
+    const { token, view } = await mint();
+    const ok = await get(tokenGate(), '/system/admin/users', 'AdminToken ' + token);
+    assert.equal(ok.err, undefined, logged.join());
+    const s = ok.req.adminSubject;
+    assert.equal(s.kind, 'token');
+    assert.equal(s.userId, 'adtg-holder');
+    assert.equal(s.tokenId, view.id);
+    assert.equal(s.tokenName, 'adtg job');
+    assert.deepEqual([...s.permissions], ['users:read'], 'an auditor holds no managedStorage:read');
+    assert.equal(s.session, undefined);
+    assert.equal(s.token, undefined);
+    assert.ok(!JSON.stringify(s).includes(token.slice(9)), 'no bearer in the subject');
+    assert.equal(ok.req.context.adminSubject, s);
+    assert.deepEqual(refusals, []);
+  });
+
+  it('[ADTG3] every refusal of a known token: 404, onTokenRefused with its reason; an unknown value never reaches it', async () => {
+    const { token } = await mint();
+    const auth = 'AdminToken ' + token;
+    const cases = [
+      ['route (no token on it)', tokenGate(), '/system/admin/roles', {}, 'route'],
+      ['route (not in the table)', tokenGate(), '/system/nothing-here', {}, 'route'],
+      ['route (no permission)', tokenGate(), '/system/admin/session', {}, 'route'],
+      ['permission (not held here)', tokenGate(), '/system/admin/managed-storage/accounts/x', {}, 'permission'],
+      ['core-policy', tokenGate({ 'admin:scriptTokens:accept': false }), '/system/admin/users', {}, 'core-policy'],
+      ['core-policy (absent)', tokenGate({ 'admin:scriptTokens:accept': undefined }), '/system/admin/users', {}, 'core-policy'],
+      ['ttl-cap', tokenGate({ 'admin:scriptTokens:maxTtlDays': 10 }), '/system/admin/users', {}, 'ttl-cap'],
+      ['origin', tokenGate(), '/system/admin/users', { origin: 'https://core-a.example.org' }, 'origin']
+    ];
+    for (const [label, g, path, headers, reason] of cases) {
+      refusals.length = 0;
+      const r = await get(g, path, auth, headers);
+      assert.equal(r.err?.id, 'unknown-resource', label);
+      assert.equal(r.req.adminSubject, undefined, label);
+      assert.equal(refusals.length, 1, label);
+      assert.equal(refusals[0].reason, reason, label);
+      assert.equal(refusals[0].holder, 'adtg-holder', label);
+      assert.equal(refusals[0].tokenId.length, 16, label);
+      assert.equal(r.headers['access-control-allow-origin'], undefined, label + ': no CORS header');
+    }
+    // A step-up permission on a route that (wrongly) lists token: refused too.
+    const owner = await mint('adtg-owner-holder', { role: 'owner' });
+    refusals.length = 0;
+    const stepUp = await run(tokenGate(), { method: 'POST', path: '/system/admin/claim-codes', headers: { authorization: 'AdminToken ' + owner.token } });
+    assert.equal(stepUp.err?.id, 'unknown-resource');
+    assert.equal(refusals[0].reason, 'permission');
+    // Setup pending.
+    await claimFreshPending(db, { coreId: 'core-a', now: Date.now() });
+    refusals.length = 0;
+    assert.equal((await get(tokenGate(), '/system/admin/users', auth)).err?.id, 'unknown-resource');
+    assert.equal(refusals[0].reason, 'setup-pending');
+    // Unknown values: logged, never recorded.
+    refusals.length = 0;
+    logged.length = 0;
+    for (const value of ['pryv-adm-' + 'A'.repeat(43), 'pryv-adm-short', token.slice(9)]) {
+      assert.equal((await get(tokenGate(), '/system/admin/users', 'AdminToken ' + value)).err?.id, 'unknown-resource', value);
+    }
+    assert.deepEqual(refusals, []);
+    assert.deepEqual(logged, ['unknown script token', 'unknown script token', 'unknown script token']);
+  });
+
+  it('[ADTG4] expired, revoked, holder without grant: refused with the reason; a token is no admin session, nor a session a token', async () => {
+    const now = Date.now();
+    const { token, view } = await mint('adtg-holder', { now: now - 40 * 24 * 3600 * 1000, days: 30 });
+    const expired = await get(tokenGate(), '/system/admin/users', 'AdminToken ' + token);
+    assert.equal(expired.err?.id, 'unknown-resource');
+    assert.equal(refusals.pop().reason, 'expired');
+    const fresh = await mint('adtg-holder');
+    await require('business/src/admin/tokens.ts').revokeToken(db, fresh.view.id, { now, by: 'adtg-owner' });
+    assert.equal((await get(tokenGate(), '/system/admin/users', 'AdminToken ' + fresh.token)).err?.id, 'unknown-resource');
+    assert.equal(refusals.pop().reason, 'revoked');
+    const other = await mint('adtg-other');
+    await revokeRole(db, 'adtg-other', { now: Date.now(), force: true });
+    assert.equal((await get(tokenGate(), '/system/admin/users', 'AdminToken ' + other.token)).err?.id, 'unknown-resource');
+    assert.equal(refusals.pop().reason, 'holder');
+    // Sent as a session, it is none; a session token sent as AdminToken is no token.
+    const live = await mint('adtg-live');
+    assert.equal((await get(tokenGate(), '/system/admin/users', 'AdminSession ' + live.token)).err?.id, 'unknown-resource');
+    const session = await createAdminSession(db, { userId: 'adtg-live', homeCore: 'core-a', mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
+    assert.equal((await get(tokenGate(), '/system/admin/users', 'AdminToken ' + session.token)).err?.id, 'unknown-resource');
+    assert.equal((await get(tokenGate(), '/system/admin/users', live.token)).err?.id, 'unknown-resource', 'raw, without the scheme');
+    assert.deepEqual(refusals, [], 'none of these names a token');
+    assert.ok(view.id);
+  });
+});

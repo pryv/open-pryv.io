@@ -17,6 +17,7 @@ import { readLocalPolicy } from 'business/src/admin/localPolicy.ts';
 import { readSetupState } from 'business/src/admin/setupState.ts';
 import { readAdminConfig, portalUrl } from 'business/src/admin/config.ts';
 import { hashToken } from 'business/src/admin/codes.ts';
+import { resolveScriptToken } from 'business/src/admin/tokens.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'business/src/auth/peerSignature.ts';
 
@@ -36,7 +37,15 @@ import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'bu
  * - a signed core-to-core call (`Authorization: CorePeer ...`, see
  *   `business/src/auth/peerSignature.ts`), on the routes that accept `peer`:
  *   it holds that route's permission only. With `cluster.peerAuth:
- *   signed-only` the admin key is refused on those routes.
+ *   signed-only` the admin key is refused on those routes;
+ * - a script token (`Authorization: AdminToken pryv-adm-...`, see
+ *   `business/src/admin/tokens.ts`), on the routes that accept `token`, on a
+ *   core whose files set `admin.scriptTokens.accept: true`, once setup is
+ *   finished, never from a browser (a request with an `Origin` is refused and
+ *   gets no CORS header): it holds the permissions listed on it that the
+ *   allow-list keeps and its holder's grants give on this core. A step-up
+ *   permission is never reached. A known token refused here is recorded
+ *   (`onTokenRefused`, with the reason); an unknown value is logged only.
  * Some routes check their own credential (a personal token of the account, a
  * one-time join token) or need none: the gate lets them through.
  *
@@ -56,18 +65,21 @@ import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'bu
  * Admin-key calls and requests without `Origin` keep the API-wide behaviour.
  */
 
-export type AdminSubjectKind = 'key' | 'session' | 'setup' | 'peer';
+export type AdminSubjectKind = 'key' | 'session' | 'setup' | 'peer' | 'token';
 
 export type AdminSubject = {
   kind: AdminSubjectKind;
-  /** The administrator's account (admin session). */
+  /** The administrator's account (admin session), the holder's (script token). */
   userId?: string;
   permissions: ReadonlySet<AdminPermission>;
   /** Admin session: the permissions of its roles not held on this core, and why (empty for the other kinds). */
   denied: readonly DeniedPermission[];
-  /** Admin session: its row, its role row and its id (the token's SHA-256, for audit records; a setup session has the id too). */
+  /** Admin session: its row, its role row and its id (the token's SHA-256, for audit records; a setup session has the id too). Script token: its holder's role row. */
   session?: AdminSession;
   role?: RoleRow;
+  /** Script token: its id (16 hex characters of its hash) and its name. */
+  tokenId?: string;
+  tokenName?: string;
   sessionId?: string;
   setupSession?: SetupSession;
   /** Signed core-to-core call: the core id the caller names (informative, see peerSignature.ts). */
@@ -119,6 +131,12 @@ export type AdminAuthOptions = {
    * other refused administration acts. Must not throw.
    */
   onStepUpRefused?: (req: Request, subject: AdminSubject) => void | Promise<void>;
+  /**
+   * Called, and waited for, when a known script token is refused (the answer
+   * is 404 whatever the reason): the refusal is recorded with the token's id
+   * and the reason. Never for a value that names no token. Must not throw.
+   */
+  onTokenRefused?: (req: Request, refusal: TokenRefusedInfo) => void | Promise<void>;
   now?: () => number;
   /**
    * Further hosts a signed core-to-core call may name as its destination,
@@ -129,6 +147,17 @@ export type AdminAuthOptions = {
   peerHosts?: () => Iterable<string> | Promise<Iterable<string>>;
 };
 
+/**
+ * Why the gate refused a known script token: the route does not take one
+ * (`route`), it needs a permission the token does not hold here
+ * (`permission`), its holder holds no grant (`holder`), this core takes no
+ * script token (`core-policy`), it expired, was revoked or lives longer than
+ * this core's cap (`ttl-cap`), the request came with an `Origin` (`origin`),
+ * or setup is pending (`setup-pending`).
+ */
+export type TokenRefusalReason = 'route' | 'permission' | 'holder' | 'core-policy' | 'expired' | 'revoked' | 'ttl-cap' | 'origin' | 'setup-pending';
+export type TokenRefusedInfo = { tokenId: string; tokenName: string; holder: string; reason: TokenRefusalReason };
+
 type AdminRequest = Request & { adminSubject?: AdminSubject; context?: { adminSubject?: AdminSubject } };
 
 const ALL_PERMISSIONS: ReadonlySet<AdminPermission> = new Set(PERMISSIONS);
@@ -137,14 +166,21 @@ const DEFAULT_ACCEPTS: readonly AdminSubjectKind[] = ['key', 'session'];
 type Credential =
   | { kind: 'session'; token: string }
   | { kind: 'setup'; token: string }
+  | { kind: 'token'; token: string }
   | { kind: 'peer'; value: string }
   | { kind: 'other'; raw: unknown };
+
+const SCHEME_KINDS: Readonly<Record<string, 'session' | 'setup' | 'token'>> = Object.freeze({
+  adminsession: 'session',
+  setupsession: 'setup',
+  admintoken: 'token'
+});
 
 /** The credential an `Authorization` header carries (schemes compare case-insensitively). */
 export function parseAdminAuthorization (header: unknown): Credential {
   if (typeof header === 'string') {
-    const m = /^(AdminSession|SetupSession)\s+(\S+)\s*$/i.exec(header);
-    if (m != null) return { kind: m[1].toLowerCase() === 'adminsession' ? 'session' : 'setup', token: m[2] };
+    const m = /^(AdminSession|SetupSession|AdminToken)\s+(\S+)\s*$/i.exec(header);
+    if (m != null) return { kind: SCHEME_KINDS[m[1].toLowerCase()], token: m[2] };
     if (isPeerAuthorization(header)) return { kind: 'peer', value: header };
   }
   return { kind: 'other', raw: header };
@@ -265,6 +301,44 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
       if (req.context != null) req.context.adminSubject = subject;
       next();
     }
+    /**
+     * A script token: every refusal answers 404; one of a known token is
+     * recorded with its reason. It reaches only a route that accepts `token`
+     * and needs a permission (never a step-up one) the token holds here.
+     */
+    async function tokenGate (token: string, rule: AdminRouteRule | null): Promise<void> {
+      const store = opts.store();
+      const adminConfig = readAdminConfig(config);
+      const resolved = await resolveScriptToken(store, token, now(),
+        { core: coreContext(config), policy: readLocalPolicy(config), maxTtlMs: adminConfig.scriptTokens.maxTtlMs });
+      if (resolved == null) return refuse('unknown script token');
+      const known = resolved.ok
+        ? { tokenId: resolved.token.id, tokenName: resolved.token.name, holder: resolved.token.holder }
+        : { tokenId: resolved.id, tokenName: resolved.name, holder: resolved.holder };
+      async function refuseToken (reason: TokenRefusalReason): Promise<void> {
+        try {
+          await opts.onTokenRefused?.(req, { ...known, reason });
+        } catch {
+          // the refusal is answered whatever its record does
+        }
+        refuse('script token refused: ' + reason);
+      }
+      if (!adminConfig.scriptTokens.accept) return await refuseToken('core-policy');
+      if (req.headers.origin != null) return await refuseToken('origin');
+      if (!resolved.ok) return await refuseToken(resolved.reason);
+      if (rule == null || rule.auth !== 'admin' || !accepts(rule, 'token') || rule.permission == null) return await refuseToken('route');
+      if ((await readSetupState(store))?.state === 'pending') return await refuseToken('setup-pending');
+      if (STEP_UP_PERMISSIONS.has(rule.permission) || !resolved.token.permissions.has(rule.permission)) return await refuseToken('permission');
+      admit({
+        kind: 'token',
+        userId: resolved.token.holder,
+        permissions: resolved.token.permissions,
+        denied: [],
+        role: resolved.token.role,
+        tokenId: resolved.token.id,
+        tokenName: resolved.token.name
+      });
+    }
     try {
       const rule = opts.rule(req.method, req.path);
       const credential = parseAdminAuthorization(req.headers.authorization);
@@ -314,6 +388,9 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
           peerFrom: verdict.from
         });
       }
+
+      // A script token: never a browser call, so no origin rule and no CORS.
+      if (credential.kind === 'token') return await tokenGate(credential.token, rule);
 
       if (rule == null) return refuse('no such route');
       if (!isPortalOriginAllowed(config, req)) return refuse('origin not allowed');

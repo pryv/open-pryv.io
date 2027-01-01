@@ -84,7 +84,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly AdminPermission[]>
     'setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read',
     'config:write', 'coreConfig:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read',
     'mail:write', 'observability:read', 'observability:write', 'migrations:read', 'integrity:read', 'extId:read',
-    'extId:write', 'oauthClients:read', 'publishers:read'
+    'extId:write', 'oauthClients:read', 'publishers:read', 'adminTokens:read'
   ] as const),
   support: Object.freeze([
     'users:read', 'users:write', 'users:delete', 'users:resetMfa', 'invitations:read', 'invitations:write',
@@ -93,7 +93,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly AdminPermission[]>
   auditor: Object.freeze([
     'setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'config:read',
     'configEffective:read', 'certs:read', 'dns:read', 'mail:read', 'observability:read', 'migrations:read',
-    'integrity:read', 'audit:read', 'erasures:read', 'extId:read', 'oauthClients:read', 'publishers:read'
+    'integrity:read', 'audit:read', 'erasures:read', 'extId:read', 'oauthClients:read', 'publishers:read', 'adminTokens:read'
   ] as const),
   'app-reviewer': Object.freeze([
     'oauthClients:read', 'oauthClients:write', 'oauthClients:review', 'publishers:read', 'publishers:review'

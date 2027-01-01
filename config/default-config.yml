@@ -1759,6 +1759,15 @@ admin:
     acceptReplicatedGrants: true
     requireLocalScope: []
     localGrants: []
+  # PER-CORE: script tokens (`Authorization: AdminToken pryv-adm-...`), read-only credentials
+  # for scripts, minted by a platform owner from an administrator session. Off until a core
+  # sets `accept: true` (set it on every core a script calls). A token reaches GET
+  # /system/admin/users and GET /system/admin/managed-storage/accounts/:username only.
+  # `maxTtlDays` (1 to 366): the longest lifetime this core takes, whatever core minted it.
+  # Never in the platform store: each core's own file decides.
+  scriptTokens:
+    accept: false
+    maxTtlDays: 90
   # PER-CORE: administration managed elsewhere (a PaaS, GitOps, a front proxy), so not
   # editable through the API on this core. No block: everything editable.
   # lockdown:

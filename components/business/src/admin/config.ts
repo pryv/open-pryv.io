@@ -35,6 +35,8 @@ import { describeConfigStore } from '../platformConfig/localSwitch.ts';
  *   admin.session.requireMfa        PLATFORM-WIDE  administrators need MFA whenever the platform has it on (true)
  *   admin.localPolicy               PER-CORE       grants this core accepts (validated by localPolicy.ts)
  *   admin.lockdown                  PER-CORE       what this core locks (validated by lockdown.ts)
+ *   admin.scriptTokens.accept       PER-CORE       this core takes script tokens, `AdminToken` (false)
+ *   admin.scriptTokens.maxTtlDays   PER-CORE       longest lifetime of a script token this core takes (90, 1 to 366)
  *   platform.configStore            PER-CORE       this core's use of the platform store (validated by
  *                                                  ../platformConfig/localSwitch.ts)
  *
@@ -58,6 +60,7 @@ export type AdminConfig = {
   setup: { codeTtlMs: number; codeHash: string | null; printCode: boolean; registrationWhilePending: RegistrationWhilePending };
   adminAccessKeyScope: AdminKeyScope;
   session: { ttlMs: number; stepUpMs: number; requireMfa: boolean };
+  scriptTokens: { accept: boolean; maxTtlDays: number; maxTtlMs: number };
 };
 
 export type AdminConfigReport = { value: AdminConfig; problems: Array<{ message: string; path: string[] }>; warnings: string[] };
@@ -65,8 +68,8 @@ export type AdminConfigReport = { value: AdminConfig; problems: Array<{ message:
 export const ADMIN_KEY_SCOPES: readonly AdminKeyScope[] = ['full', 'break-glass'];
 export const REGISTRATION_WHILE_PENDING: readonly RegistrationWhilePending[] = ['closed', 'open'];
 
-const DEFAULTS = Object.freeze({ codeTtlHours: 24, ttlMinutes: 60, stepUpMinutes: 5 });
-const LIMITS = Object.freeze({ codeTtlHours: 24 * 30, ttlMinutes: 24 * 60, stepUpMinutes: 60 });
+const DEFAULTS = Object.freeze({ codeTtlHours: 24, ttlMinutes: 60, stepUpMinutes: 5, scriptTokenDays: 90 });
+const LIMITS = Object.freeze({ codeTtlHours: 24 * 30, ttlMinutes: 24 * 60, stepUpMinutes: 60, scriptTokenDays: 366 });
 
 function asBoolean (v: unknown, fallback: boolean): boolean | undefined {
   if (v == null) return fallback;
@@ -216,6 +219,15 @@ export function describeAdminConfig (config: ConfigReader): AdminConfigReport {
   const requireMfa = asBoolean(config.get('admin:session:requireMfa'), true);
   if (requireMfa == null) problem('admin.session.requireMfa', 'must be true or false');
 
+  // admin.scriptTokens.* (this core's files only: the platform store holds no such key)
+  const accept = asBoolean(config.get('admin:scriptTokens:accept'), false);
+  if (accept == null) problem('admin.scriptTokens.accept', 'must be true or false');
+  let tokenDays = asNumber(config.get('admin:scriptTokens:maxTtlDays'), DEFAULTS.scriptTokenDays);
+  if (tokenDays == null || !Number.isInteger(tokenDays) || tokenDays < 1 || tokenDays > LIMITS.scriptTokenDays) {
+    problem('admin.scriptTokens.maxTtlDays', `must be a whole number of days from 1 to ${LIMITS.scriptTokenDays}`);
+    tokenDays = DEFAULTS.scriptTokenDays;
+  }
+
   // admin.localPolicy, admin.lockdown, portal.customCapabilities,
   // platform.configStore: their own validators.
   const warnings: string[] = [];
@@ -237,7 +249,8 @@ export function describeAdminConfig (config: ConfigReader): AdminConfigReport {
       ttlMs: ttlMinutes * 60 * 1000,
       stepUpMs: stepUpMinutes * 60 * 1000,
       requireMfa: requireMfa ?? true
-    }
+    },
+    scriptTokens: { accept: accept ?? false, maxTtlDays: tokenDays, maxTtlMs: tokenDays * 24 * 3600 * 1000 }
   };
   return { value, problems, warnings };
 }

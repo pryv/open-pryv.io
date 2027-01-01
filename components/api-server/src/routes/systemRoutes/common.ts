@@ -25,3 +25,10 @@ export const SETUP_ONLY = ['setup'] as const;
 export const WITH_SETUP = ['key', 'session', 'setup'] as const;
 /** Core-to-core routes: a signed call of another core, or the admin key (refused with `cluster.peerAuth: signed-only`). */
 export const PEER_OR_KEY = ['peer', 'key'] as const;
+/**
+ * The reads a script token reaches (`Authorization: AdminToken ...`), besides
+ * the admin key and a session. Its route must need a permission of
+ * `TOKEN_PERMISSIONS` and be audited; a test pins the list of such routes, so
+ * that widening it is a reviewed change.
+ */
+export const WITH_TOKEN = ['key', 'session', 'token'] as const;

@@ -104,8 +104,8 @@ describe('[ADLK] admin lockdown', function () {
       assert.deepEqual(messages({ platformConfig: ['service.name'] }).length, 1);
     });
 
-    it('[LK04] setup, roles and claim codes cannot be locked: a problem, and never locked when read', function () {
-      assert.deepEqual([...NEVER_LOCKED_CAPABILITIES].sort(), ['claimCodes', 'roles', 'setup']);
+    it('[LK04] setup, roles, claim codes and script tokens cannot be locked: a problem, and never locked when read', function () {
+      assert.deepEqual([...NEVER_LOCKED_CAPABILITIES].sort(), ['adminTokens', 'claimCodes', 'roles', 'setup']);
       for (const name of NEVER_LOCKED_CAPABILITIES) {
         for (const state of ['readonly', 'hidden']) {
           const l = { capabilities: { [name]: state } };
