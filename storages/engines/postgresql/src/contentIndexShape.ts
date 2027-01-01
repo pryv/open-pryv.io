@@ -58,7 +58,11 @@ type IndexClause = 'value' | 'prefix' | 'prefixStart' | null;
 let declaredPaths: ReadonlySet<string> = new Set();
 /**
  * The declarations whose indexes the last reconciliation of this process left
- * valid, by (field, path): the `types` of each (empty for every type).
+ * valid, by (field, path): the `types` of each (empty for every type). This
+ * process's view at its last reconciliation: an index dropped or replaced
+ * afterwards by another process stays counted on until this one restarts; the
+ * count's time limit (`INDEXED_LOOKUP_COUNT_MS` in the events store) bounds
+ * what such a read costs.
  */
 let servedDeclarations: ReadonlyMap<string, ReadonlyArray<readonly string[]>> = new Map();
 /** Whether the database counts text in bytes (`SQL_ASCII`), as the last reconciliation saw it. */

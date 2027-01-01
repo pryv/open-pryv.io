@@ -470,17 +470,6 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     assert.strictEqual(counts(), 2, 'the OR-ed read is counted');
   });
 
-  it('[PGCQ17] prefixes of other length classes are counted apart: a short one most events match does not plan a long one', async function () {
-    const { own, counts, lastMain } = freshStore();
-    const lookup = (prefix) => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('prefix', prefix) }, { sortAscending: false });
-    assert.strictEqual((await lookup('imp-')).length, seededIds(hasKey).length);
-    assert.strictEqual(counts(), 1);
-    assert.doesNotMatch(lastMain(), /OFFSET 0\)/, 'most events match: the join');
-    assert.deepStrictEqual((await lookup(keyOf(userId, 10))).map((e) => e.id), ['pgcq-10']);
-    assert.strictEqual(counts(), 2, 'a prefix of another length class is counted');
-    assert.match(lastMain(), /OFFSET 0\)/, 'one match: per event');
-  });
-
   it('[PGCQ16] a declaration restricted by types serves reads of those types only; a path not yet served keeps the join', async function () {
     const TYPED = { field: 'clientData', path: 'n', types: ['cq/heavy'] };
     const lookup = (own, types) => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('eq', 10, ['n']), ...(types == null ? {} : { types }) }, { sortAscending: false });
@@ -496,6 +485,12 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
       assert.deepStrictEqual((await lookup(typed.own, ['cq/heavy'])).map((e) => e.id), ['pgcq-10']);
       assert.strictEqual(typed.counts(), 1);
       assert.match(typed.lastMain(), /OFFSET 0\)/, 'the declared types: per event');
+      // The typed declaration's index serves the count and the read.
+      const typedIndex = buildIndexStatements(TYPED)[0].name;
+      for (const statement of [typed.sent.find(({ sql }) => COUNTED.test(sql)), typed.sent.filter(({ sql }) => sql.startsWith('SELECT e.* ')).pop()]) {
+        const used = await indexesOf(statement);
+        assert.ok(used.includes(typedIndex + ' searching'), 'plan: ' + used);
+      }
       // Paths declared, the reconciliation not through yet: no index is counted on.
       setDeclaredPaths([{ field: 'clientData', segments: ['sourceKey'] }, { field: 'content', segments: null }, { field: 'clientData', segments: ['n'] }]);
       const early = freshStore();
@@ -505,5 +500,45 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     } finally {
       await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
     }
+  });
+
+  it('[PGCQ17] prefixes of other length classes are counted apart: a short one most events match does not plan a long one', async function () {
+    const { own, counts, lastMain } = freshStore();
+    const lookup = (prefix) => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('prefix', prefix) }, { sortAscending: false });
+    assert.strictEqual((await lookup('imp-')).length, seededIds(hasKey).length);
+    assert.strictEqual(counts(), 1);
+    assert.doesNotMatch(lastMain(), /OFFSET 0\)/, 'most events match: the join');
+    assert.deepStrictEqual((await lookup(keyOf(userId, 10))).map((e) => e.id), ['pgcq-10']);
+    assert.strictEqual(counts(), 2, 'a prefix of another length class is counted');
+    assert.match(lastMain(), /OFFSET 0\)/, 'one match: per event');
+  });
+
+  it('[PGCQ18] on the server, a count cut by its time limit leaves the transaction usable: the paged read is measured next, under the pool\'s limit', async function () {
+    const sent = [];
+    const limits = [];
+    const own = Object.create(userEvents);
+    own.init({
+      query: (sql, params) => { sent.push(sql); return db.query(sql, params); },
+      queryIterable: (sql, params, batch) => { sent.push(sql); return db.queryIterable(sql, params, batch); },
+      withTransaction: (fn) => db.withTransaction((client) => fn({
+        query: async (sql, params) => {
+          sent.push(sql);
+          // A count slower than its limit: cut by the server (57014).
+          const res = await client.query(COUNTED.test(sql) ? 'SELECT pg_sleep(0.5)' : sql, COUNTED.test(sql) ? [] : params);
+          if (sql.startsWith('ROLLBACK TO SAVEPOINT')) limits.push((await client.query('SHOW statement_timeout', [])).rows[0].statement_timeout);
+          return res;
+        }
+      }))
+    }, FILES, {}, () => {}, {});
+    const poolLimit = (await db.query('SHOW statement_timeout', [])).rows[0].statement_timeout;
+    const lookup = () => own.get(userId, { state: 'all', streams: [[{ any: ['cq'] }]], clientData: cd('in', [keyOf(userId, 10), keyOf(userId, 20)]) }, { sortAscending: false, skip: 0, limit: 20 });
+    assert.deepStrictEqual((await lookup()).map((e) => e.id), ['pgcq-20', 'pgcq-10']);
+    const counted = sent.findIndex((sql) => COUNTED.test(sql));
+    const sliced = sent.findIndex((sql) => sql.includes('AS sliced'));
+    assert.ok(counted >= 0 && sliced > counted, 'the slice is measured after the cut count: ' + sent.join(' | '));
+    assert.deepStrictEqual(limits, [poolLimit], 'the count\'s limit ends with the savepoint');
+    const probes = sent.length;
+    assert.deepStrictEqual((await lookup()).map((e) => e.id), ['pgcq-20', 'pgcq-10']);
+    assert.strictEqual(sent.length, probes + 1, 'the decision was kept (the probe did not fail): the read alone');
   });
 });

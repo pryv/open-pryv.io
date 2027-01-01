@@ -887,7 +887,9 @@ const probesLogger = _internals.lazyLogger('events-pg');
  * more than one). The shape of a `prefix` holds its length rounded up to a
  * power of two (a short prefix matches far more events than a long one);
  * `eq` values share one decision per path, so a path holding few distinct
- * values may be planned for another value's count for a minute. The decision is
+ * values may be planned for another value's count for a minute. A count cut by
+ * its time limit (a cold cache, say) is kept as "not few" for the minute too:
+ * that shape reads through the join until the next count. The decision is
  * advisory: a stale one only changes the speed of a read, never its result.
  */
 const STREAM_PLAN_CACHE_TTL_MS = 60_000;

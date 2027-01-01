@@ -22,10 +22,11 @@
   indexes with `type IN (...)` in their predicate). `setServedDeclarations`, called by the reconciler once the
   indexes are built or found valid (a declaration whose index another session is still building is left out);
   `setDeclaredPaths` empties it. The SQL compile (`indexClauseOf`) is unchanged.
-- Tests: `[PGCQ9]` to `[PGCQ16]` (engine: SQL shape, plan's link lookups, join parity, no slice, OR-ed lists,
+- Tests: `[PGCQ9]` to `[PGCQ18]` (engine: SQL shape, plan's link lookups, join parity, no slice, OR-ed lists,
   an unselective prefix planned as before, the managed-store tables, the cached count, a count cut by its
-  time limit or failing, the stream-query count in the key, a declaration restricted by `types` and a path
-  not yet served) and `[CQAS]` (API, both engines: an app access reading 230 of 240 streams, no `streams`
+  time limit or failing, the stream-query count in the key, a declaration restricted by `types` (its index
+  used by the count and the read) and a path not yet served, prefix length classes, and on the server a cut
+  count followed by the paged read's slice under the pool's time limit) and `[CQAS]` (API, both engines: an app access reading 230 of 240 streams, no `streams`
   parameter, `in` of 100 keys, `state: 'all'`, a prefix in a time window, OR-ed stream queries).
 
 ### Certificates: forced renewal in the background
