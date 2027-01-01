@@ -19,6 +19,7 @@ import { hostingsOf, placeHosting, DEFAULT_HOSTING } from 'business/src/admin/sc
 import { closedOf, closedInFiles, joined } from 'business/src/admin/coreAvailability.ts';
 import { coreUrls } from 'utils';
 import { noKnownAddress } from './helpers/homeCoreAnswer.ts';
+import { listUsers as listUsersOfCore, usersListQueryOf, UsersListParamError } from './helpers/usersList.ts';
 
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -60,9 +61,6 @@ const { getExternalIdsService } = require('business/src/external-ids/service.ts'
 const { APIError } = require('errors');
 
 const { platform } = require('platform') as { platform: Platform };
-
-/** Longest `search` of the users list (a username is at most 60 characters). */
-const USERNAME_SEARCH_MAX = 64;
 
 /** `data.id` of the 404 answered when no account holds an external id. */
 const UNKNOWN_EXTERNAL_ID = 'unknown-external-id';
@@ -259,51 +257,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   // Optional paging: `limit` (1 to LIST_USERS_MAX_LIMIT), `skip`, `search` (a
   // prefix of the username), over the usernames in order. Without any of
   // them, every user, in the index's order. `total`: the users matching
-  // `search` (all of them without it), before `skip` and `limit`.
-  const LIST_USERS_MAX_LIMIT = 1000;
+  // `search` (all of them without it), before `skip` and `limit`. The same
+  // listing as `bin/admin.js users list` (helpers/usersList.ts).
   systemAPI.register('system.listUsers',
     auditAs('subject'),
     async function listUsers (_context: MethodContext, params: { limit?: unknown, skip?: unknown, search?: unknown }, result: ResultBag, next: Next) {
-      const paged = params.limit != null || params.skip != null || params.search != null;
-      const limit = params.limit == null ? LIST_USERS_MAX_LIMIT : (params.limit === '' ? NaN : Number(params.limit));
-      if (!Number.isInteger(limit) || limit < 1 || limit > LIST_USERS_MAX_LIMIT) return next(errors.invalidParametersFormat(`\`limit\` must be a whole number from 1 to ${LIST_USERS_MAX_LIMIT}.`, { limit: params.limit }));
-      const skip = params.skip == null ? 0 : (params.skip === '' ? NaN : Number(params.skip));
-      if (!Number.isInteger(skip) || skip < 0) return next(errors.invalidParametersFormat('`skip` must be a whole number, 0 or more.', { skip: params.skip }));
-      if (params.search != null && (typeof params.search !== 'string' || params.search.length > USERNAME_SEARCH_MAX)) {
-        return next(errors.invalidParametersFormat(`\`search\` must be a text of at most ${USERNAME_SEARCH_MAX} characters.`, { search: params.search }));
+      let query;
+      try {
+        query = usersListQueryOf(params);
+      } catch (err) {
+        if (err instanceof UsersListParamError) return next(errors.invalidParametersFormat(err.message, err.data));
+        return next(errors.unexpectedError(err));
       }
       try {
-        const usersMap: Record<string, string> = await usersIndex.getAllByUsername();
-        let entries = Object.entries(usersMap);
-        if (paged) {
-          const prefix = typeof params.search === 'string' ? params.search.toLowerCase() : '';
-          entries = entries.filter(([username]) => username.toLowerCase().startsWith(prefix))
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        }
-        result.total = entries.length;
-        if (paged) entries = entries.slice(skip, skip + limit);
-        type ListedUser = { username: string; id: string; email: string; language: string; core?: string | null; [field: string]: unknown };
-        const users: ListedUser[] = [];
-        for (const [username, userId] of entries) {
-          const user = await usersRepository.getUserById(userId);
-          if (user == null) continue;
-          // The account fields the platform shows (`isShown` in the account-field
-          // schema: its custom fields, `storageUsed`, ...), never the hidden ones
-          // (`appId`, `invitationToken`, `referer`) nor the password.
-          const entry: ListedUser = {
-            ...user.getReadableAccount(),
-            username,
-            id: userId,
-            email: user.email,
-            language: user.language
-          };
-          // Multi-core: include which core hosts this user
-          if (!platform.isSingleCore) {
-            const coreId = await platform.getUserCore(username);
-            entry.core = coreId != null ? platform.coreIdToUrl(coreId) : null;
-          }
-          users.push(entry);
-        }
+        const { total, users } = await listUsersOfCore({ usersIndex, usersRepository, platform }, query);
+        result.total = total;
         result.users = users;
         next();
       } catch (err) {

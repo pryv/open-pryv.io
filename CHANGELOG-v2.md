@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+### Operator tool: `bin/admin.js users list`, the account list from a core's shell
+
+- New command `node bin/admin.js users list [--fields <name>,...] [--json | --csv]`: the accounts this core holds,
+  by username, with the fields `GET /system/admin/users` answers (the same listing). For the operator's scripts that
+  need the account list with its emails (an erasure replay, a mailing to the account holders) on a platform where
+  `auth.adminAccessKeyScope: break-glass` keeps the admin key off that route and no script can open an administrator
+  session: shell access to a core is the operator's credential, as for the other `bin/admin.js` commands. It lists
+  this core's accounts only (run it on each core of a multi-core platform; each entry then names the account's core,
+  `core`). Text: one line per account, fields separated by a tab (default `username`, `id`, `email`, `language`);
+  control characters, line separators and bidirectional overrides in a value show as `?`. `--csv`: a header line,
+  then one line per account; the same characters masked (tab, CR and LF kept, quoted), and a value a spreadsheet
+  would read as a formula (first character `=`, `+`, `-`, `@`, tab or CR) prefixed with `'` (a phone number `+41...`
+  reads `'+41...`): the values are the account holders' own text. `--json`: the route's answer `{ total, users }`,
+  the values as stored, the form for scripts; every field or those of `--fields` (`username`, `id`, `email`,
+  `language`, the account fields the platform shows, `core` on a multi-core platform; another name is refused,
+  exit 2). Read-only. Where the platform trail is kept, each run is recorded there (new method id
+  `admin.cli.users.listed`: the fields, the format and the number of accounts, never a name nor an email) before
+  anything is printed: run it as the server's OS user (`docker exec --user node ...`), as a run whose record cannot
+  be written is refused and prints nothing. `GET /system/admin/users` is unchanged.
+
+### Restore onto PostgreSQL: data holding a NUL character or a lone UTF-16 surrogate is refused before anything is written
+
+- `bin/backup.js --restore` now refuses, before anything is cleared or written, a backup holding a NUL character
+  (U+0000) or a lone UTF-16 surrogate where this core would write it to PostgreSQL: with PostgreSQL as the user
+  data engine, in a stream, access, profile item, webhook, event, or the account data; with the managed store on
+  PostgreSQL, in a managed stream or event of an account, and (restore of the whole backup) in the managed data
+  retained for erased accounts; with PostgreSQL as the platform store (`storages.platform.engine: postgresql`), in
+  the platform rows of the backup (unique and indexed account fields, external-id namespaces, DNS records) and in
+  an account's external ids and SSO bindings. Such text could be stored on SQLite before the API refused it at
+  input (a backup taken on a SQLite core, or exported from v1). PostgreSQL refuses a NUL everywhere and a lone
+  surrogate in JSON values, and stores U+FFFD in place of a lone surrogate in a text column (the row no longer
+  matching its integrity, a unique value aliased). The error names each account (or the retained data of an
+  erased account, or the platform rows), the collection and the item id, and where the text is (for example
+  `events: text PostgreSQL cannot store, in: <id> (a NUL character at content)`): at most 10 items per collection,
+  each with the first such text found in it; a warning is logged for every item. A restore of the whole backup
+  restores no account while one is refused. Before, the restore failed at the first such row with the database's
+  message alone (`unsupported Unicode escape sequence`, `invalid input syntax for type json`): that account was
+  cleared (with `--overwrite`, its previous data lost too), and a restore of several accounts stopped there, the
+  accounts before it restored and the ones after it not; retained managed data failed after every account was
+  restored, before the platform rows, external ids and aliases were written.
+- To restore such an account: on the core the backup was taken from, update the item with valid text (an update
+  with valid text is accepted: the stored value is not part of the call) or delete it, back the account up again
+  and restore that backup. Without that core (it is gone, or the backup is a v1 export): restore the backup on a
+  core whose storage is SQLite, update or delete the items there through the API, back up again and restore that
+  backup on PostgreSQL. A restore onto SQLite is unchanged (the values are stored as they are).
+- Not checked: the audit rows (with a PostgreSQL audit engine, the audit import of an account stops at the first
+  row holding such text, the rows after it not imported, with the warning `Audit import failed for user ...`, as
+  before), the series, and the backup's erasure-ledger rows (written by the cores, merged before the check).
+
 ### Certificates: a forced renewal answers at once
 
 - **BREAKING (`POST /system/admin/certs/force-renew`):** the route answers **`202`** as soon as the renewal is

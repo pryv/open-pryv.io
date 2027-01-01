@@ -280,7 +280,8 @@ when it stops midway, every step outside the database time limits of request han
   managed store routes, mail templates and the platform configuration. No non-interactive administrator credential
   exists: a session comes from an account's own sign-in. On a core's shell some of these acts have tools that need
   neither the key nor a session: `bin/erasures.js --replay`, `bin/admin.js managed-storage ...`,
-  `bin/admin.js roles grant`, `bin/mail.js`, `bin/platform-config.js`.
+  `bin/admin.js roles grant`, `bin/admin.js users list` (the account list with its fields, for scripts),
+  `bin/mail.js`, `bin/platform-config.js`.
 
   Outside `/system` the key no longer deletes accounts (`DELETE /users/:username`: the account's own token still
   can, when `user-account.delete` allows it) nor reaches `/reg/records` (use `bin/dns-records.js`) and the
@@ -318,6 +319,7 @@ node bin/admin.js managed-storage status <username>
 node bin/admin.js managed-storage root create <username>
 node bin/admin.js managed-storage root delete <username>
 node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]... [--json]
+node bin/admin.js users list [--fields <name>,...] [--json | --csv]
 ```
 
 `node bin/admin.js --help` describes each command. `--config <file>` layers a host-config file as for
@@ -328,6 +330,30 @@ another core is granted on its home core); replacing the last lasting owner gran
 [docs/managed-storage.md](managed-storage.md); `limits report` is read-only (what each account of this core holds
 against its quotas and size limits). In a container, run the tool as the server's user (`docker exec --user node
 <container> node bin/admin.js ...`): an act whose platform-trail record this process cannot write is refused.
+
+`users list` prints the accounts this core holds, by username, with the fields `GET /system/admin/users` answers
+(the same listing): for the operator's scripts (an erasure replay, a mailing to the account holders) on a platform
+where `auth.adminAccessKeyScope: break-glass` keeps the admin key off that route. It lists this core's accounts only:
+on a multi-core platform run it on each core (each entry then names the core the platform maps the account to,
+`core`). The values are the account holders' own text (an email, a custom field), so the two forms meant to be read
+by a person are made safe to read:
+- text: one line per account, the fields separated by a tab (by default `username`, `id`, `email`, `language`); an
+  absent value is an empty field, a value that is not text (`storageUsed`) is shown as JSON; the control characters
+  (C0 and C1), the line and paragraph separators and the bidirectional overrides and isolates show as `?`;
+- `--csv`: a header line, then one line per account, lines ending with LF; a value with a comma, a quote or a line
+  break is between double quotes; the control characters other than tab, CR and LF and the characters above show
+  as `?`; a value a spreadsheet would read as a formula (its first character `=`, `+`, `-`, `@`, a tab or a CR) is
+  prefixed with `'`, so a phone number `+41...` reads `'+41...` there;
+- `--json`: the route's answer `{ total, users }`, the values as stored, with every field or those of `--fields`:
+  the form for scripts.
+
+`--fields` takes `username`, `id`, `email`, `language`, the account fields the platform shows (its custom fields,
+`storageUsed`, ...) and `core` on a multi-core platform; any other name is refused (exit 2). It reads only, one
+account record after the other (and its core on a multi-core platform), as the route does without paging. Where the
+platform trail is kept, each run is recorded there (`admin.cli.users.listed`: the fields, the format and the number
+of accounts, never a name nor an email) before anything is printed, so run it as the server's user: a run whose
+record cannot be written prints nothing and exits 1. The output holds the accounts' emails: keep it out of shared
+logs.
 
 `accesses revoke` deletes one access of an account of the core it runs on, without the owner's token, as
 `accesses.delete` deletes it: the accesses it created go with it (listed in the output), and the deletion is
@@ -397,10 +423,11 @@ host than a loopback address.
 Each act (setup session, first administrator, finish, code replacement, session start, renewal, step-up and end,
 claim code minted, role claimed or revoked) is recorded with the audit's "without a user" path (the kind of
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
-administrator's own trail when the account is on the core. Reads are not audited. Each `bin/admin.js` act
+administrator's own trail when the account is on the core. Reads of these (setup state,
+roles, sessions) are not audited; the account list (`GET /system/admin/users`) is. Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
 access created or deleted, the platform trail exported or pruned, the consent counterparties audited, an access
-revoked) writes one line, never a code, to the tool's log and,
+revoked, the accounts listed) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
 (`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as

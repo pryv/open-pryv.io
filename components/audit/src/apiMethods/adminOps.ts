@@ -28,6 +28,10 @@
  * audit-delegates` (which checks the delegate of every active delegation
  * relationship of this core's accounts, and with --apply retires the
  * credentials of those whose delegate is gone): counts only, never a name.
+ * `admin.cli.users.listed`: a run of `bin/admin.js users list` (the accounts
+ * of this core with their fields, as `GET /system/admin/users` lists them,
+ * which is recorded too): the fields asked for, the output format and the
+ * number of accounts printed, never a name nor an email.
  * `admin.cli.access.revoked`: one access of an account revoked with
  * `bin/admin.js accesses revoke` (the account by id, the access id, its type
  * and the ids deleted with it, never a token nor a name).
@@ -65,6 +69,7 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.dnsRecords.delete',
   'admin.cli.cmc.peersAudited',
   'admin.cli.delegation.delegatesAudited',
+  'admin.cli.users.listed',
   'admin.cli.access.revoked',
   'admin.cli.keyRoot.change',
   'admin.cli.keys.envelopesRekeyed',

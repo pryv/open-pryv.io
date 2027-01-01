@@ -19,6 +19,44 @@ script already passed it. No format changes: every tag written was and is 16 byt
   bundle or backup frame with tag bytes removed is refused; the fixed-slice reader sees a shifted tag). The two test
   helpers that build GCM envelopes by hand pass the option too.
 
+### The account list shared by `system.listUsers` and `bin/admin.js users list`
+
+- `components/api-server/src/methods/helpers/usersList.ts` (new): `usersListQueryOf` (the route's parameters,
+  `UsersListParamError` for the 400), `listUsers` (the entries and `total`, dependencies injected) and
+  `listedFieldNames`; `system.listUsers` calls them (no change to its answer), and so does the new shell command,
+  so the two cannot drift. Audit method id `admin.cli.users.listed` in `audit/src/apiMethods/adminOps.ts`.
+
+### Tests: a fixture webhook gets a unique url (test only)
+
+`FixtureWebhook.fakeAttributes` (`components/test-helpers/src/databaseFixture.ts`) appends an id to its default url:
+two webhooks of one access with no url given (as in `[WH06]`) took a random domain name each, and when the two names
+were the same PostgreSQL refused the second (`idx_webhook_url`, unique per account, access and url), failing the
+suite's `before all` hook now and then.
+
+### Restore precheck: text PostgreSQL cannot store
+
+- `RestoreOrchestrator._importProblems` (`components/business/src/backup/RestoreOrchestrator.ts`) walks each item of
+  the collections it already reads (streams, accesses, profile, webhooks, events; managed streams and events; the
+  account data; external ids and SSO bindings) with `utils.loneSurrogates.inputProblem` (no depth bound), per
+  store: `_refusesUnstorableText` answers `{ base, managed, platform }` (`storages.base.engine`;
+  `storages.managed.engine`, else the base engine, while the managed store is active; `storages.platform.engine`
+  with a platform store), read once per run by `_precheckImports` and passed down. `_precheckImports` takes
+  `extra.platformRead` (both entry points: `_platformTextProblem` walks its `data`, `extIdNamespaces` and
+  `dnsRecords`, all rows of the backup for a whole restore) and `extra.managedRetained` (`restoreAllUsers`:
+  `_retainedTextProblems` walks each `readManagedRetained()` entry's record, streams and events, also for an id
+  the restore then skips). Each item found is listed as `<id> (a NUL character | a lone UTF-16 surrogate at
+  <path>)` and logged at warn; `shownId` keeps an id that is 1 to 64 printable ASCII characters as it is and
+  quotes any other with `JSON.stringify` (first 64 code units). `UNSTORABLE_TEXT_ADVICE` is added to
+  `PRECHECK_ADVICE` only when such text was found. Not covered: the audit rows, the series, the erasure-ledger
+  rows (merged before the precheck).
+- Tests: `[RSPC5]` (PostgreSQL: refused naming the event and the stream and where, the account left as it was),
+  `[RSPC6]` (SQLite: restored as it is, served by `events.get` / `streams.get`, updated with valid text, a NUL in the
+  update refused at input, trashed and deleted), `[RSPC7]` (PostgreSQL: a platform restore of two accounts restores
+  neither, names the refused one), `components/api-server/test/restore-precheck.test.js`; `[RSTX1]` to `[RSTX7]`
+  (engine-agnostic, stub reader: one problem per collection, the base / managed / platform split, an emoji is no
+  problem, the retained managed data and the platform rows, the 10-item bound and one warning per item, no text
+  advice without such text), `components/business/test/unit/backup/restore-precheck-text.test.js`.
+
 ### Certificates: forced renewal in the background
 
 - `components/business/src/acme/forceRenewJob.ts` (new): the master's side of the forced renewal. `start`
