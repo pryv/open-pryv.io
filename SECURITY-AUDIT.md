@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 51 (2026-12-30), covering releases 2.0.0-rc.40 to 2.0.0-rc.114.
+**Report revision:** 52 (2027-01-01), covering releases 2.0.0-rc.40 to 2.0.0-rc.115.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -84,7 +84,8 @@ one fixed in 2.0.0-rc.105, and a review of the plugins' internal streams, made i
 work on one rule for those streams on every read and write path, added the one fixed in 2.0.0-rc.110, and the work
 on starting a core while the platform store does not answer, and a write of a core's setting on a platform the
 maintainers operate, left without its platform-trail record, both in December 2026, added the two fixed in
-2.0.0-rc.113; they were
+2.0.0-rc.113, and a review of the identifiers a caller can compute in the consent plugin, made in December 2026,
+added the one fixed in 2.0.0-rc.115; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -96,7 +97,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 108 findings, each rated and described individually in
+The review and its follow-ups recorded 109 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -105,8 +106,8 @@ items reported through the public issue tracker or privately, are described but 
 | Critical | 6 | 0 | 0 |
 | High | 31 | 0 | 0 |
 | Medium | 55 | 0 | 0 |
-| Low | 16 | 0 | 0 |
-| **Total** | **108** | **0** | **0** |
+| Low | 17 | 0 | 0 |
+| **Total** | **109** | **0** | **0** |
 
 Five of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second steps of two others shipped: the 2.0.0-rc.51 backup finding in
@@ -196,6 +197,7 @@ its applicability is stated with it.
 | 2.0.0-rc.112 | 2026-12-23 | no new counted finding; seven fixes of 2.0.0-rc.111 from an implementer's review, reported privately and not counted (three rated Medium, one Low to Medium, three Low: relationship reach, the exchange of a shared access, clients bound to one account); `auth.keyRoot` mandatory; the TOTP secrets moved to a key of their own without loss, and a start refused on a changed TOTP key without its former value (hardening); a shared access limited at use time to its managing access (opt-in); dependency update (`axios`), six `domutils` advisories accepted (mail templates only); operator action: set `auth.keyRoot` on every core before upgrading, bind every account-bound registry client (`bin/oauth-client.js bind`) before upgrading, change neither the TOTP key nor the root in the restart that brings this release; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-23) |
 | 2.0.0-rc.113 | 2026-12-27 | 2 counted (1 Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; 1 Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user); a core restarted while the platform store does not answer may start on its signed boot cache (only with the mark of a checked start of the same release and unchanged key settings; key root checked once the store answers, stop on a mismatch; OAuth sessions and DPoP-bound accesses refused meanwhile), not counted; access usage counters count each call of a batch once; `--config` checked by the server and every `bin/` tool; operator action: run `bin/platform-config.js` as the server's user (`docker exec --user node` in the image); one start with the platform store up on this release before a core can start on its boot cache; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-28) |
 | 2.0.0-rc.114 | 2026-12-29 | no new counted finding; the join by certificate request with short-lived node certificates renewed by each core and `remove-core` (completes the 2.0.0-rc.43 Medium on join bundles; hardening, new administration surface reviewed before release: `POST /system/admin/cores/join` and `/cores/cert`); a supported rotation of the Let's Encrypt at-rest key (hardening); dependency update (rqlite 10.11.1); runtime update, not an audit finding: Node.js 24.24.0 for the Node.js security release of 2026-12-07 (four high-severity fixes in 24.22.3: an HTTP/2 file handle released during an in-flight read, the TLS `authorized` state kept across a renegotiation, bracketed IPv6 server identities, a prompt when parsing a public PEM key); node-forge 1.5.0 (a high advisory of `forge.http` the core does not use); a new method `cmc.reachId` (one 404 for every refusal, no access created) and the PostgreSQL stream filter changes (performance), not findings; operator action: on a multi-core platform upgrade the CA holder first and hand its CA directory to the server's user, a new core joins with a version 8 bundle on this release or later; rqlite one core at a time, leader last; pull the new image, or check out the tag and run `npm install` (no migration); on a native install upgrade Node.js to 24.24.0 and run `npm rebuild` | yes (2026-12-30) |
+| 2.0.0-rc.115 | 2026-12-31 | 1 Low: an access without read on a CMC scope could tell whether the account had a relationship with a given person on that scope (derived ids answered 403 or a duplicate-name refusal instead of not found); dependency update `ws` 8.23.4 (a denial of service through crafted WebSocket frames, reachable without credential through socket.io) and `js-yaml` 4.3.3 (not reachable); input holding a lone UTF-16 surrogate or a NUL refused with 400 (hardening); an opt-in retention of event deletion records (data-retention control); `new-core` refuses a platform store without the values a joining core boots with (operability); ACME account deactivation and certificate revocation after a key exposure, CAA account pins, key fingerprints on decoded bytes (tooling, hardening); PostgreSQL content indexes (performance); operator action: none beyond the upgrade for the counted fix; update promptly (`ws`); deployments that declare `storages.contentIndexes` rebuild their indexes once at start (remove the declaration before going back); clients of the CMC status codes and access names: the BREAKING notes of `CHANGELOG-v2.md`; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2027-01-01) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -663,8 +665,10 @@ defect, planned work, or accepted. Items accepted as they are, with the reason:
   `SINGLE-TO-MULTIPLE.md`, "If a bundle may have been exposed".
 - **Completed in 2.0.0-rc.114:** a bundle (version 8) carries neither the admin key nor a node key:
   the joining core generates its own key and joins by a certificate request authenticated by a
-  single-use token, node certificates live 30 days and each core renews its own, `revoke-token`
-  backs out a bundle not used yet and `remove-core` takes a core out (see 2.0.0-rc.114 below).
+  single-use token; the platform secrets come back sealed to that request, and a failed join leaves
+  no key and no secret on disk. Node certificates live 30 days and each core renews its own;
+  `revoke-token` backs out a bundle not used yet and `remove-core` takes a core out (see
+  2.0.0-rc.114 below).
 
 #### Core-to-core calls sent the admin key to unvalidated URLs
 
@@ -4944,6 +4948,81 @@ not findings.
 - **PostgreSQL stream filters** (performance, not findings): a cheaper stream-filter probe and per-event stream lists
   read as a hashed filter (changes to how the event queries run, issue 187 among them).
 
+### Fixed in 2.0.0-rc.115 (deployed)
+
+2.0.0-rc.115 fixes one counted finding (Low), found in December 2026 in a review of the identifiers a caller can
+compute in the consent plugin (relationship records, channel streams, relationship access names). It also updates
+`ws`, the WebSocket transport of socket.io, for a denial of service reachable without credential, refuses input that
+cannot be stored as valid text, and adds an opt-in retention of event deletion records. Its other changes are
+hardening, tooling and performance work, not findings.
+
+#### An access without read on a CMC scope could tell whether the account had a relationship on that scope
+
+- **Severity:** Low (counted). Confidentiality of the account's relationships (their existence only, no content);
+  precondition: a token of the account without read on the consent scope, and the identity of the counterparty
+  and the scope stream, from which the ids are computed.
+- **What could happen:** an access without read on a CMC scope could tell whether the account had a relationship
+  with a given person on that scope: from a 403 on the relationship record (its id is derived from the scope and
+  the counterparty), on the relationship's chat and collector streams (their ids are derived the same way; an
+  access holding `*` with a `none` entry on the scope was also answered differently for an absent one), or from a
+  duplicate-name refusal when creating an access under the relationship accesses' derived names; and an access
+  reading the whole store but kept out of the CMC namespace saw the deletion records of such ids.
+- **Affected:** to 2.0.0-rc.114: the relationship record from 2.0.0-rc.97 (when its id became derived); the channel
+  streams, the back-channel access name and the default data-grant name in every release this report covers; the
+  membership-grant name (`cmc-member:`) from 2.0.0-rc.53, when that form was introduced; the deletion records of such
+  ids from 2.0.0-rc.111, when OAuth sessions anchored out of the CMC namespace arrived (before, every access reading
+  the whole store could read the live record too, so its deletion told nothing more).
+- **What changed:** from 2.0.0-rc.115 every call naming such an id answers as for a missing event or stream, those
+  access names are refused through the API whatever exists, and the deletion records of such ids go only to an
+  access that can read where the plugin keeps the record (the personal access, or an access reading the whole store
+  that reads `:_cmc:apps`); the deletion records of the plugin's hidden ledgers and keys go to the personal access
+  only.
+- **Operator action:** none beyond the upgrade. Clients that name accesses in these shapes, read a 403 there as
+  "exists", or sync deletions with an app or shared token: see `CHANGELOG-v2.md`, "CMC: no existence answer for a
+  relationship the caller cannot read" (status codes and names, marked BREAKING).
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **`ws` 8.23.4** (dependency update, not counted): `ws` 8.23.1 is the WebSocket transport of the socket.io server,
+  which any client can open on a core that serves socket.io; GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 (high) let crafted WebSocket frames or compressed payloads exhaust the
+  server (denial of service). Operator action: update promptly (pull the new image, or check out the tag and run
+  `npm install`).
+- **`js-yaml` 4.3.3 and 3.15.3** (dependency update, not reachable): GHSA-2xrw-5p2q-h55j (high, resource consumption
+  on crafted YAML). The core parses YAML only from its own configuration files, a join bundle from its CA holder and
+  the operator's command-line tools; 3.15.3 is a development dependency.
+- **Input that cannot be stored as valid text** (hardening): a lone UTF-16 surrogate or a NUL character anywhere in
+  the parameters of a call, on every transport (HTTP, batch calls, socket.io, the HF series, the access-request,
+  `/reg/records` and `/system` routes, OAuth2), is refused with 400 before the method runs. Before, PostgreSQL
+  answered 500, and a text field was stored with U+FFFD in its place, so the stored event no longer matched its
+  `integrity`; SQLite stored such values as sent. A DPoP proof or client assertion whose `jti` held a lone surrogate
+  could not be replayed (the platform store recorded it with U+FFFD and refused the second use); such a `jti` is now
+  refused as invalid text. An answer of a consent counterparty holding such text is not used (an accept fails and
+  is retried; a delivery's answer is read as no body), and the platform store refuses a key holding a lone
+  surrogate. Operator action: none; values stored before on SQLite are still read, and a client that writes one back
+  gets 400.
+- **Event deletion records: an opt-in retention** (data-retention control, off by default):
+  `versioning.deletionRecords.retentionDays` removes the deletion records older than that many days, with the
+  event's earlier versions and the files a record still has attached, once a day on each core. A platform store row
+  can only lengthen it or turn it off (a shorter value is refused with 409); each pass that removed something is
+  recorded in the core's platform trail (`admin.eventDeletionRecords.pruned`, counts only). With the default 0
+  nothing changes.
+- **`bin/bootstrap.js new-core`** (operability, not a finding): refuses to issue a bundle, before it mints a join
+  token, when the platform store holds no row for a value a joining core's first boot requires, so such a core no
+  longer fails its first boot with its single-use token spent.
+- **Let's Encrypt after an exposure of the keys** (tooling and hardening, not counted): `bin/certificates.js
+  retire` deactivates the platform's ACME accounts and revokes the former certificates (reason `keyCompromise`,
+  signed with each certificate's own key), refusing a certificate still stored as live or served; `drop
+  --hostname` and `--account-only` remove one row; each act is recorded in the platform trail. The CAA guard of DNS
+  writes judges ACME account pins (RFC 8657 `accounturi`), and the fingerprints of `letsEncrypt.atRestKey`,
+  `letsEncrypt.atRestKeyPrevious` and `accountErasure.ledger.hmacKey` are computed on the decoded key bytes (a core
+  of an earlier release shows another fingerprint for the same key until every core is upgraded). Operator action:
+  after an exposure follow `SINGLE-TO-MULTIPLE.md`, "After an exposure".
+- **PostgreSQL content indexes** (performance, not findings): the paths declared in `storages.contentIndexes` get
+  indexes led by the account; an event with a large value at a declared path is written again (it failed with an
+  internal error). Deployments that declare paths rebuild their indexes once at the next start; remove the
+  declaration before going back to an earlier release.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -5191,3 +5270,4 @@ This report is updated with every release that carries a security fix:
 | 49 | 2026-12-23 | 2.0.0-rc.40 to 2.0.0-rc.112 | Adds 2.0.0-rc.112: fixes from an implementer's review of relationship reach, of the token exchange of a shared access and of clients bound to one account, all released in 2.0.0-rc.111 (reach is off by default). Three rated Medium: a reach access left in place after its expiry made every later request for the same application fail; the accepting core set no limit on the live reach accesses of one relationship (now 32 by default, held under concurrent requests); a client bound to one account was bound by the first account that consented (binding is now an operator act, and a former account's refresh tokens stop working after an unbind). One rated Low to Medium: a session obtained by exchanging a shared access kept reading a stream moved out of that access (a stream move or a final stream deletion now ends these sessions, including an exchange under way). Three rated Low: a client assertion, and a DPoP proof, could be presented again during the clock tolerance after their expiry; reach turned off while a reach access was being created left that access in place until its expiry; a reach access was recreated at every request when the grant held narrower entries below a stream asked by name. Counts: unchanged (106): reported privately by an implementer, described and not counted. Also `auth.keyRoot` mandatory, the TOTP secrets moved to a key of their own (hardening), use-time limit of shared accesses (opt-in), `axios` update, `domutils` advisories accepted. Deployed on the maintainers' platforms (2026-12-23). |
 | 50 | 2026-12-28 | 2.0.0-rc.40 to 2.0.0-rc.113 | Adds 2.0.0-rc.113: two counted findings (Medium: a server process that had never read the revoked OAuth clients accepted the tokens of a revoked or suspended client; Low: `bin/platform-config.js` wrote rows without their platform-trail record when run as another OS user), counts 108 (55 Medium, 16 Low); a start on the boot cache while the platform store does not answer (availability, not counted); access usage counters count each call of a batch once (they counted it twice); `--config` checked by the server and every `bin/` tool; configuration history masked at read; cluster credential warnings; section 3.3 updated. Deployed on the maintainers' platforms (2026-12-28). |
 | 51 | 2026-12-30 | 2.0.0-rc.40 to 2.0.0-rc.114 | Adds 2.0.0-rc.114: no new counted finding, counts unchanged (108); the join by certificate request ships (the second step of the 2.0.0-rc.43 join bundle finding, removed from section 5); a supported rotation of the Let's Encrypt at-rest key; rqlite 10.11.1; Node.js 24.24.0 runtime update and node-forge 1.5.0 (not counted); `cmc.reachId` and the PostgreSQL stream filters, not findings; Deployed on the maintainers' platforms (2026-12-30). |
+| 52 | 2027-01-01 | 2.0.0-rc.40 to 2.0.0-rc.115 | Adds 2.0.0-rc.115: one counted finding (Low: an access without read on a CMC scope could tell whether the account had a relationship with a given person on that scope (derived ids answered 403 or a duplicate-name refusal instead of not found)), counts 109 (17 Low); not counted: `ws` 8.23.4 (reachable denial of service, dependency update), `js-yaml`, the refusal of lone surrogates and NUL, the event deletion records retention, the `new-core` check, the ACME exposure tooling, content indexes; the 2.0.0-rc.43 join bundle finding's completion line reworded. Deployed on the maintainers' platforms (2027-01-01). |
