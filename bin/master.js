@@ -1163,33 +1163,30 @@ if (cluster.isPrimary) {
     // Admin force-renew IPC. The api-server route
     // POST /system/admin/certs/force-renew runs in a worker; it sends
     // `acme:force-renew` to the master, which holds the
-    // AcmeOrchestrator, and waits for `acme:force-renew:reply`. Non-
-    // renewer cores reply with ok:false so the route can return a 400.
+    // AcmeOrchestrator, and waits for `acme:force-renew:reply`. The master
+    // answers at once: ok:false for what is known before an issuance starts
+    // (no orchestrator, not the renewer core, another host name; the route
+    // answers 400), otherwise the renewal runs in the background (the route
+    // answers 202) and its outcome is logged and written to the platform store
+    // (`renewal` of GET /system/admin/certs, on every core). The answer waits
+    // for the start to be written, at most 3 s.
+    const { writeForcedRenewal } = require('business/src/acme/forcedRenewalState.ts');
+    const forceRenewJob = require('business/src/acme/forceRenewJob.ts').createForceRenewJob({
+      log,
+      core: String(config.get('core:id') ?? 'single'),
+      store: { write: (state) => writeForcedRenewal(require('../storages/index.ts').platformDB, state) }
+    });
     cluster.on('message', async (worker, msg) => {
       if (!msg || msg.type !== 'acme:force-renew') return;
-      const reply = { type: 'acme:force-renew:reply', requestId: msg.requestId };
+      let answer;
       try {
-        const acmeOrchestrator = acmeSwitch.current();
-        if (acmeOrchestrator == null) {
-          worker.send({ ...reply, ok: false, error: 'letsEncrypt orchestrator not running on this core' });
-          return;
-        }
-        if (!acmeOrchestrator.isRenewer) {
-          worker.send({ ...reply, ok: false, error: 'not the certRenewer core' });
-          return;
-        }
-        const result = await acmeOrchestrator.forceRenew(msg.hostname || undefined);
-        worker.send({
-          ...reply,
-          ok: true,
-          hostname: result.hostname,
-          issuedAt: result.issuedAt,
-          expiresAt: result.expiresAt
-        });
+        answer = forceRenewJob.start(acmeSwitch.current(), msg.hostname || undefined);
+        if (answer.ok) await forceRenewJob.recorded();
       } catch (err) {
-        log('[acme] force-renew failed: ' + err.message);
-        try { worker.send({ ...reply, ok: false, error: err.message }); } catch (_) {}
+        log('[acme] force-renew request failed: ' + (err?.message ?? String(err)));
+        answer = { ok: false, error: 'the forced renewal could not be started (see the certRenewer core log)' };
       }
+      try { worker.send({ type: 'acme:force-renew:reply', requestId: msg.requestId, ...answer }); } catch (_) {}
     });
 
     // --- Shutdown ---
@@ -1211,6 +1208,8 @@ if (cluster.isPrimary) {
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         masterPlatformConfig.stop();
         // Stop ACME orchestrator (clears intervals, releases :80; no reload hook after this)
+        // A forced renewal in progress: written as interrupted (at most 1 s, the services have 2 s).
+        await forceRenewJob.interrupted(1000);
         await masterAcme.stop();
         if (dnsServer) await dnsServer.stop();
         require('../components/platform/src/index.ts').platform.stopCoreUrlRefresh();

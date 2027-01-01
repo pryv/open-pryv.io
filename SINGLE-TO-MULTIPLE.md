@@ -581,7 +581,8 @@ in. Instead:
 5. Force the issuance with `POST /system/admin/certs/force-renew` on the `certRenewer` core, once the removal has
    returned (or restart that core); otherwise it issues within a minute when the removed row did not open there,
    else at its next daily check. Until then a core serves the certificate already on its disk; a core started without
-   one serves its placeholder certificate. When a CAA record pins the former account, this issuance fails: see
+   one serves its placeholder certificate. The route answers `202` at once; the outcome is in `renewal` of
+   `GET /system/admin/certs` (and the core's log). When a CAA record pins the former account, this issuance fails: see
    [Pinning issuance to the platform's ACME account](#pinning-issuance-to-the-platforms-acme-account-caa-accounturi).
 6. Check that **every core serves the new certificate**, for example on each core:
    `openssl s_client -connect <core-address>:443 -servername <hostname> </dev/null | openssl x509 -noout -serial -enddate`.
