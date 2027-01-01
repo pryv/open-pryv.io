@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Tests: a fixture webhook gets a unique url (test only)
+
+`FixtureWebhook.fakeAttributes` (`components/test-helpers/src/databaseFixture.ts`) appends an id to its default url:
+two webhooks of one access with no url given (as in `[WH06]`) took a random domain name each, and when the two names
+were the same PostgreSQL refused the second (`idx_webhook_url`, unique per account, access and url), failing the
+suite's `before all` hook now and then.
+
 ### Restore precheck: text PostgreSQL cannot store
 
 - `RestoreOrchestrator._importProblems` (`components/business/src/backup/RestoreOrchestrator.ts`) walks each item of
