@@ -8,7 +8,9 @@
   a read with an `eq`, `in` or `prefix` condition on a declared `content` / `clientData` path and a stream
   filter (an app access's readable streams included, when the call has no `streams`) now finds the events by
   the path's index, then checks each event's streams as a hashed filter on its few links, whenever fewer than
-  1,000 events match its other conditions. Before, the stream list entered the index search of each event
+  1,000 events match its other conditions (a count stopped at 1,000 and at 100 ms). For a path declared with
+  `types`, only reads of exact types among them take this path, the only reads its indexes serve. Before, the
+  stream list entered the index search of each event
   (PostgreSQL 17 and 18 prepare the whole list again for every event), or the read scanned every link of the
   listed streams. Measured on PostgreSQL 18.7, `events.get` with `in` of 100 keys through an app access reading
   236 streams (no `streams` parameter), 20,693 events of the type, `state: 'all'`, `limit: 1000`: the read

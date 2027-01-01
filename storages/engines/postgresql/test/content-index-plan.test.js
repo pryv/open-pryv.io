@@ -19,6 +19,7 @@ import * as helpers from '../../../test/helpers/index.js';
 import { DatabasePG } from '../src/DatabasePG.ts';
 import { userEvents, createUserEventsPG } from '../src/dataStore/localUserEventsPG.ts';
 import { reconcileContentIndexes, buildIndexStatements } from '../src/contentIndexReconciler.ts';
+import { setDeclaredPaths } from '../src/contentIndexShape.ts';
 import { validateAndNormalizeConditions, matchesConditions } from '../../../shared/contentQueryConditions.ts';
 import { FIXTURES, CONDITION_CATALOGUE } from '../../../test/fixtures/content-query-fixtures.js';
 
@@ -408,5 +409,101 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     assert.strictEqual(sent.length, 1, 'the read alone: ' + sent.join(' | '));
     assert.match(sent[0], /^SELECT e\.\* FROM other_events e /);
     assert.doesNotMatch(sent[0], /OFFSET 0\)/);
+  });
+
+  /** A store over its own handle (its own plan cache), and the statements it sends. */
+  function freshStore () {
+    const sent = [];
+    const own = Object.create(userEvents);
+    own.init(spyOn(sent), FILES, {}, () => {}, {});
+    const counts = () => sent.filter(({ sql }) => COUNTED.test(sql)).length;
+    const lastMain = () => sent.filter(({ sql }) => sql.startsWith('SELECT e.* ')).pop().sql;
+    return { own, sent, counts, lastMain };
+  }
+
+  it('[PGCQ13] the count\'s answer is kept: a second identical lookup sends no count', async function () {
+    const { own, counts, lastMain } = freshStore();
+    const lookup = () => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('in', [keyOf(userId, 10), keyOf(userId, 20)]) }, { sortAscending: false });
+    assert.deepStrictEqual((await lookup()).map((e) => e.id), ['pgcq-20', 'pgcq-10']);
+    assert.strictEqual(counts(), 1);
+    assert.match(lastMain(), /OFFSET 0\)/);
+    assert.deepStrictEqual((await lookup()).map((e) => e.id), ['pgcq-20', 'pgcq-10']);
+    assert.strictEqual(counts(), 1, 'no second count');
+    assert.match(lastMain(), /OFFSET 0\)/, 'the kept answer still checks per event');
+  });
+
+  it('[PGCQ14] a count cut by its time limit keeps the join and is kept; a count that fails otherwise is not kept', async function () {
+    for (const [code, kept] of [['57014', true], ['XX000', false]]) {
+      const sent = [];
+      const fake = {
+        query: async (sql) => { sent.push(sql); return { rows: [] }; },
+        queryIterable: async function * (sql) { sent.push(sql); },
+        withTransaction: (fn) => fn({
+          query: async (sql) => {
+            sent.push(sql);
+            if (COUNTED.test(sql)) throw Object.assign(new Error('canceling statement'), { code });
+            return { rows: [] };
+          }
+        })
+      };
+      const own = Object.create(userEvents);
+      own.init(fake, FILES, {}, () => {}, {});
+      const lookup = () => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('in', [keyOf(userId, 10)]) }, { sortAscending: false });
+      for (let i = 0; i < 2; i++) assert.deepStrictEqual(await lookup(), []);
+      const counts = sent.filter((sql) => COUNTED.test(sql)).length;
+      assert.strictEqual(counts, kept ? 1 : 2, `${code}: ${kept ? 'kept' : 'counted again'}`);
+      const mains = sent.filter((sql) => sql.startsWith('SELECT e.* '));
+      assert.strictEqual(mains.length, 2);
+      for (const sql of mains) assert.doesNotMatch(sql, /OFFSET 0\)/, code + ': the join');
+      assert.ok(sent.includes('ROLLBACK TO SAVEPOINT indexed_lookup_count'), code + ': back to the savepoint');
+      const limit = sent.indexOf('SET LOCAL statement_timeout = 100');
+      assert.ok(limit > sent.indexOf('SAVEPOINT indexed_lookup_count') && limit < sent.findIndex((sql) => COUNTED.test(sql)), code + ': the count has its time limit');
+    }
+  });
+
+  it('[PGCQ15] the same lists as one stream query or as two OR-ed ones are counted apart', async function () {
+    const { own, counts } = freshStore();
+    const conditions = { state: 'all', clientData: cd('in', [keyOf(userId, 10)]) };
+    await own.get(userId, { ...conditions, streams: [[{ any: ['cq'] }, { any: ['cq-two'] }]] }, { sortAscending: false });
+    assert.strictEqual(counts(), 1);
+    assert.deepStrictEqual((await own.get(userId, { ...conditions, streams: [[{ any: ['cq'] }], [{ any: ['cq-two'] }]] }, { sortAscending: false })).map((e) => e.id), ['pgcq-10']);
+    assert.strictEqual(counts(), 2, 'the OR-ed read is counted');
+  });
+
+  it('[PGCQ17] prefixes of other length classes are counted apart: a short one most events match does not plan a long one', async function () {
+    const { own, counts, lastMain } = freshStore();
+    const lookup = (prefix) => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('prefix', prefix) }, { sortAscending: false });
+    assert.strictEqual((await lookup('imp-')).length, seededIds(hasKey).length);
+    assert.strictEqual(counts(), 1);
+    assert.doesNotMatch(lastMain(), /OFFSET 0\)/, 'most events match: the join');
+    assert.deepStrictEqual((await lookup(keyOf(userId, 10))).map((e) => e.id), ['pgcq-10']);
+    assert.strictEqual(counts(), 2, 'a prefix of another length class is counted');
+    assert.match(lastMain(), /OFFSET 0\)/, 'one match: per event');
+  });
+
+  it('[PGCQ16] a declaration restricted by types serves reads of those types only; a path not yet served keeps the join', async function () {
+    const TYPED = { field: 'clientData', path: 'n', types: ['cq/heavy'] };
+    const lookup = (own, types) => own.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('eq', 10, ['n']), ...(types == null ? {} : { types }) }, { sortAscending: false });
+    try {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT, TYPED], noopLogger);
+      for (const types of [undefined, ['cq/*'], ['cq/heavy', 'cq/other']]) {
+        const { own, counts, lastMain } = freshStore();
+        assert.deepStrictEqual((await lookup(own, types)).map((e) => e.id), ['pgcq-10'], JSON.stringify(types));
+        assert.strictEqual(counts(), 0, JSON.stringify(types) + ': no count');
+        assert.doesNotMatch(lastMain(), /OFFSET 0\)/, JSON.stringify(types) + ': the join');
+      }
+      const typed = freshStore();
+      assert.deepStrictEqual((await lookup(typed.own, ['cq/heavy'])).map((e) => e.id), ['pgcq-10']);
+      assert.strictEqual(typed.counts(), 1);
+      assert.match(typed.lastMain(), /OFFSET 0\)/, 'the declared types: per event');
+      // Paths declared, the reconciliation not through yet: no index is counted on.
+      setDeclaredPaths([{ field: 'clientData', segments: ['sourceKey'] }, { field: 'content', segments: null }, { field: 'clientData', segments: ['n'] }]);
+      const early = freshStore();
+      assert.deepStrictEqual((await lookup(early.own, ['cq/heavy'])).map((e) => e.id), ['pgcq-10']);
+      assert.strictEqual(early.counts(), 0, 'not served yet: no count');
+      assert.doesNotMatch(early.lastMain(), /OFFSET 0\)/);
+    } finally {
+      await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
+    }
   });
 });

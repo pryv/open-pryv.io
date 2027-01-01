@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
-import { indexClauseOf, valueIndexPredicate, prefixIndexKey, prefixKeyStart } from '../contentIndexShape.ts';
+import { indexClauseOf, indexServes, valueIndexPredicate, prefixIndexKey, prefixKeyStart, serverLength } from '../contentIndexShape.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
@@ -850,20 +850,25 @@ const NO_PER_EVENT: ReadonlySet<string[]> = new Set();
  * reading the whole account cost before; the join would have read the list's
  * links only.
  *
- * A read with a content or clientData condition on a declared path (served by
- * its index, see `indexClauseOf`) is found by that index first, the stream
- * lists then checked for each event found. Written as a join, the list enters
- * the index search of each lookup, and PostgreSQL prepares the whole list again
- * for every event (0.3 to 2.5 ms each for a list of 236 streams on
- * PostgreSQL 18), or the plan reads every link of the lists. So such a read,
- * with or without a limit, whatever its stream queries, first counts the events
- * matching its other conditions, stopped at `INDEXED_LOOKUP_MAX`: below that,
- * every `any` list is checked per event (a few microseconds each) and the slice
- * is not measured; otherwise the read is planned as any other.
+ * A read with a content or clientData condition on a declared path that a
+ * valid index of the path serves for the read's types (see `indexServes`) is
+ * found by that index first, the stream lists then checked for each event
+ * found. Written as a join, the list enters the index search of each lookup,
+ * and PostgreSQL prepares the whole list again for every event (0.3 to 2.5 ms
+ * each for a list of 236 streams on PostgreSQL 18), or the plan reads every
+ * link of the lists. So such a read, with or without a limit, whatever its
+ * stream queries, first counts the events matching its other conditions,
+ * stopped at `INDEXED_LOOKUP_MAX` and at `INDEXED_LOOKUP_COUNT_MS`: below that
+ * number, every `any` list is checked per event (a few microseconds each) and
+ * the slice is not measured; otherwise (a count cut by its time limit
+ * included) the read is planned as any other.
  */
 const INDEXED_LOOKUP_MAX = 1000;
+const INDEXED_LOOKUP_COUNT_MS = 100;
 const PER_EVENT_MIN_LINKS = 1000;
 const PER_EVENT_SLICE = 1000;
+// The lists the slice measures; a read on a declared path with few matches
+// checks every list per event.
 const PER_EVENT_MAX_LISTS = 2;
 const PER_EVENT_MAX_COUNT_FACTOR = 10;
 const probesLogger = _internals.lazyLogger('events-pg');
@@ -877,8 +882,13 @@ const probesLogger = _internals.lazyLogger('events-pg');
  * and clientData conditions count by their shape, not their values, and
  * `skip + limit` is rounded up to a power of two (the probe then measures for
  * that page size; not for a read with a lower time bound, measured with its
- * exact page). The decision is advisory: a stale one only changes the speed of
- * a read, never its result.
+ * exact page). A read on a declared path keeps the answer of its count under
+ * the same key; the key also holds the number of stream queries (OR-ed when
+ * more than one). The shape of a `prefix` holds its length rounded up to a
+ * power of two (a short prefix matches far more events than a long one);
+ * `eq` values share one decision per path, so a path holding few distinct
+ * values may be planned for another value's count for a minute. The decision is
+ * advisory: a stale one only changes the speed of a read, never its result.
  */
 const STREAM_PLAN_CACHE_TTL_MS = 60_000;
 const STREAM_PLAN_CACHE_MAX = 1000;
@@ -890,9 +900,12 @@ const planCaches = new WeakMap<DbLike, Map<string, PlanCacheEntry>>();
 // stop the walk, so a decision measured for one of them must not serve another.
 const ROUNDED_TIME_BOUND = { type: 'lowerOrEqual', field: 'time' };
 
-/** Whether a query item is a content or clientData condition an index on a declared path serves. */
-function isIndexedLookup (item: LocalQueryItem): boolean {
-  return item.type === 'jsonCondition' && indexClauseOf(item.content as NormalizedCondition) != null;
+/**
+ * Whether a query item is a content or clientData condition a valid index on a
+ * declared path serves, for a read of `readTypes` (null: no type filter).
+ */
+function isIndexedLookup (item: LocalQueryItem, readTypes: readonly string[] | null): boolean {
+  return item.type === 'jsonCondition' && indexServes(item.content as NormalizedCondition, readTypes);
 }
 
 async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
@@ -903,7 +916,8 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   if (anyLists.length === 0) return NO_PER_EVENT;
   const otherConditions = localQuery.filter((item) => item !== streamsItem);
   // The declared paths' indexes are on the local store's table only.
-  const indexed = t.events === LOCAL_EVENT_TABLES.events && otherConditions.some(isIndexedLookup);
+  const readTypes = (otherConditions.find((item) => item.type === 'typesList')?.content as string[] | undefined) ?? null;
+  const indexed = t.events === LOCAL_EVENT_TABLES.events && otherConditions.some((item) => isIndexedLookup(item, readTypes));
   // Several stream queries are OR-ed, never turned into joins; a read without a limit keeps the join.
   const paged = localOptions.limit != null && groups.length === 1;
   if (!indexed && !paged) return NO_PER_EVENT;
@@ -961,8 +975,12 @@ async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, o
     const perEvent = await db.withTransaction(async (client) => {
       await client.query('SET LOCAL jit = off', []);
       const probeDb: DbLike = Object.assign(Object.create(db), {
-        query: (sql: string, params: unknown[]) => { probe.sql = sql; return client.query(sql, params); }
+        query: (sql: string, params: unknown[]) => {
+          if (!/^(SAVEPOINT|ROLLBACK TO|SET LOCAL) /.test(sql)) probe.sql = sql; // the statement logged is the measure
+          return client.query(sql, params);
+        }
       });
+      // Few matches: every list per event, those past PER_EVENT_MAX_LISTS too.
       if (indexed && await fewIndexedMatches(t, probeDb, userId, otherConditions)) return new Set(lists);
       if (wanted == null) return NO_PER_EVENT;
       return await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists.slice(0, PER_EVENT_MAX_LISTS));
@@ -979,14 +997,29 @@ async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, o
 /**
  * Whether fewer than `INDEXED_LOOKUP_MAX` events match the read's conditions
  * but its stream filter: those a read found through the declared path's index
- * checks one by one.
+ * checks one by one. Run in the probe's transaction, in a savepoint with a
+ * statement time limit of its own (`INDEXED_LOOKUP_COUNT_MS`): a count cut by
+ * it (the index not used, the key condition not the selective one) answers
+ * "not few", and the transaction goes on as before the savepoint (the limit
+ * with it). Any other error is the probe's.
  */
 async function fewIndexedMatches (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[]): Promise<boolean> {
   const params: unknown[] = [userId];
   const conditions = ['e.user_id = $1', 'e.deleted IS NULL', 'e.head_id IS NULL', ...conditionsOf(t, otherConditions, params)];
-  const res = await db.query(
-    `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t.events} e WHERE ${conditions.join(' AND ')} LIMIT ${INDEXED_LOOKUP_MAX}) m`, params);
-  return Number(res.rows[0]?.n ?? INDEXED_LOOKUP_MAX) < INDEXED_LOOKUP_MAX;
+  await db.query('SAVEPOINT indexed_lookup_count', []);
+  await db.query(`SET LOCAL statement_timeout = ${INDEXED_LOOKUP_COUNT_MS}`, []);
+  let n: number;
+  try {
+    const res = await db.query(
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t.events} e WHERE ${conditions.join(' AND ')} LIMIT ${INDEXED_LOOKUP_MAX}) m`, params);
+    n = Number(res.rows[0]?.n ?? INDEXED_LOOKUP_MAX);
+  } catch (err) {
+    await db.query('ROLLBACK TO SAVEPOINT indexed_lookup_count', []);
+    if ((err as { code?: string })?.code === '57014') return false;
+    throw err;
+  }
+  await db.query('ROLLBACK TO SAVEPOINT indexed_lookup_count', []); // the time limit ends with the count
+  return n < INDEXED_LOOKUP_MAX;
 }
 
 /** The smallest power of two at least `n` (and at least 1). */
@@ -1012,7 +1045,8 @@ function planCacheKey (t: EventTables, userId: string, direction: string, wanted
       const values = Array.isArray(condition.value)
         ? pageBucket(condition.value.length)
         : condition.op === 'exists' ? condition.value : null;
-      return { type: item.type, field: condition.field, path: condition.path, op: condition.op, values, indexClause: indexClauseOf(condition) };
+      const length = condition.op === 'prefix' ? pageBucket(serverLength(condition.value as string)) : null;
+      return { type: item.type, field: condition.field, path: condition.path, op: condition.op, values, length, indexClause: indexClauseOf(condition) };
     }
     const content = item.content as { field?: string, value?: unknown } | null;
     if (content != null && typeof content.value === 'number' && item.type === ROUNDED_TIME_BOUND.type && content.field === ROUNDED_TIME_BOUND.field) {
