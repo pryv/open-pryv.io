@@ -28,7 +28,7 @@ import { keyRootChangeDeclared, keyRootChangeWriteMessage, KEY_ROOT_CHANGE_WRITE
 import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { forceParam } from './helpers/platformConfigShared.ts';
 import { KEY_ROOT_UNSET_MESSAGE } from 'business/src/platformConfig/secrets.ts';
-import { holdsPlatformPermission } from './helpers/ownerGate.ts';
+import { holdsPlatformPermission, isKeyLike } from './helpers/ownerGate.ts';
 import { APIError, factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
 import { getPlatform } from 'platform';
@@ -136,7 +136,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /** An administrator session without a recent second factor (the admin key and the setup session have none to give). */
   function stepUpMissing (subject: AdminSubject | undefined): boolean {
-    if (subject?.kind !== 'session') return false;
+    if (subject == null || isKeyLike(subject) || subject.kind === 'peer') return false;
+    // Any other kind than a session cannot prove a second factor.
+    if (subject.kind !== 'session') return true;
     // The gate always sets the session row of a session subject: without it, refuse.
     if (subject.session == null) return true;
     return !isStepUpFresh(subject.session, Date.now(), readAdminConfig(config).session.stepUpMs);

@@ -12,8 +12,8 @@ import { ledgerKey, listErasureRecords, lookupErasureRecords, otherKeyRecordCoun
 import { buildEffectiveConfig, scopesFromStores } from 'business/src/effectiveConfig/index.ts';
 import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFingerprints.ts';
 import { sharedSecretsKeyCores } from 'business/src/platformConfig/secrets.ts';
-import { permissionsOf } from 'business/src/admin/roles.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
+import { holdsPlatformPermission, isKeyLike } from './helpers/ownerGate.ts';
 import { filesReport } from 'business/src/platformConfig/filesReport.ts';
 import { hostingsOf, placeHosting, DEFAULT_HOSTING } from 'business/src/admin/scopes.ts';
 import { closedOf, closedInFiles, joined } from 'business/src/admin/coreAvailability.ts';
@@ -159,10 +159,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (entry == null) {
         return next(errors.unknownResource('access', params.accessId));
       }
-      // The index is platform-wide; an administrator session reads the
-      // accesses of this core's accounts only (its grant may cover this core
-      // alone). The admin key keeps the platform-wide read.
-      if ((context as { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session' && !platform.isSingleCore) {
+      // The index is platform-wide; an administrator session (any subject but
+      // the admin key and the setup session) reads the accesses of this core's
+      // accounts only (its grant may cover this core alone). The admin key
+      // keeps the platform-wide read.
+      if (!isKeyLike((context as { adminSubject?: AdminSubject }).adminSubject) && !platform.isSingleCore) {
         const stored = entry.usernameToken ?? entry.username;
         const holderCore = typeof stored === 'string' ? await platform.getUserCoreByPreHashedUsername(stored) : null;
         if (holderCore !== platform.coreId) return next(errors.unknownResource('access', params.accessId));
@@ -305,10 +306,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * so only the owner's drift view gets them.
    */
   function holdsConfigSecurity (context: MethodContext): boolean {
-    const subject = (context as { adminSubject?: AdminSubject }).adminSubject;
-    if (subject == null || !subject.permissions.has('config:security')) return false;
-    if (subject.kind === 'session' && !permissionsOf(subject.role ?? null, Date.now()).has('config:security')) return false;
-    return true;
+    return holdsPlatformPermission((context as { adminSubject?: AdminSubject }).adminSubject, 'config:security');
   }
 
   systemAPI.register('system.listCores',
@@ -473,7 +471,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       return noKnownAddress('the core answering this administrator call (got ' + JSON.stringify(coreUrl) + ')',
         'The core that answers this request has no known address: retry later.');
     }
-    if ((context as { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session') {
+    // No redirect but for the admin key and the setup session (a browser
+    // drops its header on it; another credential is not sent elsewhere).
+    if (!isKeyLike((context as { adminSubject?: AdminSubject }).adminSubject)) {
       return errors.invalidOperation(message, { homeCoreUrl: usable });
     }
     result.redirect = usable;

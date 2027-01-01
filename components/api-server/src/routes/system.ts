@@ -25,7 +25,7 @@ const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { validateMailTemplate } = require('mail/src/templateValidator.ts');
 const { effectiveTemplates } = require('mail/src/templateSet.ts');
 const { mailTemplateRules, sensitiveMailTypes } = require('business/src/emails/sensitiveTemplates.ts');
-const { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } = require('../methods/helpers/ownerGate.ts');
+const { holdsPlatformPermission, isStepUpMissing, isKeyLike, STEP_UP_MESSAGE } = require('../methods/helpers/ownerGate.ts');
 const { USERNAME_REGEXP_STR, USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } = require('../schema/helpers.ts');
 const USERNAME_RE = new RegExp(USERNAME_REGEXP_STR);
 const { adminRoute, digestOf, setAuditDetails, recordAdminAct } = require('../methods/helpers/adminAudit.ts');
@@ -70,9 +70,13 @@ function adminSubjectOf (req: PryvRequest): AdminSubject | undefined {
   return (req as PryvRequest & { adminSubject?: AdminSubject }).adminSubject;
 }
 
-/** Whether the /system gate authenticated an administrator session (not the admin key, not a setup session). */
-function isAdminSession (req: PryvRequest): boolean {
-  return adminSubjectOf(req)?.kind === 'session';
+/**
+ * Whether the caller acts on this core's accounts only: any subject but the
+ * admin key and a setup session (an administrator session, whose grant may
+ * cover this core alone, and any other kind).
+ */
+function isLimitedToThisCore (req: PryvRequest): boolean {
+  return !isKeyLike(adminSubjectOf(req));
 }
 
 /** The account an act changed, when it is on this core: the act is also recorded in its own trail. */
@@ -701,7 +705,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
 
       // An administrator session reserves names for this core only (its grant
       // may cover this core alone); the admin key may name any core.
-      if (isAdminSession(req) && req.body.core != null && req.body.core !== platform.coreId) {
+      if (isLimitedToThisCore(req) && req.body.core != null && req.body.core !== platform.coreId) {
         return res.status(400).json({ reservation: false, error: { id: 'invalid-parameters-format', message: 'an administrator session reserves a username for this core only: leave `core` out or name this core' } });
       }
 
@@ -832,7 +836,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       // An administrator session changes the platform rows of this core's
       // accounts only (its grant may cover this core alone); the admin key
       // keeps the platform-wide write.
-      if (isAdminSession(req)) {
+      if (isLimitedToThisCore(req)) {
         const { getUsersRepository } = require('business/src/users/index.ts');
         if (typeof username !== 'string' || !await (await getUsersRepository()).usernameExists(username)) {
           return next(errors.unknownResource('user', typeof username === 'string' ? username : undefined));

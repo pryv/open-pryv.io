@@ -125,6 +125,14 @@ export function grantGiving (subject: AdminSubject, permission: AdminPermission 
   return null;
 }
 
+/** The audit access id of an act, by kind of subject. */
+const AUDIT_ACCESS_IDS: Readonly<Record<string, string>> = Object.freeze({
+  key: 'admin',
+  session: 'admin-session',
+  peer: 'core-peer',
+  setup: 'setup-session'
+});
+
 /** Who acted, as recorded: the access id of the record and its `subject`. */
 function attribution (kind: 'subject' | 'personal' | 'public', context: AdminAuditContext, methodId: string | undefined): { accessId: string; subject: Record<string, unknown> } {
   const subject = context.adminSubject;
@@ -135,7 +143,8 @@ function attribution (kind: 'subject' | 'personal' | 'public', context: AdminAud
     record.userId = context.adminPersonal.userId;
   }
   if (kind !== 'public' && subject != null) {
-    accessId = subject.kind === 'key' ? 'admin' : subject.kind === 'session' ? 'admin-session' : subject.kind === 'peer' ? 'core-peer' : 'setup-session';
+    // Each kind named: a kind this table does not know is never recorded as another one.
+    accessId = AUDIT_ACCESS_IDS[subject.kind] ?? 'admin-unknown';
     record.via = subject.kind === 'key' ? 'admin-key' : subject.kind;
     // A signed core-to-core call: the core it names (informative, the key is shared).
     if (subject.peerFrom != null) record.from = subject.peerFrom;
@@ -392,7 +401,10 @@ export function digestOf (text: string): { length: number; sha256: string } {
 export function actorOf (subject: AdminSubject | undefined): string {
   if (subject?.kind === 'session' && subject.userId != null) return subject.userId;
   if (subject?.kind === 'peer') return 'core-peer';
-  return subject?.kind === 'setup' ? 'setup' : 'admin-key';
+  if (subject?.kind === 'setup') return 'setup';
+  if (subject == null || subject.kind === 'key') return 'admin-key';
+  // A kind of subject no writing act is open to: never attributed to the admin key.
+  throw new Error('actorOf: no actor for a subject of kind ' + JSON.stringify(subject.kind));
 }
 
 /**

@@ -11,6 +11,7 @@ import { store as delegationStore, STATUS as DELEGATION_STATUS } from 'delegatio
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { buildMallForCmc } from './cmcMall.ts';
+import { isKeyLike } from './ownerGate.ts';
 
 /**
  * Separation of duties in the OAuth review: an administrator does not decide
@@ -180,7 +181,10 @@ async function localMemberId (member: { userId: string | null; username: string 
  */
 export async function reviewConflictOf (subject: AdminSubject | undefined, ownerUserId: string | null | undefined,
   lookups: ConflictLookups = coreLookups, nowSeconds: number = Date.now() / 1000): Promise<ReviewConflict> {
-  if (subject?.kind !== 'session') return CLEAR;
+  // The admin key, a setup session and a signed core-to-core call are no
+  // reviewer with an account; any other kind of subject is never cleared.
+  if (subject == null || isKeyLike(subject) || subject.kind === 'peer') return CLEAR;
+  if (subject.kind !== 'session') return conflict('delegation-unverified');
   // A session without an account cannot pass through the gate: never cleared.
   if (typeof subject.userId !== 'string' || subject.userId === '') return conflict('delegation-unverified');
   if (typeof ownerUserId !== 'string' || ownerUserId === '') return CLEAR;

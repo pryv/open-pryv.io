@@ -317,7 +317,10 @@ export function writeOptionsFor (config: ConfigReader, ifRev?: number): WriteOpt
 export function updatedByOf (config: ConfigReader, subject: AdminSubject | undefined): UpdatedBy {
   const coreId = coreIdOf(config);
   if (subject?.kind === 'session') return { kind: 'session', userId: subject.userId, coreId };
-  return { kind: subject?.kind === 'setup' ? 'setup' : 'admin-key', coreId };
+  if (subject?.kind === 'setup') return { kind: 'setup', coreId };
+  if (subject == null || subject.kind === 'key' || subject.kind === 'peer') return { kind: 'admin-key', coreId };
+  // A kind of subject no write of the store is open to: never recorded as the admin key.
+  throw new Error('updatedByOf: no writer for a subject of kind ' + JSON.stringify(subject.kind));
 }
 
 /** Whether a write of a key of `def` needs a second factor that `subject` did not give recently. */
