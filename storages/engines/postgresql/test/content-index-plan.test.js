@@ -17,7 +17,7 @@ import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import * as helpers from '../../../test/helpers/index.js';
 import { DatabasePG } from '../src/DatabasePG.ts';
-import { userEvents } from '../src/dataStore/localUserEventsPG.ts';
+import { userEvents, createUserEventsPG } from '../src/dataStore/localUserEventsPG.ts';
 import { reconcileContentIndexes, buildIndexStatements } from '../src/contentIndexReconciler.ts';
 import { validateAndNormalizeConditions, matchesConditions } from '../../../shared/contentQueryConditions.ts';
 import { FIXTURES, CONDITION_CATALOGUE } from '../../../test/fixtures/content-query-fixtures.js';
@@ -304,5 +304,109 @@ describe('[PGCQ] PostgreSQL reads by key on a declared content path', function (
     } finally {
       await reconcileContentIndexes(db, [SOURCE_KEY, ROOT_CONTENT], noopLogger);
     }
+  });
+
+  // Three more events of the account, with keys: `pgcq-s1` in a stream left out
+  // of the lists, `pgcq-s2` in `cq` and in the `not` list's stream, `pgcq-s3` in
+  // the stream left out and in `cq-two`.
+  const EXTRA = [['pgcq-s1', ['cq-off']], ['pgcq-s2', ['cq', 'cq-not']], ['pgcq-s3', ['cq-off', 'cq-two']]];
+  // A long list of streams, the account's own among them.
+  const FILLERS = Array.from({ length: 236 }, (_, k) => 'cq-none-' + ((k * 97) % 236));
+  const LONG_ANY = [...FILLERS.slice(0, 100), 'cq', 'cq-two', ...FILLERS.slice(100)];
+
+  async function withExtra (fn) {
+    for (const [k, [id, streams]] of EXTRA.entries()) {
+      await db.query(
+        'INSERT INTO events (user_id, id, stream_ids, time, end_time, type, client_data, trashed, created, created_by, modified, modified_by) ' +
+        "VALUES ($1, $2, $3::jsonb, $4, $4, 'cq/heavy', jsonb_build_object('sourceKey', $2::text), false, 1, 'a', 1, 'a')",
+        [userId, id, JSON.stringify(streams), 2e9 + k]);
+      for (const stream of streams) await db.query('INSERT INTO event_streams (user_id, event_id, stream_id) VALUES ($1, $2, $3)', [userId, id, stream]);
+    }
+    try {
+      return await fn();
+    } finally {
+      await db.query("DELETE FROM event_streams WHERE user_id = $1 AND event_id LIKE 'pgcq-s_'", [userId]);
+      await db.query("DELETE FROM events WHERE user_id = $1 AND id LIKE 'pgcq-s_'", [userId]);
+    }
+  }
+
+  /** The `event_streams` nodes of a statement's plan: their index condition and filter. */
+  async function linkSearches ({ sql, params }) {
+    const plan = (await db.query('EXPLAIN (FORMAT JSON) ' + sql, params)).rows[0]['QUERY PLAN'][0].Plan;
+    const found = [];
+    (function walk (node) {
+      if (node['Relation Name'] === 'event_streams') found.push({ cond: node['Index Cond'] ?? '', filter: node.Filter ?? '' });
+      for (const child of node.Plans ?? []) walk(child);
+    })(plan);
+    return found;
+  }
+
+  /** The read as `read` does, the statements it sent, and the events the same statement as a join reads. */
+  async function readWithStatements (query, options) {
+    const { ids, main } = await read(userId, query, options);
+    const probes = statements.filter(({ sql }) => !sql.startsWith('SELECT e.* ') && !sql.startsWith('SET LOCAL')).map(({ sql }) => sql);
+    const joined = (await db.query(main.sql.replaceAll(' OFFSET 0)', ')'), main.params)).rows.map((r) => r.id);
+    assert.deepStrictEqual(ids, joined, 'the join reads the same events');
+    return { ids, main, probes };
+  }
+
+  const COUNTED = /^SELECT count\(\*\)::int AS n FROM \(SELECT 1 FROM events e WHERE .* LIMIT 1000\) m$/;
+
+  it('[PGCQ9] a lookup by key with long stream lists checks them per event, with a limit or without, and skips the slice', async function () {
+    await withExtra(async () => {
+      const values = [keyOf(userId, 10), keyOf(userId, 20), 'pgcq-s1', 'pgcq-s2', 'pgcq-s3', 'imp-missing'];
+      const query = { state: 'all', streams: [[{ any: LONG_ANY }, { not: ['cq-not'] }]], clientData: cd('in', values) };
+      for (const options of [{ sortAscending: false, skip: 0, limit: 1000 }, { sortAscending: false }]) {
+        const { ids, main, probes } = await readWithStatements(query, options);
+        assert.deepStrictEqual(ids, ['pgcq-s3', 'pgcq-20', 'pgcq-10'], JSON.stringify(options));
+        assert.match(main.sql, /EXISTS \(SELECT 1 FROM event_streams es WHERE .*? = ANY\(\$\d+::text\[\]\) OFFSET 0\)/);
+        assert.doesNotMatch(main.sql, /stream_id IN \(/);
+        assert.ok(probes.some((sql) => COUNTED.test(sql)), 'the events found by the key were counted: ' + probes.join(' | '));
+        assert.ok(!probes.some((sql) => sql.includes('AS sliced')), 'no slice: ' + probes.join(' | '));
+        const searches = await linkSearches(main);
+        assert.strictEqual(searches.length, 2);
+        for (const { cond, filter } of searches) {
+          assert.doesNotMatch(cond, /stream_id/, 'index condition: ' + cond);
+          assert.match(filter, /stream_id/, 'filter: ' + filter);
+        }
+      }
+    });
+  });
+
+  it('[PGCQ10] a lookup by key with OR-ed stream queries checks each list per event', async function () {
+    await withExtra(async () => {
+      const values = [keyOf(userId, 10), 'pgcq-s1', 'pgcq-s2', 'pgcq-s3'];
+      const query = { state: 'all', streams: [[{ any: ['cq'] }], [{ any: ['cq-two'] }]], clientData: cd('in', values) };
+      const { ids, main } = await readWithStatements(query, { sortAscending: false, skip: 0, limit: 1000 });
+      assert.deepStrictEqual(ids, ['pgcq-s3', 'pgcq-s2', 'pgcq-10']);
+      assert.strictEqual((main.sql.match(/OFFSET 0\)/g) ?? []).length, 2, main.sql);
+    });
+  });
+
+  it('[PGCQ11] a key condition most events match is planned as any other read', async function () {
+    const query = { state: 'all', streams: [[{ any: ['cq'] }]], clientData: cd('prefix', 'imp-') };
+    const paged = await readWithStatements(query, { sortAscending: false, skip: 0, limit: 20 });
+    assert.deepStrictEqual(paged.ids, seededIds(hasKey).reverse().slice(0, 20));
+    assert.ok(paged.probes.some((sql) => COUNTED.test(sql)), 'counted');
+    assert.ok(paged.probes.some((sql) => sql.includes('AS sliced')), 'then measured as a paged read: ' + paged.probes.join(' | '));
+    const all = await readWithStatements(query, { sortAscending: false });
+    assert.strictEqual(all.ids.length, seededIds(hasKey).length);
+    assert.doesNotMatch(all.main.sql, /OFFSET 0\)/, 'a read without a limit keeps the join');
+  });
+
+  it('[PGCQ12] a store over other tables (no declared-path index there) keeps the join for the same lookup', async function () {
+    const sent = [];
+    const fake = {
+      query: async (sql) => { sent.push(sql); return { rows: [] }; },
+      queryIterable: async function * (sql) { sent.push(sql); },
+      withTransaction: (fn) => fn({ query: async (sql) => { sent.push(sql); return { rows: [] }; } })
+    };
+    const other = createUserEventsPG({ events: 'other_events', eventStreams: 'other_event_streams', streams: 'other_streams' });
+    other.init(fake, FILES, {}, () => {}, {});
+    const got = await other.get(userId, { state: 'all', streams: [[{ any: LONG_ANY }]], clientData: cd('in', [keyOf(userId, 10)]) }, { sortAscending: false });
+    assert.deepStrictEqual(got, []);
+    assert.strictEqual(sent.length, 1, 'the read alone: ' + sent.join(' | '));
+    assert.match(sent[0], /^SELECT e\.\* FROM other_events e /);
+    assert.doesNotMatch(sent[0], /OFFSET 0\)/);
   });
 });

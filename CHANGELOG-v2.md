@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### PostgreSQL: lookups by key on a declared path check their streams event by event
+
+- **Faster `events.get` by key on a path declared in `storages.contentIndexes`** (no API change, same results):
+  a read with an `eq`, `in` or `prefix` condition on a declared `content` / `clientData` path and a stream
+  filter (an app access's readable streams included, when the call has no `streams`) now finds the events by
+  the path's index, then checks each event's streams as a hashed filter on its few links, whenever fewer than
+  1,000 events match its other conditions. Before, the stream list entered the index search of each event
+  (PostgreSQL 17 and 18 prepare the whole list again for every event), or the read scanned every link of the
+  listed streams. Measured on PostgreSQL 18.7, `events.get` with `in` of 100 keys through an app access reading
+  236 streams (no `streams` parameter), 20,693 events of the type, `state: 'all'`, `limit: 1000`: the read
+  statement from 36.5 ms (0.35 ms per event, the list in the index search; 142 ms reported on a production
+  server) to 2.2 ms, the whole call from 48 ms to 12 ms. With other statistics, where the planner joined
+  through the 31,040 links instead, 8.7 ms to 2.4 ms; the same lookup with two OR-ed stream queries, 88 ms to
+  2.0 ms. The paged-read probe is replaced there by one count of at most 1,000 entries (about 2 ms, kept a
+  minute per read shape). Reads where more events match, reads without such a condition, and the managed store
+  are planned as before.
+
 ### Certificates: a forced renewal answers at once
 
 - **BREAKING (`POST /system/admin/certs/force-renew`):** the route answers **`202`** as soon as the renewal is

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### PostgreSQL events read: stream lists per event behind a declared-path lookup
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `streamFiltersCheckedPerEvent` takes the
+  `any` lists of every stream query (OR-ed ones too) when a condition of the read is served by a declared-path
+  index (`isIndexedLookup`: `indexClauseOf` not null) on the local store's tables, with or without a limit. The
+  probe then runs `fewIndexedMatches` first, one `count(*)` of the events matching every condition but the
+  stream filter, stopped at `INDEXED_LOOKUP_MAX` (1,000): below it every list is checked per event
+  (`STREAM_LIST_FILTER`, `OFFSET 0`) and the slice is not measured; otherwise a paged single-query read is
+  measured as before (first `PER_EVENT_MAX_LISTS` lists) and any other keeps the join. The decision is cached
+  like the slice's; the key now holds the number of stream queries, and `wanted` is null for a read that is
+  not measured. Reads without such a condition and the managed store (`createUserEventsPG` over other tables,
+  where no declared-path index exists) are unchanged.
+- Tests: `[PGCQ9]` to `[PGCQ12]` (engine: SQL shape, plan's link lookups, join parity, no slice, OR-ed lists,
+  an unselective prefix planned as before, the managed-store tables) and `[CQAS]` (API, both engines: an app
+  access reading 240 streams, no `streams` parameter, `in` of 100 keys, `state: 'all'`, a prefix in a time
+  window, OR-ed stream queries).
+
 ### Certificates: forced renewal in the background
 
 - `components/business/src/acme/forceRenewJob.ts` (new): the master's side of the forced renewal. `start`

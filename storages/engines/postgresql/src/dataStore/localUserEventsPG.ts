@@ -849,7 +849,19 @@ const NO_PER_EVENT: ReadonlySet<string[]> = new Set();
  * every row of the account matching the other conditions, about what a plan
  * reading the whole account cost before; the join would have read the list's
  * links only.
+ *
+ * A read with a content or clientData condition on a declared path (served by
+ * its index, see `indexClauseOf`) is found by that index first, the stream
+ * lists then checked for each event found. Written as a join, the list enters
+ * the index search of each lookup, and PostgreSQL prepares the whole list again
+ * for every event (0.3 to 2.5 ms each for a list of 236 streams on
+ * PostgreSQL 18), or the plan reads every link of the lists. So such a read,
+ * with or without a limit, whatever its stream queries, first counts the events
+ * matching its other conditions, stopped at `INDEXED_LOOKUP_MAX`: below that,
+ * every `any` list is checked per event (a few microseconds each) and the slice
+ * is not measured; otherwise the read is planned as any other.
  */
+const INDEXED_LOOKUP_MAX = 1000;
 const PER_EVENT_MIN_LINKS = 1000;
 const PER_EVENT_SLICE = 1000;
 const PER_EVENT_MAX_LISTS = 2;
@@ -878,30 +890,40 @@ const planCaches = new WeakMap<DbLike, Map<string, PlanCacheEntry>>();
 // stop the walk, so a decision measured for one of them must not serve another.
 const ROUNDED_TIME_BOUND = { type: 'lowerOrEqual', field: 'time' };
 
+/** Whether a query item is a content or clientData condition an index on a declared path serves. */
+function isIndexedLookup (item: LocalQueryItem): boolean {
+  return item.type === 'jsonCondition' && indexClauseOf(item.content as NormalizedCondition) != null;
+}
+
 async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
-  if (localOptions.limit == null) return NO_PER_EVENT;
   const streamsItem = localQuery.find((item) => item.type === 'streamsQuery');
   const groups = ((streamsItem?.content ?? []) as Array<StreamFilterItem[] | null>).filter((g) => g != null);
-  if (groups.length !== 1) return NO_PER_EVENT; // several stream queries: OR-ed, never turned into joins
-  const anyLists = groups[0].map((item) => item.any).filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*'));
+  const anyLists = groups.flatMap((group) => group.map((item) => item.any)
+    .filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*')));
   if (anyLists.length === 0) return NO_PER_EVENT;
-  const lists = anyLists.slice(0, PER_EVENT_MAX_LISTS);
-  const direction = localOptions.sort?.time === 1 ? 'ASC' : 'DESC';
   const otherConditions = localQuery.filter((item) => item !== streamsItem);
+  // The declared paths' indexes are on the local store's table only.
+  const indexed = t.events === LOCAL_EVENT_TABLES.events && otherConditions.some(isIndexedLookup);
+  // Several stream queries are OR-ed, never turned into joins; a read without a limit keeps the join.
+  const paged = localOptions.limit != null && groups.length === 1;
+  if (!indexed && !paged) return NO_PER_EVENT;
+  const lists = indexed ? anyLists : anyLists.slice(0, PER_EVENT_MAX_LISTS);
+  const direction = localOptions.sort?.time === 1 ? 'ASC' : 'DESC';
   // With a lower time bound the probe compares the slice's matches with the
   // page itself (see measureStreamFilters): measured with the exact page size,
   // a rounded-up one would keep the join for a page the walk serves.
   const page = (localOptions.skip ?? 0) + (localOptions.limit ?? 0);
-  const wanted = hasFromTime(otherConditions) ? page : pageBucket(page);
+  const wanted = paged ? (hasFromTime(otherConditions) ? page : pageBucket(page)) : null;
+  const probe = () => probeStreamFilters(t, db, userId, otherConditions, direction, wanted, lists, indexed);
 
   const cache = planCaches.get(db) ?? new Map<string, PlanCacheEntry>();
   planCaches.set(db, cache);
   let key: string;
   try {
-    key = planCacheKey(t, userId, direction, wanted, lists, otherConditions);
+    key = planCacheKey(t, userId, direction, wanted, lists, otherConditions, groups.length);
   } catch {
     // Advisory: a key that cannot be built leaves the read uncached.
-    const decision = await probeStreamFilters(t, db, userId, otherConditions, direction, wanted, lists);
+    const decision = await probe();
     return decision == null || decision.length === 0 ? NO_PER_EVENT : new Set(decision.map((i) => lists[i]));
   }
   const now = Date.now();
@@ -910,7 +932,7 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   if (entry == null || entry.expires <= now) {
     const created: PlanCacheEntry = {
       expires: now + STREAM_PLAN_CACHE_TTL_MS,
-      decision: probeStreamFilters(t, db, userId, otherConditions, direction, wanted, lists).catch(() => null).then((decision) => {
+      decision: probe().catch(() => null).then((decision) => {
         if (decision == null && cache.get(key) === created) cache.delete(key); // a failed probe is not kept
         return decision;
       })
@@ -924,9 +946,13 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   return new Set(decision.map((i) => lists[i]));
 }
 
-/** The indices in `lists` of the lists to check per event, or null when the probe failed (logged). */
+/**
+ * The indices in `lists` of the lists to check per event, or null when the probe failed (logged).
+ * `wanted` is the page to measure the slice for, null for a read that keeps the join unless `indexed`
+ * finds few events.
+ */
 async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[], direction: string,
-  wanted: number, lists: string[][]): Promise<number[] | null> {
+  wanted: number | null, lists: string[][], indexed: boolean): Promise<number[] | null> {
   const probe = { sql: '' };
   try {
     // One short transaction with JIT off: the probe's per-row EXISTS is costed
@@ -937,7 +963,9 @@ async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, o
       const probeDb: DbLike = Object.assign(Object.create(db), {
         query: (sql: string, params: unknown[]) => { probe.sql = sql; return client.query(sql, params); }
       });
-      return await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists);
+      if (indexed && await fewIndexedMatches(t, probeDb, userId, otherConditions)) return new Set(lists);
+      if (wanted == null) return NO_PER_EVENT;
+      return await measureStreamFilters(t, probeDb, userId, otherConditions, direction, wanted, lists.slice(0, PER_EVENT_MAX_LISTS));
     });
     return lists.flatMap((any, i) => perEvent.has(any) ? [i] : []);
   } catch (err) {
@@ -946,6 +974,19 @@ async function probeStreamFilters (t: EventTables, db: DbLike, userId: string, o
     probesLogger.warn(`stream filter probe failed (${(err as { code?: string })?.code ?? (err as Error)?.name ?? 'error'}), the read keeps the join: ${probe.sql}`);
     return null;
   }
+}
+
+/**
+ * Whether fewer than `INDEXED_LOOKUP_MAX` events match the read's conditions
+ * but its stream filter: those a read found through the declared path's index
+ * checks one by one.
+ */
+async function fewIndexedMatches (t: EventTables, db: DbLike, userId: string, otherConditions: LocalQueryItem[]): Promise<boolean> {
+  const params: unknown[] = [userId];
+  const conditions = ['e.user_id = $1', 'e.deleted IS NULL', 'e.head_id IS NULL', ...conditionsOf(t, otherConditions, params)];
+  const res = await db.query(
+    `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t.events} e WHERE ${conditions.join(' AND ')} LIMIT ${INDEXED_LOOKUP_MAX}) m`, params);
+  return Number(res.rows[0]?.n ?? INDEXED_LOOKUP_MAX) < INDEXED_LOOKUP_MAX;
 }
 
 /** The smallest power of two at least `n` (and at least 1). */
@@ -960,9 +1001,10 @@ function pageBucket (n: number): number {
  * a content or clientData condition by its shape only (field, path, operator,
  * for `in` the number of values rounded up to a power of two, and whether it
  * carries an index clause), so lookups by different keys of the same shape
- * share one decision.
+ * share one decision. `groups` is the number of stream queries (OR-ed when
+ * more than one).
  */
-function planCacheKey (t: EventTables, userId: string, direction: string, wanted: number, lists: string[][], otherConditions: LocalQueryItem[]): string {
+function planCacheKey (t: EventTables, userId: string, direction: string, wanted: number | null, lists: string[][], otherConditions: LocalQueryItem[], groups: number): string {
   const conditions = otherConditions.map((item) => {
     if (item.type === 'jsonCondition') {
       const condition = item.content as NormalizedCondition;
@@ -978,7 +1020,7 @@ function planCacheKey (t: EventTables, userId: string, direction: string, wanted
     }
     return item;
   });
-  return createHash('sha256').update(JSON.stringify([t.events, t.eventStreams, userId, direction, wanted, lists, conditions])).digest('base64');
+  return createHash('sha256').update(JSON.stringify([t.events, t.eventStreams, userId, direction, wanted, lists, conditions, groups])).digest('base64');
 }
 
 /**
