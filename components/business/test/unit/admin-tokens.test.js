@@ -25,6 +25,7 @@ import { grantRole, revokeRole, revokeSessionsOf, ROLE_PERMISSIONS } from '../..
 import { TOKEN_PERMISSIONS, STEP_UP_PERMISSIONS, OWNER_ONLY_PERMISSIONS, PLATFORM_ONLY_WRITES, PERMISSIONS } from '../../src/admin/permissions.ts';
 import { describeAdminConfig } from '../../src/admin/config.ts';
 import { KEYS } from '../../src/admin/store.ts';
+import { keyDef, coreKeyDef } from '../../src/platformConfig/index.ts';
 
 const DAY = 24 * 3600 * 1000;
 const CORE = { coreId: 'adtk-core', hosting: null, zone: null, region: null, regions: [], hierarchy: false };
@@ -223,7 +224,7 @@ describe('[ADTK] script tokens', function () {
     for (const role of ['operator', 'support', 'auditor', 'app-reviewer', 'viewer']) assert.ok(!ROLE_PERMISSIONS[role].includes('adminTokens:write'), role);
   });
 
-  it('[ADTK8] admin.scriptTokens.*: accept false and 90 days by default; types and bounds refused', () => {
+  it('[ADTK8] admin.scriptTokens.*: accept false and 90 days by default; types and bounds refused; never a key of the platform store', () => {
     const cfg = (values) => ({ get: (k) => values[k] });
     const d = describeAdminConfig(cfg({}));
     assert.deepEqual(d.problems, []);
@@ -237,6 +238,11 @@ describe('[ADTK] script tokens', function () {
       assert.equal(r.problems.length, 1, k + '=' + JSON.stringify(v));
       assert.match(r.problems[0].message, new RegExp('admin.scriptTokens.' + k));
       assert.equal(r.value.scriptTokens.accept, false, 'an invalid value reads as the default');
+    }
+    // Each core's own files decide: the platform store holds no such key, platform-wide nor per core.
+    for (const key of ['admin.scriptTokens.accept', 'admin.scriptTokens.maxTtlDays', 'admin.scriptTokens']) {
+      assert.equal(keyDef(key), null, key);
+      assert.equal(coreKeyDef(key), null, key);
     }
   });
 });

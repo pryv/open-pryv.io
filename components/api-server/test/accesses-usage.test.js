@@ -313,7 +313,9 @@ describe('[AUG] accesses usage for the owner', function () {
       'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate',
       // relationship reach: the roster, the ids of one relationship and the mint (the rules are shared with the
       // account app; kept unchanged), and the mint's audit rows (no access calls them)
-      'cmc.reachRoster', 'cmc.reachId', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
+      'cmc.reachRoster', 'cmc.reachId', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused',
+      // a script token revoked: the holder's own trail row and the shell tool's record (no access calls them)
+      'admin.token.revoked', 'admin.cli.token.revoked'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

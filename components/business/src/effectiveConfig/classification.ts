@@ -457,7 +457,10 @@ const NAME_EXCEPTION_TABLE: string[] = [
   'hostedSites.*.headers.**',
   'service.**',
   // A switch (true / false) of this core: whether it takes the secrets of the platform store.
-  'platform.configStore.secrets'
+  'platform.configStore.secrets',
+  // A switch and a number of days of this core: whether it takes script tokens, for how long at most.
+  'admin.scriptTokens.accept',
+  'admin.scriptTokens.maxTtlDays'
 ];
 export const NAME_EXCEPTIONS: readonly string[][] = NAME_EXCEPTION_TABLE.map((s) => s.split('.'));
 

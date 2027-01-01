@@ -29,12 +29,12 @@ const TABLE = {
   owner: [...PERMISSIONS],
   operator: ['setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read', 'config:write',
     'coreConfig:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read', 'mail:write', 'observability:read',
-    'observability:write', 'migrations:read', 'integrity:read', 'extId:read', 'extId:write', 'oauthClients:read', 'publishers:read'],
+    'observability:write', 'migrations:read', 'integrity:read', 'extId:read', 'extId:write', 'oauthClients:read', 'publishers:read', 'adminTokens:read'],
   support: ['users:read', 'users:write', 'users:delete', 'users:resetMfa', 'invitations:read', 'invitations:write', 'extId:read',
     'extId:release', 'autoDeletion:clear'],
   auditor: ['setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'config:read', 'configEffective:read',
     'certs:read', 'dns:read', 'mail:read', 'observability:read', 'migrations:read', 'integrity:read', 'audit:read', 'erasures:read',
-    'extId:read', 'oauthClients:read', 'publishers:read'],
+    'extId:read', 'oauthClients:read', 'publishers:read', 'adminTokens:read'],
   'app-reviewer': ['oauthClients:read', 'oauthClients:write', 'oauthClients:review', 'publishers:read', 'publishers:review'],
   viewer: ['cores:read', 'config:read', 'configEffective:read', 'certs:read', 'dns:read', 'mail:read', 'observability:read',
     'migrations:read', 'integrity:read', 'oauthClients:read', 'publishers:read']
@@ -98,7 +98,7 @@ describe('[ADRO] administrator roles', function () {
 
     it('[ADRO2] every permission is in owner; only owner holds the owner-only names', () => {
       assert.deepEqual(sorted(new Set(ROLE_PERMISSIONS.owner)), [...PERMISSIONS].sort());
-      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'coreConfig:security', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
+      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['adminTokens:write', 'bootstrap:issue', 'claimCodes:mint', 'config:security', 'coreConfig:security', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
       for (const role of ROLES.filter((r) => r !== 'owner')) {
         for (const p of OWNER_ONLY_PERMISSIONS) assert.ok(!ROLE_PERMISSIONS[role].includes(p), `${role} holds ${p}`);
       }
@@ -106,7 +106,7 @@ describe('[ADRO] administrator roles', function () {
       for (const set of [PLATFORM_ONLY_WRITES, OWNER_ONLY_PERMISSIONS, REGION_SCOPED_PERMISSIONS, STEP_UP_PERMISSIONS]) {
         for (const p of set) assert.ok(PERMISSIONS.includes(p), p);
       }
-      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'config:write', 'cores:availability', 'cores:write', 'delegation:write',
+      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['adminTokens:write', 'bootstrap:issue', 'claimCodes:mint', 'config:security', 'config:write', 'cores:availability', 'cores:write', 'delegation:write',
         'dns:write', 'dns:zone', 'extId:write', 'invitations:write', 'mail:write', 'observability:write', 'roles:grant', 'setup:write']);
     });
   });

@@ -60,10 +60,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const holder = params.holderUserId ?? subject?.userId;
       const { name, permissions, expiresInDays } = params;
       // The platform trail names the holder and what was asked, also when the mint is refused.
+      const askedName = isTokenName(name) ? name : null;
       setAuditDetails(context, {
         target: typeof holder === 'string' && USER_ID_RE.test(holder) ? { userId: holder } : undefined,
         diff: {
-          name: isTokenName(name) ? name : null,
+          tokenName: askedName,
           permissions: Array.isArray(permissions) ? permissions.filter((p) => TOKEN_PERMISSION_SET.has(p)) : null,
           expiresInDays: typeof expiresInDays === 'number' ? expiresInDays : null
         }
@@ -106,7 +107,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const view = minted.view;
       setAuditDetails(context, {
         target: { tokenId: view.id, userId: holder },
-        diff: { name: view.name, permissions: view.permissions, expiresAt: view.expiresAt }
+        diff: { tokenName: view.name, permissions: view.permissions, expiresAt: view.expiresAt }
       });
       result.token = view;
       result.secret = minted.token;

@@ -50,7 +50,9 @@ describe('[ADAN] account names in administration records', function () {
       'hostname', // a certificate's hostname
       'namespace', // an external-id namespace
       'secretLocals', // the names of the secret variables a mail template prints, never their values
-      'usernameHash' // a keyed hash already (the managed store's retention record), never a name
+      'usernameHash', // a keyed hash already (the managed store's retention record), never a name
+      'tokenId', // a script token's id: 16 hex characters of its hash, never the token
+      'tokenName' // a script token's label, chosen by the minting administrator (never an account's name)
     ]);
     const CALLS = /\b(setAuditDetails|setRouteAct|setAdminAct|recordAdminAct|auditTarget)\(/g;
     const roots = ['api-server/src/routes', 'api-server/src/methods', 'business/src/auth'].map((r) => path.join(COMPONENTS, r));
