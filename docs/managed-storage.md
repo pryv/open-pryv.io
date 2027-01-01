@@ -155,7 +155,11 @@ POST /system/admin/managed-storage/accounts/alice/root
 - The answer carries a token: it is never cached (`Cache-Control: no-store`); hand it to the
   platform service directly.
 - `GET /system/admin/managed-storage/accounts/alice` (`managedStorage:read`) answers `{ enabled,
-  userId, streams, events }` (counts of the account's managed data).
+  userId, streams, events }` (counts of the account's managed data). A script reads it with a
+  script token too (`Authorization: AdminToken ...`, held by an account with an `owner` grant
+  covering this core: see docs/setup-and-administrators.md, "Script tokens"). The root is never a
+  token's: over HTTP it stays an administrator session with a recent second factor; a script runs
+  `node bin/admin.js managed-storage root create <username> --json` on the account's core.
 - `DELETE /system/admin/managed-storage/accounts/alice/root` deletes the root and every access it
   created; the data stays. Answer `{ userId, accessDeletion: { id }, relatedDeletions: [{ id }] }`,
   404 when the account holds no root.
@@ -167,7 +171,11 @@ POST /system/admin/managed-storage/accounts/alice/root
   at boot (`serviceInfoUrl`, or derived from `dnsLess.publicUrl`, or from `core.url` and `dns.domain`
   on a multi-core platform), from the core's configuration files, its environment and the `--config`
   file; without one, `root create` refuses before creating anything (the route too, with
-  `invalid-operation`).
+  `invalid-operation`). `--json` (on `status` and `root create`) prints one JSON object on stdout
+  and nothing else, for scripts: `status` `{ username, accountId, enabled, streams, events,
+  reserved: [{ id, name, blocksRoot }] }`, `root create` `{ username, accountId, accessId,
+  apiEndpoint, existing }`; logs and errors stay on stderr, the exit codes and the record are
+  those of the text form.
 - An access named `platform:root` that an account created before these names were reserved (not a
   platform access) holds the root's name: the mint then answers `invalid-operation` naming that
   access (`data.accessId`), and `managed-storage status` lists such accesses. The account holder
@@ -486,7 +494,8 @@ serve):
 | `managedStorage:delete` | purge of retained data | yes |
 
 - The `owner` role holds them. None is platform-only: a grant at core scope is meaningful (the data
-  is per core). The routes are not `break-glass`.
+  is per core). The routes are not `break-glass`. A script token reaches the account status only
+  (`managedStorage:read`), never the root nor the retained data.
 - Platform-trail method ids: `system.managedStorage.getAccount`, `.createRoot`, `.deleteRoot`,
   `.listRetained`, `.lookupRetained`, `.getRetainedStreams`, `.getRetainedEvents`, `.deleteRetained`;
   `admin.cli.managedStorage.rootCreated` and `.rootDeleted` for `bin/admin.js`;

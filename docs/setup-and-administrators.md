@@ -110,6 +110,10 @@ checked against `auth.trustedApps` as any other.
 | `POST /system/admin/users/erase { username, userId?, dryRun? }` | `users:erase` (`owner`; step-up; an administrator's account needs `roles:grant`) or admin key (not break-glass), on the account's home core |
 | `GET /system/admin/portal/context` | any administrator subject |
 | `GET /system/portal/settings` | none; answers `{ contract, spaces, modules: { disabled, order } }` from `portal.*` |
+| `POST /system/admin/tokens { name, permissions, expiresInDays?, holderUserId? }` | administrator session, `adminTokens:write` (`owner` at scope `platform`; step-up); never the admin key |
+| `GET /system/admin/tokens` | `adminTokens:read` (`owner`, `operator`, `auditor`) or admin key (break-glass too) |
+| `DELETE /system/admin/tokens/:tokenId` | `adminTokens:write` (step-up) or admin key (break-glass too) |
+| `GET /system/admin/users`, `GET /system/admin/managed-storage/accounts/:username` | as the other routes, and also a script token (`Authorization: AdminToken ...`, § Script tokens) |
 
 A refused credential answers 404, as an unknown route does. A personal token is valid on its account's home core
 only: elsewhere these routes answer an error naming the home core's URL. An app or shared access of an
@@ -143,8 +147,8 @@ on a core's shell) does not check delegation.
 2. `POST /system/admin/session` with that personal token opens an **administrator session** (256 random bits,
    `admin.session.ttlMinutes`, 60). Only its SHA-256 is stored, in the platform store, so every core accepts it.
 3. Calls carry `Authorization: AdminSession <token>`. Each core reads the account's role row locally and computes
-   the permissions; deleting the role row, or `bin/admin.js sessions revoke`, stops the sessions at their next
-   request on every core.
+   the permissions; deleting the role row, or `bin/admin.js sessions revoke`, stops the sessions (and the script
+   tokens the account holds) at their next request on every core.
 4. **Step-up**: granting or revoking roles, minting claim codes, deleting and erasing accounts need a second factor younger
    than `admin.session.stepUpMinutes` (5): `POST /system/admin/session/step-up` with the token of a fresh sign-in.
    A core accepts a second factor stamped up to 60 seconds in its future (clock difference with the home core).
@@ -171,6 +175,64 @@ in `portal.cors.allowedOrigins`, and gets CORS headers for that origin only. Adm
 too, and the portal keeps the administrator session in that origin's `sessionStorage`: a page of another hosted
 site can read it. Host there only sites you would trust with an administrator session, or use the DNS topology,
 where each site has its own origin. `bin/check-config.js` warns when the portal shares its origin this way.
+
+## Script tokens
+
+A script token is a read-only administrator credential for a script (a mailer, a reporting job, a disaster-recovery
+box) that runs where no one signs in: `Authorization: AdminToken pryv-adm-<43 characters>`. **Off by default**: a
+core takes one only when its own configuration file sets `admin.scriptTokens.accept: true` (set it on every core a
+script calls); elsewhere every token is refused, and so is a mint.
+
+- **What it reaches.** Two reads, nothing else: `GET /system/admin/users` (the accounts of the core that answers,
+  with their emails: on a multi-core platform the script calls each core) and
+  `GET /system/admin/managed-storage/accounts/:username` (an account's managed-store status). Both lists are closed
+  in code: the permissions a token may carry (`users:read`, `managedStorage:read`) and the routes that take one;
+  no configuration widens them. A token never reaches a write, a step-up act, a route that mints a credential
+  (claim codes, roles, the managed store's root access) or the token routes themselves. Over HTTP the managed store's
+  root stays an administrator session with a recent second factor; from a script, use
+  `node bin/admin.js managed-storage root create <username> --json` on the account's core.
+- **Its holder.** A token hangs off an account that holds an administrator role: the minting owner itself, or a
+  service identity (an ordinary account, say `ops-mailer`, granted `auditor` at `core:<id>`). On each core a token
+  gives the permissions listed on it that its holder's grants give there, now, under that core's
+  `admin.localPolicy` (a grant scoped to another core gives nothing; `acceptReplicatedGrants: false` leaves only
+  this core's `localGrants`; `requireLocalScope: [users:read]` keeps the list for local grants). It never exceeds a
+  role, a scope or a local policy.
+- **Mint.** `POST /system/admin/tokens { name, permissions, expiresInDays?, holderUserId? }` from a platform owner's
+  administrator session with a recent second factor (never the admin key, under either scope). `name`: 1 to 64 of
+  `A-Z a-z 0-9 . _ -` and space. `expiresInDays`: 1 to this core's `admin.scriptTokens.maxTtlDays` (default 90, the
+  cap). `holderUserId`: the holder's account id (default the caller), which must hold an active grant now. At most
+  100 live tokens on the platform. The answer `{ token: { id, name, holder, permissions, createdAt, expiresAt,
+  createdBy, createdOn, revokedAt, revokedBy }, secret }` is not cached; the secret is shown once: only its SHA-256
+  is stored (`admin-token/<sha256>` in the platform store), never in a log or an audit record. Refusals: 400
+  `invalid-parameters-format` (name, days, an unknown parameter, a permission outside the list, with the allowed
+  names in `data.allowed`), 400 `invalid-operation` with `data.id` `script-tokens-off`, `holder-without-role` or
+  `token-limit-reached`, 403 with `data.stepUp: true`, 404 for a caller without `adminTokens:write`.
+- **List.** `GET /system/admin/tokens` (`adminTokens:read`, or the admin key, break-glass too) answers every token
+  with its `state` on this core: `active`, `expired`, `revoked`, `holder-without-role`. The id is the first 16 hex
+  characters of the hash. `node bin/admin.js tokens list [--json]` on a shell.
+- **Revoke.** `DELETE /system/admin/tokens/:tokenId` (`adminTokens:write` with a recent second factor, or the admin
+  key, break-glass too: the incident path never needs a sign-in), idempotent (a revoked token answers 200 as it
+  is); `node bin/admin.js tokens revoke <tokenId>` on a shell. A token also ends when its holder's role row is
+  deleted or its last grant expires or is revoked, with `bin/admin.js sessions revoke <holder>` (a token minted
+  until then stays refused, also once the holder gets a role again), and when the holder's account is erased.
+  Expired and revoked rows are deleted 30 days after their end.
+- **Rotation.** No rotation in place: mint a second token with the same name and permissions, deploy it, revoke
+  the first (two live tokens may share a name; their ids differ).
+- **Lifetime.** Always expiring. A core refuses a token whose lifetime (`expiresAt - createdAt`) exceeds its own
+  `admin.scriptTokens.maxTtlDays`, whatever core minted it.
+- **Refusals at use.** Always 404, whatever the reason: a route that takes no token, a permission the token does
+  not hold here, a holder without a grant, a core that takes none, expired, revoked, over this core's cap, a
+  request with an `Origin` header (a token is never a browser's: no CORS header is sent), setup not finished.
+  A known token refused this way is recorded (below); a value that names no token is a log line only.
+- **Break-glass.** `auth.adminAccessKeyScope` does not change what a token reaches. Under break-glass the admin key
+  keeps the list and the revocation of tokens, never the mint.
+- **Lockdown.** Token reads are reads: a lockdown never refuses them, and the `adminTokens` capability (the portal's
+  gate for the list, the mint and the revocation) cannot be locked, so that a copied profile never blocks a
+  revocation. A core that wants no token says so with `admin.scriptTokens.accept: false`.
+- **Treat the secret as a production credential**: one token per script, the shortest expiry that works, kept in
+  the script host's secret store. `users:read` answers emails (personal data): the token's holder and the script
+  fall under the operator's access records. A restore of the platform store older than a revocation brings the
+  token back until its expiry: after such a restore, review `tokens list`.
 
 ## Claim codes and roles
 
@@ -271,17 +333,20 @@ when it stops midway, every step outside the database time limits of request han
     shell);
   - claim codes and roles: `POST /system/admin/claim-codes`, `GET /system/admin/roles`,
     `GET /system/admin/roles/:userId`, `DELETE /system/admin/roles/:userId`;
+  - script tokens: `GET /system/admin/tokens`, `DELETE /system/admin/tokens/:tokenId` (never the mint);
   - the cores list `GET /system/admin/cores` and the portal context `GET /system/admin/portal/context`;
   - status: `GET /system/event-types-status`, `/system/migrations-status`, `/system/audit-status`,
     `/system/check-platform-integrity`.
 
   Everything else under `/system` needs an administrator session, among them the account list
   (`GET /system/admin/users`), account creation and erasure, role grants (`PUT /system/admin/roles/:userId`), the
-  managed store routes, mail templates and the platform configuration. No non-interactive administrator credential
-  exists: a session comes from an account's own sign-in. On a core's shell some of these acts have tools that need
-  neither the key nor a session: `bin/erasures.js --replay`, `bin/admin.js managed-storage ...`,
-  `bin/admin.js roles grant`, `bin/admin.js users list` (the account list with its fields, for scripts),
-  `bin/mail.js`, `bin/platform-config.js`.
+  managed store routes, mail templates and the platform configuration. A session comes from an account's own
+  sign-in. For a script there are two paths: over HTTP, a **script token** (§ Script tokens: off until a core's
+  file sets `admin.scriptTokens.accept: true`; read-only, it reaches the account list and an account's
+  managed-store status, nothing else), the same under `full` and `break-glass`; on a core's shell, the tools that
+  need neither the key nor a session, for the acts too: `bin/erasures.js --replay`,
+  `bin/admin.js managed-storage ...` (`--json` for scripts), `bin/admin.js roles grant`, `bin/admin.js users list`
+  (the account list with its fields), `bin/mail.js`, `bin/platform-config.js`.
 
   Outside `/system` the key no longer deletes accounts (`DELETE /users/:username`: the account's own token still
   can, when `user-account.delete` allows it) nor reaches `/reg/records` (use `bin/dns-records.js`) and the
@@ -308,6 +373,8 @@ node bin/admin.js roles list
 node bin/admin.js roles grant <userId|username> --role <r> --scope <s> [--expires <when>] [--force]
 node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]
 node bin/admin.js sessions revoke <userId|username>
+node bin/admin.js tokens list [--json]
+node bin/admin.js tokens revoke <tokenId>
 node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
 node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]
 node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
@@ -315,8 +382,8 @@ node bin/admin.js audit prune --before <when> --dry-run | --yes
 node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes
 node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
 node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]
-node bin/admin.js managed-storage status <username>
-node bin/admin.js managed-storage root create <username>
+node bin/admin.js managed-storage status <username> [--json]
+node bin/admin.js managed-storage root create <username> [--json]
 node bin/admin.js managed-storage root delete <username>
 node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]... [--json]
 node bin/admin.js users list [--fields <name>,...] [--json | --csv]
@@ -326,8 +393,11 @@ node bin/admin.js users list [--fields <name>,...] [--json | --csv]
 `bin/master.js`. A username is looked up on the core the tool runs on; give the user id for an account of another
 core (`roles revoke`, `sessions revoke`). `roles grant` takes an account of the core it runs on only (an account of
 another core is granted on its home core); replacing the last lasting owner grant by an expiring one needs
-`--force`. `cmc audit-peers` and `delegation audit-delegates` are described below; `managed-storage` in
-[docs/managed-storage.md](managed-storage.md); `limits report` is read-only (what each account of this core holds
+`--force`. `sessions revoke` also ends the script tokens the account holds, minted until then. `tokens list` and
+`tokens revoke` are the shell side of § Script tokens (there is no shell mint: a shell already has the tools a token
+would call); a revocation is recorded in the platform trail (`admin.cli.token.revoked`). `cmc audit-peers` and
+`delegation audit-delegates` are described below; `managed-storage` in [docs/managed-storage.md](managed-storage.md)
+(`--json` on `status` and `root create`: one JSON object on stdout and nothing else, for scripts); `limits report` is read-only (what each account of this core holds
 against its quotas and size limits). In a container, run the tool as the server's user (`docker exec --user node
 <container> node bin/admin.js ...`): an act whose platform-trail record this process cannot write is refused.
 
@@ -394,9 +464,12 @@ access deleted that was not in the plan (created meanwhile) is printed and recor
 | `admin.session.ttlMinutes` | platform-wide | `60` | administrator session lifetime |
 | `admin.session.stepUpMinutes` | platform-wide | `5` | how recent the second factor must be for a sensitive act |
 | `admin.session.requireMfa` | platform-wide | `true` | administrators need MFA whenever `services.mfa` is on |
+| `admin.scriptTokens.accept` | per-core (files only) | `false` | this core takes script tokens, and mints them |
+| `admin.scriptTokens.maxTtlDays` | per-core (files only) | `90` | the longest lifetime of a script token this core takes, 1 to 366 |
 
 `bin/check-config.js` and the boot check these keys (`portal.site` must name a configured hosted site, and is not set
-together with `portal.url`). The `portal.*` keys can also be held in the platform store (INSTALL.md, Platform-wide
+together with `portal.url`). The `admin.scriptTokens.*` keys are read from each core's own files only: the platform
+store holds no such key, so no replicated row can open a core to script tokens. The `portal.*` keys can also be held in the platform store (INSTALL.md, Platform-wide
 settings held in the platform store); `portal.site`, `portal.url` and `portal.cors.allowedOrigins` are then the
 owner's to write (`config:security`, with a recent second factor), the others `config:write`. A stored value a core
 cannot apply leaves that core's own one, and a change that would shut out the origin of the administrator making it is
@@ -424,10 +497,24 @@ Each act (setup session, first administrator, finish, code replacement, session 
 claim code minted, role claimed or revoked) is recorded with the audit's "without a user" path (the kind of
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
 administrator's own trail when the account is on the core. Reads of these (setup state,
-roles, sessions) are not audited; the account list (`GET /system/admin/users`) is. Each `bin/admin.js` act
+roles, sessions) are not audited; the account list (`GET /system/admin/users`) is.
+
+Script tokens: the mint and the revocation are recorded (`system.adminTokens.create`, `system.adminTokens.delete`:
+the token id, its holder, its name, permissions and expiry; never the secret nor its hash), and in the holder's own
+trail when it is on the core (`admin.token.created`, `admin.token.revoked`); the list is a read, not recorded. Every
+use is recorded by the method of the route it calls (both routes a token reaches are recorded), with
+`subject: { via: 'admin-token', userId: <holder>, tokenId, tokenName, role, scope }` (audit access `admin-token`),
+and in the holder's own trail as `admin.act` with the token id. A known token the gate refuses is recorded as
+`admin.token.refused`, with `target: { tokenId, methodId }` and `result: { status: 404, reason }` (`reason`: `route`,
+`permission`, `holder`, `core-policy`, `expired`, `revoked`, `ttl-cap`, `origin`, `setup-pending`); a value that names
+no token is a log line only. `GET /system/admin/audit?subject=admin-token` lists the acts of every token,
+`subject=<holder id>` those of one holder. An audit filter that lists method ids one by one adds these ids to keep
+them.
+
+Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
 access created or deleted, the platform trail exported or pruned, the consent counterparties audited, an access
-revoked, the accounts listed) writes one line, never a code, to the tool's log and,
+revoked, the accounts listed, a script token revoked) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
 (`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as

@@ -2333,7 +2333,7 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
      site: admin
    ```
    With subdomains, the `connect-src` part is `connect-src 'self' https://*.<domain>`. Add `pryv-platform-portal@<portal origin>` to `auth.trustedApps` (the `<publicUrl>` origin in dnsLess, `https://admin.<domain>` with subdomains).
-3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key (a script that reads the account list, `GET /system/admin/users`, runs `node bin/admin.js users list --json` on each core instead: see `docs/setup-and-administrators.md`).
+3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key (a script that reads the account list, `GET /system/admin/users`, runs `node bin/admin.js users list --json` on each core instead, or calls that route with a script token on the cores whose files set `admin.scriptTokens.accept: true`: see `docs/setup-and-administrators.md`, "Script tokens").
 
 **Content-query indexes (`storages.contentIndexes`): the per-account shape.** On a PostgreSQL platform that declares
 paths, the first start of a core of the release that brings it (CHANGELOG-v2.md, issue 188) builds the new indexes of

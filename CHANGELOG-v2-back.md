@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Administration subject kinds read fail closed
+
+Several administration methods read "not an administrator session" as "the admin key" (every permission at scope
+platform, no second factor, the platform-wide reach, the key recorded as the writer): a subject kind added to the
+/system gate would have received those powers silently. `isKeyLike()` (`api-server/src/methods/helpers/ownerGate.ts`)
+now names the two subjects that hold them, the admin key and a setup session, and the sites ask it or name each
+known kind: `holdsPlatformPermission`, `isStepUpMissing` (and the admin ops copy), `updatedByOf` and `actorOf` (they
+throw for an unknown kind), `system.getAccess`, the fingerprints of `system.listCores`, the redirect of an external
+id release, the platform configuration lockout guards, the OAuth review conflict check, the audit access id of an
+act, and the core-local limit of `users/validate` and `PUT /system/users`. The four existing kinds behave as before.
+Tests `[ASBK1]` to `[ASBK5]`.
+
+### Script tokens: where the code lives
+
+- `business/src/admin/tokens.ts` (rows `admin-token/<sha256>`, mint, list, revoke as a compare-and-set, the lazy
+  sweep 30 days after the end, the use-time resolution against the holder's role row and this core's policy);
+  `TOKEN_PERMISSIONS` in `admin/permissions.ts`; `admin.scriptTokens.*` in `admin/config.ts` and
+  `effectiveConfig/classification.ts` (per core).
+- The gate: `middleware/src/adminAuth.ts` (the `AdminToken` scheme, subject kind `token`, `onTokenRefused`), the
+  route kind list `WITH_TOKEN` (`routes/systemRoutes/common.ts`), the token routes in `routes/systemRoutes/tokens.ts`,
+  `routes/system-admin-tokens.ts`, `methods/systemAdminTokens.ts`, audit ids in
+  `audit/src/apiMethods/adminTokens.ts`; `methods/helpers/adminAudit.ts` records a token's use (`via: admin-token`,
+  its grant from the holder's row, `admin.act` in the holder's trail).
+- Tests: `[ADTK]` (business), `[ADTG]` (the gate), `[SATK]` (HTTP, both engines: among them a valid token against
+  every other route of the table, and the two-route pin), `[MGS10]` (`managed-storage --json`).
+
 ### AES-256-GCM: the tag length is pinned on every cipher
 
 Every `createCipheriv` / `createDecipheriv('aes-256-gcm', ...)` in the server now passes `authTagLength: 16`. The
