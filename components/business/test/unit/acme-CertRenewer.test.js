@@ -259,7 +259,7 @@ describe('[CERTRENEWER] CertRenewer', function () {
     // An envelope of the first version: no authenticated data, the configured key itself.
     function v1Envelope (plaintext, key) {
       const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
       const ct = Buffer.concat([cipher.update(Buffer.from(plaintext, 'utf8')), cipher.final()]);
       return Buffer.concat([Buffer.from([1]), iv, cipher.getAuthTag(), ct]).toString('base64');
     }

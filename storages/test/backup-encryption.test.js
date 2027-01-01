@@ -130,7 +130,7 @@ describe('[BENC] backup encryption', () => {
       assert.throws(() => dec.decryptBuffer(cipherBytes));
     });
 
-    it('[GCMT4] a frame whose 16-byte tag is truncated to 12 bytes is refused', () => {
+    it('[GCMT4] a frame shortened by 4 tag bytes (length prefix rewritten, the 16 bytes read as the tag shifted) is refused', () => {
       const enc = createBackupEncryptor({ passphrase: 'pw' });
       const dec = createBackupDecryptor(enc.envelope, { passphrase: 'pw' });
       const plain = Buffer.from('secret payload');

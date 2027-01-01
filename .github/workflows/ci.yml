@@ -235,6 +235,10 @@ jobs:
         # a top-level require('cuid') (a devDependency) and was dead on arrival
         # (#106). This static gate catches it without a prod build.
         run: ./scripts/prod-dep-integrity
+      - name: AEAD tag length
+        # Every GCM cipher/decipher in runtime code passes authTagLength, so a
+        # truncated tag is never accepted even if a length check is dropped.
+        run: ./scripts/gcm-tag-length-guard
       - name: Event-types catalogue drift
         # Two vendored copies of the published catalogue: the test fixture
         # `test/event-types-flat.json` (what every content-validating suite

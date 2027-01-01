@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# AEAD tag-length gate, run via `just lint` (lint-gcm-tag-length) and in CI.
+#
+# Fails if a cipher or decipher of an authenticated mode (GCM, CCM, OCB,
+# ChaCha20-Poly1305) is created in runtime code without an explicit
+# `authTagLength` option. Without it, Node accepts a shorter tag passed to
+# setAuthTag (down to 4 bytes for GCM) and verifies only those bytes, so the
+# tag length would rest on whatever check the caller does before. Every tag
+# this server writes is 16 bytes, and every site pins it.
+#
+# The algorithm must be a string literal at the call, so that this gate can
+# see it. Scope: every tracked file under components/<c>/src, storages, bin
+# and scripts (a script embedded in a string is scanned too), excluding test
+# directories and *.test.* files.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+node <<'NODE'
+const fs = require('fs');
+const cp = require('child_process');
+
+const SELF = 'scripts/gcm-tag-length-guard';
+const files = cp.execSync('git ls-files', { encoding: 'utf8' })
+  .split('\n').filter(Boolean)
+  .filter((f) => f !== SELF)
+  .filter((f) =>
+    (/^components\/[^/]+\/src\//.test(f) || /^storages\//.test(f) || /^bin\//.test(f) || /^scripts\//.test(f)) &&
+    !f.includes('/test/') && !/\.test\.[cm]?[jt]s$/.test(f) && !f.includes('/node_modules/') &&
+    !/\.(json|md|yml|yaml|png|svg)$/.test(f));
+
+const CALL = /\bcreate(?:Cipher|Decipher)iv\s*\(/g;
+const AEAD = /gcm|ccm|ocb|chacha20-poly1305/i;
+
+/** The text between the opening parenthesis at `open` and its matching close. */
+function argsAt (src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')' && --depth === 0) return src.slice(open + 1, i);
+  }
+  return src.slice(open + 1);
+}
+
+const violations = [];
+let sites = 0;
+for (const f of files) {
+  const src = fs.readFileSync(f, 'utf8');
+  let m;
+  while ((m = CALL.exec(src))) {
+    const args = argsAt(src, m.index + m[0].length - 1);
+    const line = src.slice(0, m.index).split('\n').length;
+    const algo = /^\s*(['"`])([^'"`]*)\1/.exec(args);
+    if (algo == null) {
+      violations.push(`${f}:${line}  the algorithm is not a string literal (this gate cannot check it)`);
+      continue;
+    }
+    if (!AEAD.test(algo[2])) continue;
+    sites++;
+    if (!/\bauthTagLength\s*:/.test(args)) {
+      violations.push(`${f}:${line}  '${algo[2]}' without an authTagLength option`);
+    }
+  }
+}
+
+if (violations.length) {
+  console.error('gcm-tag-length-guard: FAILED');
+  for (const v of violations) console.error('  ' + v);
+  console.error('\nFix: pass { authTagLength: 16 } (the tag length this server writes) to the cipher and the decipher.');
+  process.exit(1);
+}
+console.log(`gcm-tag-length-guard: OK, ${sites} authenticated cipher/decipher sites in ${files.length} files, each with authTagLength.`);
+NODE

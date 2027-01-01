@@ -9,8 +9,15 @@ join grant (`JoinGrant.ts`) and the OAuth2 launch state (`launchState.ts`) were 
 already held to 16 bytes, by the `tag` field's shape for the grant and by a fixed slice for the launch state, so a
 shorter tag never reached the decipher. With the option, a later edit that drops that check still cannot make Node
 accept a truncated tag. The bootstrap bundle, the at-rest envelopes, the backup frames and the bundled decrypt
-script already passed it. No format changes: every tag written was and is 16 bytes. Tests `[GCMT1]` to `[GCMT4]`
-(a tag cut to 12 bytes is refused: join grant, launch state, bundle, backup frame).
+script already passed it. No format changes: every tag written was and is 16 bytes.
+
+- Lint gate `scripts/gcm-tag-length-guard` (`just lint-gcm-tag-length`, part of `just lint` and the CI lint job):
+  every cipher or decipher of an authenticated mode (GCM, CCM, OCB, ChaCha20-Poly1305) in runtime code
+  (`components/*/src`, `storages`, `bin`, `scripts`, tests excluded, the embedded decrypt script included) must pass
+  `authTagLength`, and its algorithm must be a string literal. A dropped option or a new site without it fails.
+- Tests: `[GCMT1]` (a join grant tag cut to 12, 8 or 4 bytes is refused), `[GCMT2]` to `[GCMT4]` (a launch state,
+  bundle or backup frame with tag bytes removed is refused; the fixed-slice reader sees a shifted tag). The two test
+  helpers that build GCM envelopes by hand pass the option too.
 
 ### Certificates: forced renewal in the background
 
