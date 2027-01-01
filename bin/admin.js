@@ -30,8 +30,8 @@
 //   node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes
 //   node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
 //   node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]
-//   node bin/admin.js managed-storage status <username>
-//   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
+//   node bin/admin.js managed-storage status <username> [--json]
+//   node bin/admin.js managed-storage root create <username> [--json]   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
 //   node bin/admin.js limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]
 //                                                # what the accounts hold against the account limits (read-only)
@@ -1015,7 +1015,9 @@ async function runningCoreTold (config) {
  * `/system/admin/managed-storage/accounts/*` routes do it. Accounts of this
  * core only. The root's token is printed (also for a root that existed, the
  * print recorded in the platform trail with `created: false`): keep the output
- * out of shared logs.
+ * out of shared logs. `--json` (status, root create): stdout carries one JSON
+ * object and its newline, nothing else (logs and errors go to stderr); the
+ * exit codes and the record are the text form's.
  */
 async function managedStorageCommand ({ config }, a) {
   const accounts = require('../components/api-server/src/methods/helpers/managedStorageAccounts.ts');
@@ -1030,6 +1032,18 @@ async function managedStorageCommand ({ config }, a) {
   }
   if (a.sub === 'status') {
     const s = await accounts.accountStatus(account);
+    if (a.json) {
+      const reserved = await accounts.reservedNameHolders(account);
+      process.stdout.write(JSON.stringify({
+        username: account.username,
+        accountId: s.userId,
+        enabled: s.enabled === true,
+        streams: s.streams,
+        events: s.events,
+        reserved: reserved.map((b) => ({ id: b.id, name: b.name, blocksRoot: b.blocksRoot === true }))
+      }) + '\n');
+      return 0;
+    }
     console.log('account   ' + s.userId + ' (' + account.username + ')');
     console.log('enabled   ' + (s.enabled ? 'yes (it holds a root access)' : 'no (no root access)'));
     console.log('streams   ' + s.streams);
@@ -1061,6 +1075,11 @@ async function managedStorageCommand ({ config }, a) {
     // Recorded whenever a token is printed, an existing root's too: every
     // disclosure of a root token is in the platform trail.
     await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id, created: created ? 'true' : 'false' });
+    if (a.json) {
+      // One JSON object on stdout, nothing else (logs and errors go to stderr).
+      process.stdout.write(JSON.stringify({ username: account.username, accountId: account.id, accessId: access.id, apiEndpoint: access.apiEndpoint, existing: !created }) + '\n');
+      return 0;
+    }
     const rule = '='.repeat(72);
     process.stdout.write([
       '',
@@ -1590,8 +1609,8 @@ function parseArgs (list) {
   if (out.command !== 'cmc' && out.maxHosts != null) throw new Error('--max-hosts is an option of cmc audit-peers');
   if (out.command !== 'cmc' && out.command !== 'delegation' && out.offline) throw new Error('--offline is an option of cmc audit-peers and delegation audit-delegates');
   if (out.command !== 'delegation' && out.apply) throw new Error('--apply is an option of delegation audit-delegates');
-  if (out.json && !['limits', 'cmc', 'delegation', 'audit', 'users', 'tokens'].includes(out.command)) {
-    throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates, audit prune-users, users list and tokens list');
+  if (out.json && !['limits', 'cmc', 'delegation', 'audit', 'users', 'managed-storage', 'tokens'].includes(out.command)) {
+    throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates, audit prune-users, users list, managed-storage status, managed-storage root create and tokens list');
   }
   if (out.command !== 'users' && (out.fields != null || out.csv)) throw new Error('--fields and --csv are options of users list');
   if (out.command !== 'audit' && (out.users.length > 0 || out.days != null || out.maxMinutes != null)) throw new Error('--user, --days and --max-minutes are options of audit prune-users');
@@ -1678,9 +1697,10 @@ function parseArgs (list) {
       if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
       if (out.sub === 'root') {
         out.action = rest.shift() ?? null;
+        if (out.action === 'delete' && out.json) throw new Error('--json is an option of managed-storage status and managed-storage root create');
         if ((out.action === 'create' || out.action === 'delete') && rest.length === 1) { out.target = rest[0]; break; }
       }
-      throw new Error('managed-storage status <username> | managed-storage root create <username> | managed-storage root delete <username>');
+      throw new Error('managed-storage status <username> [--json] | managed-storage root create <username> [--json] | managed-storage root delete <username>');
     case 'tokens':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'list' && rest.length === 0) break;
@@ -1840,11 +1860,16 @@ function printUsage (stream) {
     '                                                core is upgraded. The output names accounts: keep it out of',
     '                                                shared logs. Exit 0: none gone, 3: a delegate gone, 4: none',
     '                                                gone but some undecided, 1: failed',
-    '  node bin/admin.js managed-storage status <username>',
-    '                                                the account\'s managed store: enabled (root access), counts',
-    '  node bin/admin.js managed-storage root create <username>',
+    '  node bin/admin.js managed-storage status <username> [--json]',
+    '                                                the account\'s managed store: enabled (root access), counts;',
+    '                                                --json: one object { username, accountId, enabled, streams,',
+    '                                                events, reserved: [{ id, name, blocksRoot }] }',
+    '  node bin/admin.js managed-storage root create <username> [--json]',
     '                                                the account\'s root access (created, or the existing one);',
-    '                                                its token is printed: keep the output out of shared logs',
+    '                                                its token is printed: keep the output out of shared logs;',
+    '                                                --json: one object on stdout and nothing else { username,',
+    '                                                accountId, accessId, apiEndpoint, existing } (logs and',
+    '                                                errors on stderr, the same exit codes)',
     '  node bin/admin.js managed-storage root delete <username>',
     '                                                delete the root access and the accesses it created; the',
     '                                                managed data stays',

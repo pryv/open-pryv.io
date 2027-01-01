@@ -666,6 +666,54 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       await mint(who);
     });
 
+    it('[MGS10] bin/admin.js managed-storage status and root create --json: stdout is one JSON object and nothing else; existing on the second call; a refusal prints nothing there', async () => {
+      const who = await account('mgsj');
+      const env = { ...process.env, ...childStorageEngineEnv(), managedStorage__active: 'true' };
+      const run = (args) => {
+        const r = spawnSync('node', [ADMIN_CLI, ...args], { cwd: path.resolve(__dirname, '../../../'), env, encoding: 'utf8', timeout: 90000 });
+        return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+      };
+      /** The whole stdout: one JSON object and its newline. */
+      const onlyJson = (r) => {
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(r.stdout.endsWith('}\n') && r.stdout.indexOf('\n') === r.stdout.length - 1, 'one line: ' + JSON.stringify(r.stdout));
+        return JSON.parse(r.stdout);
+      };
+      const blocker = await who.user.access({ token: cuid(), type: 'shared', name: 'PLATFORM:old-share', permissions: [{ streamId: who.diaryId, level: 'read' }] });
+      let s = onlyJson(run(['managed-storage', 'status', who.username, '--json']));
+      assert.deepEqual(s, { username: who.username, accountId: who.id, enabled: false, streams: s.streams, events: s.events, reserved: [{ id: blocker.attrs.id, name: 'PLATFORM:old-share', blocksRoot: false }] });
+      assert.equal(typeof s.streams, 'number');
+      assert.equal(typeof s.events, 'number');
+      const first = onlyJson(run(['managed-storage', 'root', 'create', who.username, '--json']));
+      assert.deepEqual(Object.keys(first).sort(), ['accessId', 'accountId', 'apiEndpoint', 'existing', 'username']);
+      assert.equal(first.username, who.username);
+      assert.equal(first.accountId, who.id);
+      assert.equal(first.existing, false);
+      const minted = await mint(who);
+      assert.equal(minted.apiEndpoint, first.apiEndpoint, 'the API answers the same root');
+      assert.equal(minted.id, first.accessId);
+      const second = onlyJson(run(['managed-storage', 'root', 'create', who.username, '--json']));
+      assert.equal(second.existing, true);
+      assert.equal(second.apiEndpoint, first.apiEndpoint);
+      s = onlyJson(run(['managed-storage', 'status', who.username, '--json']));
+      assert.equal(s.enabled, true);
+      // Without --json: the text form, unchanged.
+      const text = run(['managed-storage', 'root', 'create', who.username]);
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /MANAGED STORE ROOT ACCESS of .*, existing/);
+      assert.throws(() => JSON.parse(text.stdout));
+      // Refusals: nothing on stdout, the exit codes as without --json.
+      for (const [args, status] of [
+        [['managed-storage', 'status', 'mgsj-nobody-' + cuid().slice(-6).toLowerCase(), '--json'], 1],
+        [['managed-storage', 'root', 'create', 'mgsj-nobody-' + cuid().slice(-6).toLowerCase(), '--json'], 1],
+        [['managed-storage', 'root', 'delete', who.username, '--json'], 2]
+      ]) {
+        const r = run(args);
+        assert.equal(r.status, status, args.join(' ') + ': ' + r.stderr);
+        assert.equal(r.stdout, '', args.join(' ') + ': ' + JSON.stringify(r.stdout));
+      }
+    });
+
     it('[MGS8] bin/admin.js root create on a production-like configuration: `service.api` derived from `dnsLess.publicUrl` or from `core.url` and `dns.domain`, and refused before minting without it', async () => {
       const fs = require('node:fs');
       const os = require('node:os');
