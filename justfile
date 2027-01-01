@@ -60,7 +60,7 @@ run component bin:
 # –––––––––––––----------------------------------------------------------------
 
 # Run code linting on the entire repo (JS style + TS `any` gate + open-type ratchet + createRequire ratchet + event-types fixture)
-lint *options: && lint-ts-any lint-open-types lint-create-require lint-prod-deps lint-event-types
+lint *options: && lint-ts-any lint-open-types lint-create-require lint-prod-deps lint-gcm-tag-length lint-event-types
     eslint {{options}} .
 
 # TypeScript `any` gate: no-explicit-any on TS sources (see eslint.ts-any.config.js)
@@ -79,6 +79,10 @@ lint-create-require:
 # package (pruned by `--omit=dev` → crash-loops the production build). #106.
 lint-prod-deps:
     ./scripts/prod-dep-integrity
+
+# AEAD tag length: every GCM (or other authenticated mode) cipher/decipher in runtime code passes authTagLength
+lint-gcm-tag-length:
+    ./scripts/gcm-tag-length-guard
 
 # Event-types catalogue drift: `test/event-types-flat.json` must match the published
 # catalogue, and the runtime seed must already contain it merged. Fails on drift,

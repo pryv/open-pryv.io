@@ -276,6 +276,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
       // the delegation relationships checked by the shell tool
       'admin.cli.delegation.delegatesAudited',
+      // the accounts listed by the shell tool
+      'admin.cli.users.listed',
       // the erasure ledger's retention shortened by the shell tool, a hostings hierarchy written with --allow-orphans
       'admin.cli.platformConfig.ledgerRetentionShortened', 'admin.cli.platformConfig.orphansAllowed',
       // a secret of the platform rows removed by the shell tool (`set` classifies as a write by its name)

@@ -120,6 +120,15 @@ describe('[BUNDLEENC] Bundle encryption', function () {
       );
     });
 
+    it('[GCMT3] rejects a bundle with 4 bytes of its tag removed (the 16 bytes read as the tag are shifted)', () => {
+      const armored = BundleEncryption.encrypt(SAMPLE_BUNDLE, 'p');
+      const raw = Buffer.from(armored.split('\n').filter((l) => l && !l.startsWith('-----')).join(''), 'base64');
+      const tagStart = 1 + 16 + 12;
+      const truncated = Buffer.concat([raw.subarray(0, tagStart + 12), raw.subarray(tagStart + 16)]);
+      const rearmored = ['-----BEGIN PRYV BOOTSTRAP BUNDLE-----', truncated.toString('base64'), '-----END PRYV BOOTSTRAP BUNDLE-----'].join('\n');
+      assert.throws(() => BundleEncryption.decrypt(rearmored, 'p'), /authentication failed/);
+    });
+
     it('rejects missing armor markers', () => {
       assert.throws(
         () => BundleEncryption.decrypt('just some base64\n', 'p'),

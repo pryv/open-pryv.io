@@ -53,7 +53,7 @@ describe('[ATRENC] AtRestEncryption', () => {
       const raw = Buffer.from(encoded, 'base64');
       assert.equal(raw[0], 1);
       // the algorithm of the previous release: AES-256-GCM, no AAD
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13));
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13), { authTagLength: 16 });
       decipher.setAuthTag(raw.subarray(13, 29));
       assert.equal(Buffer.concat([decipher.update(raw.subarray(29)), decipher.final()]).toString('utf8'), 'secret');
       assert.equal(AtRestEncryption.decrypt(encoded, key, 'tls-cert:other').toString('utf8'), 'secret');

@@ -67,6 +67,16 @@ describe('[OLNU] OAuth2: launch context (unit)', () => {
     assert.equal(openLaunch(STATE_KEY, aad, undefined), null);
   });
 
+  it('[GCMT2] the tag is the last 16 bytes; a block cut by 4, 8 or 12 bytes (its tag read shifted) does not open', () => {
+    const block = { context: { patient: 'p-1' }, burnId: 'b-1', exp: NOW + 60 };
+    const aad = launchAad('launch-app', 'c'.repeat(43));
+    const raw = Buffer.from(sealLaunch(STATE_KEY, aad, block), 'base64url');
+    assert.equal(raw.length, 12 + Buffer.byteLength(JSON.stringify(block)) + 16, 'iv | ciphertext | 16-byte tag');
+    for (const cut of [4, 8, 12]) {
+      assert.equal(openLaunch(STATE_KEY, aad, raw.subarray(0, raw.length - cut).toString('base64url')), null, cut + ' tag bytes cut');
+    }
+  });
+
   it('[OLNU2] the subject binding matches the right account only', async () => {
     const salt = 's'.repeat(16);
     const binding = { salt, digest: subjectDigest(salt, 'user-1') };

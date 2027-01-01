@@ -105,7 +105,7 @@ export function launchAad (clientId: string, codeChallenge: string): string {
 /** Seal a verified block: base64url(iv | ciphertext | tag). */
 export function sealLaunch (stateKey: string, aad: string, block: VerifiedLaunch): string {
   const iv = crypto.randomBytes(IV_BYTES);
-  const cipher = crypto.createCipheriv('aes-256-gcm', sealingKey(stateKey), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', sealingKey(stateKey), iv, { authTagLength: TAG_BYTES });
   cipher.setAAD(Buffer.from(aad, 'utf8'));
   const body = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(block), 'utf8')), cipher.final()]);
   return Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url');
@@ -117,7 +117,8 @@ export function openLaunch (stateKey: string, aad: string, enc: unknown): Verifi
   try {
     const raw = Buffer.from(enc, 'base64url');
     if (raw.length <= IV_BYTES + TAG_BYTES) return null;
-    const decipher = crypto.createDecipheriv('aes-256-gcm', sealingKey(stateKey), raw.subarray(0, IV_BYTES));
+    // The tag length is pinned here as well as by the fixed slice below: a shorter tag never verifies.
+    const decipher = crypto.createDecipheriv('aes-256-gcm', sealingKey(stateKey), raw.subarray(0, IV_BYTES), { authTagLength: TAG_BYTES });
     decipher.setAAD(Buffer.from(aad, 'utf8'));
     decipher.setAuthTag(raw.subarray(raw.length - TAG_BYTES));
     const plain = Buffer.concat([decipher.update(raw.subarray(IV_BYTES, raw.length - TAG_BYTES)), decipher.final()]);

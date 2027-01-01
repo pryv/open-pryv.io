@@ -53,7 +53,8 @@ const SECRET_RE = b64urlOf(SECRET_BYTES);
 const KEY32_RE = b64urlOf(32);
 const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const IV_RE = b64urlOf(12);
-const TAG_RE = b64urlOf(16);
+const TAG_BYTES = 16;
+const TAG_RE = b64urlOf(TAG_BYTES);
 const CIPHERTEXT_RE = /^[A-Za-z0-9_-]+$/;
 
 export interface JoinTokenKeys { macKey: Buffer; sealKey: Buffer }
@@ -234,7 +235,7 @@ export function grantSealer ({ joinerEphPub, sealKey, requestHash: reqHash }: { 
   const aad = hashBytes(reqHash);
   return (grant) => {
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES });
     cipher.setAAD(aad);
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(grant), 'utf8'), cipher.final()]);
     return {
@@ -265,7 +266,8 @@ export function openGrant (answer: unknown, { ephPrivateKey, sealKey, requestHas
   try {
     const joinerEphPub = rawPublicKey(crypto.createPublicKey(ephPrivateKey));
     const key = grantKey(ephPrivateKey, publicKeyFromRaw(a.issEphPub), sealKey, reqHash, { issEphPub: a.issEphPub, joinerEphPub });
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(a.iv, 'base64url'));
+    // The tag length is pinned here as well as by TAG_RE: a shorter tag never verifies.
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(a.iv, 'base64url'), { authTagLength: TAG_BYTES });
     decipher.setAAD(hashBytes(reqHash));
     decipher.setAuthTag(Buffer.from(a.tag, 'base64url'));
     plain = Buffer.concat([decipher.update(Buffer.from(a.ciphertext, 'base64url')), decipher.final()]);
