@@ -11,12 +11,16 @@
   session: shell access to a core is the operator's credential, as for the other `bin/admin.js` commands. It lists
   this core's accounts only (run it on each core of a multi-core platform; each entry then names the account's core,
   `core`). Text: one line per account, fields separated by a tab (default `username`, `id`, `email`, `language`);
-  `--csv`: a header line, then one line per account; `--json`: the route's answer `{ total, users }`, every field or
-  those of `--fields` (`username`, `id`, `email`, `language`, the account fields the platform shows, `core` on a
-  multi-core platform; another name is refused, exit 2). Read-only. Each run is recorded in the platform trail
-  (new method id `admin.cli.users.listed`: the fields, the format and the number of accounts, never a name nor an
-  email) before anything is printed: run it as the server's OS user (`docker exec --user node ...`), as a run whose
-  record cannot be written is refused. `GET /system/admin/users` is unchanged.
+  control characters, line separators and bidirectional overrides in a value show as `?`. `--csv`: a header line,
+  then one line per account; the same characters masked (tab, CR and LF kept, quoted), and a value a spreadsheet
+  would read as a formula (first character `=`, `+`, `-`, `@`, tab or CR) prefixed with `'` (a phone number `+41...`
+  reads `'+41...`): the values are the account holders' own text. `--json`: the route's answer `{ total, users }`,
+  the values as stored, the form for scripts; every field or those of `--fields` (`username`, `id`, `email`,
+  `language`, the account fields the platform shows, `core` on a multi-core platform; another name is refused,
+  exit 2). Read-only. Where the platform trail is kept, each run is recorded there (new method id
+  `admin.cli.users.listed`: the fields, the format and the number of accounts, never a name nor an email) before
+  anything is printed: run it as the server's OS user (`docker exec --user node ...`), as a run whose record cannot
+  be written is refused and prints nothing. `GET /system/admin/users` is unchanged.
 
 ### Certificates: DNS-01 waits for every nameserver of the zone
 

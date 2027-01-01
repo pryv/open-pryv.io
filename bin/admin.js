@@ -1088,18 +1088,47 @@ async function usersListCommand ({ config }, a) {
     return 0;
   }
   const shown = fields ?? USERS_LIST_DEFAULT_FIELDS;
-  const text = (v) => v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
   if (format === 'csv') {
-    const cell = (v) => { const s = text(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    console.log(shown.map(cell).join(','));
-    for (const u of users) console.log(shown.map((f) => cell(u[f])).join(','));
+    console.log(shown.map(csvCell).join(','));
+    for (const u of users) console.log(shown.map((f) => csvCell(u[f])).join(','));
     return 0;
   }
-  // One line per account, the fields separated by a tab; a control character in a value shows as `?`.
-  // eslint-disable-next-line no-control-regex
-  const line = (v) => text(v).replace(/[\u0000-\u001f\u007f]/g, '?');
-  for (const u of users) console.log(shown.map((f) => line(u[f])).join('\t'));
+  // One line per account, the fields separated by a tab.
+  for (const u of users) console.log(shown.map((f) => listedText(u[f]).replace(UNSHOWN_ON_A_LINE, '?')).join('\t'));
   return 0;
+}
+
+/**
+ * What a terminal or a reader of lines must not get from a value set by an
+ * account holder: the C0 and C1 control characters (escape sequences), the
+ * line and paragraph separators and the bidirectional overrides and isolates
+ * (which reorder what the operator reads). Shown as `?`.
+ */
+const UNSHOWN_ON_A_LINE = unshownClass([[0x00, 0x1f], [0x7f, 0x9f], [0x2028, 0x202e], [0x2066, 0x2069]]);
+/** The same in a CSV cell, but for the tab, CR and LF a quoted cell holds. */
+const UNSHOWN_IN_A_CELL = unshownClass([[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0x2028, 0x202e], [0x2066, 0x2069]]);
+
+/** A global character class of the code point ranges `[from, to]`, written as escapes. */
+function unshownClass (ranges) {
+  const esc = (cp) => '\\u' + cp.toString(16).padStart(4, '0');
+  return new RegExp('[' + ranges.map(([from, to]) => esc(from) + '-' + esc(to)).join('') + ']', 'g');
+}
+
+/** A listed value as text: empty when absent, JSON when not a string (`storageUsed`). */
+function listedText (v) {
+  return v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+/**
+ * A CSV cell (RFC 4180 quoting) of a value set by an account holder: masked as
+ * UNSHOWN_IN_A_CELL, and a value a spreadsheet would read as a formula (its
+ * first character `=`, `+`, `-`, `@`, a tab or a CR) prefixed with `'`
+ * (OWASP's CSV injection advice). `--json` gives the values as stored.
+ */
+function csvCell (v) {
+  let s = listedText(v).replace(UNSHOWN_IN_A_CELL, '?');
+  if (/^[=+\-@\t\r]/.test(s)) s = '\'' + s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
 /**
@@ -1610,9 +1639,15 @@ function maxMinutesOf (raw) {
   return n;
 }
 
-/** `--fields`: names separated by commas, each 1 to 64 of A-Z a-z 0-9 _ - (checked against the list's fields once the configuration is read). */
+/**
+ * `--fields`: names separated by commas, each 1 to 128 characters without a
+ * space nor a control character (a custom account field's id may hold any
+ * other character); checked against the list's fields once the configuration
+ * is read.
+ */
 function fieldsOf (raw) {
-  if (!/^[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64})*$/.test(raw)) throw new Error('--fields is a list of field names separated by commas (username,email,...)');
+  // eslint-disable-next-line no-control-regex
+  if (!/^[^,\s\u0000-\u001f\u007f-\u009f]{1,128}(,[^,\s\u0000-\u001f\u007f-\u009f]{1,128})*$/.test(raw)) throw new Error('--fields is a list of field names separated by commas (username,email,...)');
   return raw;
 }
 
@@ -1757,15 +1792,21 @@ function printUsage (stream) {
     '                                                fields GET /system/admin/users answers, for scripts where',
     '                                                the admin key does not reach that route (break-glass);',
     '                                                text: one line per account, the fields separated by a',
-    '                                                tab (default username,id,email,language); --csv: a',
-    '                                                header line, then one line per account; --json: the',
-    '                                                route\'s answer { total, users } (every field, or those',
-    '                                                of --fields). Fields: username, id, email, language, the',
-    '                                                account fields the platform shows, and core on a',
-    '                                                multi-core platform. Read-only; each run is recorded in',
-    '                                                the platform trail (fields and count, never a name), so',
-    '                                                run it as the OS user the server runs as. The output',
-    '                                                holds emails: keep it out of shared logs',
+    '                                                tab (default username,id,email,language; control and',
+    '                                                bidirectional characters show as ?); --csv: a header',
+    '                                                line, then one line per account, a value that a',
+    '                                                spreadsheet would read as a formula (starting with =, +,',
+    '                                                -, @, a tab or a CR) prefixed with \' (so a phone number',
+    '                                                +41... reads \'+41...); --json: the route\'s answer',
+    '                                                { total, users }, values as stored (every field, or those',
+    '                                                of --fields): the form for scripts. The values are the',
+    '                                                account holders\' own text. Fields: username, id, email,',
+    '                                                language, the account fields the platform shows, and',
+    '                                                core on a multi-core platform. Read-only; where the',
+    '                                                platform trail is kept, each run is recorded there',
+    '                                                (fields and count, never a name) before anything is',
+    '                                                printed, so run it as the OS user the server runs as.',
+    '                                                The output holds emails: keep it out of shared logs',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',

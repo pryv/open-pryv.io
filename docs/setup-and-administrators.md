@@ -335,14 +335,25 @@ against its quotas and size limits). In a container, run the tool as the server'
 (the same listing): for the operator's scripts (an erasure replay, a mailing to the account holders) on a platform
 where `auth.adminAccessKeyScope: break-glass` keeps the admin key off that route. It lists this core's accounts only:
 on a multi-core platform run it on each core (each entry then names the core the platform maps the account to,
-`core`). Text: one line per account, the fields separated by a tab (by default `username`, `id`, `email`,
-`language`; a control character in a value shows as `?`); `--csv`: a header line, then one line per account (a
-value with a comma, a quote or a line break between double quotes); `--json`: the route's answer `{ total, users }`,
-with every field or those of `--fields`. `--fields` takes `username`, `id`, `email`, `language`, the account fields
-the platform shows (its custom fields, `storageUsed`, ...) and `core` on a multi-core platform; any other name is
-refused. It reads only; each run is recorded in the platform trail (`admin.cli.users.listed`: the fields, the format
-and the number of accounts, never a name nor an email) before anything is printed, so run it as the server's user.
-The output holds the accounts' emails: keep it out of shared logs.
+`core`). The values are the account holders' own text (an email, a custom field), so the two forms meant to be read
+by a person are made safe to read:
+- text: one line per account, the fields separated by a tab (by default `username`, `id`, `email`, `language`); an
+  absent value is an empty field, a value that is not text (`storageUsed`) is shown as JSON; the control characters
+  (C0 and C1), the line and paragraph separators and the bidirectional overrides and isolates show as `?`;
+- `--csv`: a header line, then one line per account, lines ending with LF; a value with a comma, a quote or a line
+  break is between double quotes; the control characters other than tab, CR and LF and the characters above show
+  as `?`; a value a spreadsheet would read as a formula (its first character `=`, `+`, `-`, `@`, a tab or a CR) is
+  prefixed with `'`, so a phone number `+41...` reads `'+41...` there;
+- `--json`: the route's answer `{ total, users }`, the values as stored, with every field or those of `--fields`:
+  the form for scripts.
+
+`--fields` takes `username`, `id`, `email`, `language`, the account fields the platform shows (its custom fields,
+`storageUsed`, ...) and `core` on a multi-core platform; any other name is refused (exit 2). It reads only, one
+account record after the other (and its core on a multi-core platform), as the route does without paging. Where the
+platform trail is kept, each run is recorded there (`admin.cli.users.listed`: the fields, the format and the number
+of accounts, never a name nor an email) before anything is printed, so run it as the server's user: a run whose
+record cannot be written prints nothing and exits 1. The output holds the accounts' emails: keep it out of shared
+logs.
 
 `accesses revoke` deletes one access of an account of the core it runs on, without the owner's token, as
 `accesses.delete` deletes it: the accesses it created go with it (listed in the output), and the deletion is
@@ -412,7 +423,8 @@ host than a loopback address.
 Each act (setup session, first administrator, finish, code replacement, session start, renewal, step-up and end,
 claim code minted, role claimed or revoked) is recorded with the audit's "without a user" path (the kind of
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
-administrator's own trail when the account is on the core. Reads are not audited. Each `bin/admin.js` act
+administrator's own trail when the account is on the core. Reads of these (setup state,
+roles, sessions) are not audited; the account list (`GET /system/admin/users`) is. Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
 access created or deleted, the platform trail exported or pruned, the consent counterparties audited, an access
 revoked, the accounts listed) writes one line, never a code, to the tool's log and,
