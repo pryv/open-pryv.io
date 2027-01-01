@@ -35,9 +35,8 @@ function makeFakeProcess (replyFn) {
 }
 
 describe('[FORCERENEWIPC] forceRenewIpc.forceRenew', function () {
-  it('happy path: master replies ok with hostname/expiresAt → resolves to {ok:true,...}', async () => {
-    const issuedAt = Date.now() - 1000;
-    const expiresAt = Date.now() + 90 * 24 * 3600 * 1000;
+  it('happy path: master replies the renewal started → resolves to {ok:true, hostname, startedAt, alreadyRunning}', async () => {
+    const startedAt = Date.now() - 1000;
     const proc = makeFakeProcess((sent) => {
       assert.equal(sent.type, 'acme:force-renew');
       assert.ok(sent.requestId);
@@ -47,15 +46,15 @@ describe('[FORCERENEWIPC] forceRenewIpc.forceRenew', function () {
         requestId: sent.requestId,
         ok: true,
         hostname: '*.example.com',
-        issuedAt,
-        expiresAt
+        startedAt,
+        alreadyRunning: false
       };
     });
     const reply = await forceRenew({ hostname: '*.example.com', processHandle: proc, timeoutMs: 1000 });
     assert.equal(reply.ok, true);
     assert.equal(reply.hostname, '*.example.com');
-    assert.equal(reply.issuedAt, issuedAt);
-    assert.equal(reply.expiresAt, expiresAt);
+    assert.equal(reply.startedAt, startedAt);
+    assert.equal(reply.alreadyRunning, false);
   });
 
   it('master replies ok:false with reason → resolves with that reason', async () => {
