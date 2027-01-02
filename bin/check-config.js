@@ -1163,8 +1163,8 @@ try {
         warnings.push('storages.engines.rqlite.auth.enforce is false: first phase of the rollout (this core sends the ' +
           'credentials, its rqlited does not require them); remove the line once every core of the platform has the password');
       } else if (get('core.ip')) {
-        warnings.push('storages.engines.rqlite.auth: this multi-core node requires the rqlite credentials: every core of ' +
-          'the platform must already send these credentials (auth.enforce: false step done everywhere) before one requires them');
+        notes.push('storages.engines.rqlite.auth: this multi-core core requires the rqlite credentials; during a rollout, every ' +
+          'core must send them (auth.enforce: false on all cores) before any core requires them. Nothing to do once the rollout is done.');
       }
     }
   }

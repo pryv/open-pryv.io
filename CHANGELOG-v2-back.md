@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### check-config: the enforced rqlite credentials reminder is a note
+
+- `bin/check-config.js`: on a multi-core core that requires the rqlite credentials (the default), the rollout-order
+  reminder is printed as an information line, no longer as a warning that never cleared once the rollout was done.
+  The `auth.enforce: false` warning is unchanged.
+
 ### PostgreSQL events read: stream lists per event behind a declared-path lookup
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `streamFiltersCheckedPerEvent` takes the

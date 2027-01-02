@@ -764,7 +764,7 @@ describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () 
   function withRqlite (yamlBody, block) {
     return yamlBody.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n' + block);
   }
-  const ROLLOUT = /every core of the platform must already send these credentials \(auth\.enforce: false step done everywhere\) before one requires them/;
+  const ROLLOUT = /this multi-core core requires the rqlite credentials; during a rollout, every core must send them .*Nothing to do once the rollout is done\./;
   const FIRST_PHASE = /auth\.enforce is false: first phase of the rollout.*remove the line once every core of the platform has the password/;
 
   it('[RQAUC1] a multi-core node that requires the credentials is warned about the rollout order; a single core is not', () => {
@@ -777,6 +777,20 @@ describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () 
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.doesNotMatch(res.stdout, ROLLOUT);
     assert.doesNotMatch(res.stdout, /rqlite\.auth/);
+  });
+
+  it('[RQNT1] the enforced-credentials reminder is a note, not a warning, and adds no warning', () => {
+    const multi = withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n`);
+    const res = runCheck(multi);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, ROLLOUT);
+    assert.doesNotMatch(res.stdout, /⚠ .*requires the rqlite credentials/);
+    const counted = /(\d+) warning\(s\):/.exec(res.stdout);
+    const others = (res.stdout.match(/⚠/g) || []).length;
+    assert.strictEqual(counted == null ? 0 : Number(counted[1]), others);
+    const off = runCheck(withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n        enforce: false\n`));
+    assert.match(off.stdout, /⚠ storages\.engines\.rqlite\.auth\.enforce is false/);
+    assert.doesNotMatch(off.stdout, ROLLOUT);
   });
 
   it('[RQAUC2] enforce: false is the first phase of the rollout (warning)', () => {
