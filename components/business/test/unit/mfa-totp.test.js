@@ -57,8 +57,9 @@ describe('[TOTP] in-process TOTP/HOTP primitive', function () {
         assert.strictEqual(base32Decode(unpadded).toString('ascii'), v.plain);
       });
     }
-    it('[TOTPBcase] decode tolerates lower case and whitespace', function () {
+    it('[TOTPBcase] decode tolerates lower case, whitespace, and trailing whitespace after padding', function () {
       assert.strictEqual(base32Decode('mz xw 6y tb').toString('ascii'), 'fooba');
+      assert.strictEqual(base32Decode('MZXW6YTBOI==== \n').toString('ascii'), 'foobar');
     });
     it('[TOTPBbad] decode rejects invalid characters', function () {
       assert.throws(() => base32Decode('MZXW6YT1'), /invalid character/);
