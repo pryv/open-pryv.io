@@ -35,6 +35,39 @@ Tests `[ASBK1]` to `[ASBK5]`.
   (`isLimitedToThisCore`, `mayBeRedirected`, `guardsPortalLockout`, `secondFactorShown`), the admin ops copy of
   `isStepUpMissing` is gone, and `[ASBK8]` pins the remaining "not a session" readings.
 
+### check-config: the enforced rqlite credentials reminder is a note
+
+- `bin/check-config.js`: on a multi-core core that requires the rqlite credentials (the default), the rollout-order
+  reminder is printed as an information line, no longer as a warning that never cleared once the rollout was done.
+  The `auth.enforce: false` warning is unchanged.
+
+### PostgreSQL events read: stream lists per event behind a declared-path lookup
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `streamFiltersCheckedPerEvent` takes the
+  `any` lists of every stream query (OR-ed ones too) when a condition of the read is served by a declared-path
+  index on the local store's tables (`isIndexedLookup`, through `indexServes`), with or without a limit. The
+  probe then runs `fewIndexedMatches` first, one `count(*)` of the events matching every condition but the
+  stream filter, stopped at `INDEXED_LOOKUP_MAX` (1,000), in a savepoint with a 100 ms statement time limit of
+  its own (`INDEXED_LOOKUP_COUNT_MS`; a count cut by it, SQLSTATE 57014, answers "not few" and is cached like
+  any decision): below the bound every list is checked per event (`STREAM_LIST_FILTER`, `OFFSET 0`) and the
+  slice is not measured; otherwise a paged single-query read is measured as before (first
+  `PER_EVENT_MAX_LISTS` lists) and any other keeps the join. The decision is cached like the slice's; the key
+  now holds the number of stream queries and, for a `prefix`, its length rounded up to a power of two; `wanted`
+  is null for a read that is not measured. Reads without such a condition and the managed store
+  (`createUserEventsPG` over other tables, where no declared-path index exists) are unchanged.
+- `storages/engines/postgresql/src/contentIndexShape.ts`: `indexServes(condition, readTypes)`: the condition
+  carries an index clause and a valid index of its path holds every type the read can return (a declaration
+  without `types`, or a read of exact types all in the declaration's list; a declaration with `types` builds
+  indexes with `type IN (...)` in their predicate). `setServedDeclarations`, called by the reconciler once the
+  indexes are built or found valid (a declaration whose index another session is still building is left out);
+  `setDeclaredPaths` empties it. The SQL compile (`indexClauseOf`) is unchanged.
+- Tests: `[PGCQ9]` to `[PGCQ18]` (engine: SQL shape, plan's link lookups, join parity, no slice, OR-ed lists,
+  an unselective prefix planned as before, the managed-store tables, the cached count, a count cut by its
+  time limit or failing, the stream-query count in the key, a declaration restricted by `types` (its index
+  used by the count and the read) and a path not yet served, prefix length classes, and on the server a cut
+  count followed by the paged read's slice under the pool's time limit) and `[CQAS]` (API, both engines: an app access reading 230 of 240 streams, no `streams`
+  parameter, `in` of 100 keys, `state: 'all'`, a prefix in a time window, OR-ed stream queries).
+
 ### AES-256-GCM: the tag length is pinned on every cipher
 
 Every `createCipheriv` / `createDecipheriv('aes-256-gcm', ...)` in the server now passes `authTagLength: 16`. The

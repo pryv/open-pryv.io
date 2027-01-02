@@ -56,12 +56,21 @@ type IndexClause = 'value' | 'prefix' | 'prefixStart' | null;
 
 /** The declared (field, path) pairs, as the last reconciliation of this process saw them. */
 let declaredPaths: ReadonlySet<string> = new Set();
+/**
+ * The declarations whose indexes the last reconciliation of this process left
+ * valid, by (field, path): the `types` of each (empty for every type). This
+ * process's view at its last reconciliation: an index dropped or replaced
+ * afterwards by another process stays counted on until this one restarts; the
+ * count's time limit (`INDEXED_LOOKUP_COUNT_MS` in the events store) bounds
+ * what such a read costs.
+ */
+let servedDeclarations: ReadonlyMap<string, ReadonlyArray<readonly string[]>> = new Map();
 /** Whether the database counts text in bytes (`SQL_ASCII`), as the last reconciliation saw it. */
 let countsBytes = false;
 
 export {
   MAX_INDEXED_STRING_CHARS, PREFIX_INDEX_CHARS,
-  valueIndexPredicate, prefixIndexKey, setDeclaredPaths, indexClauseOf, prefixKeyStart, serverLength
+  valueIndexPredicate, prefixIndexKey, setDeclaredPaths, setServedDeclarations, indexClauseOf, indexServes, prefixKeyStart, serverLength
 };
 export type { IndexClause };
 
@@ -76,6 +85,36 @@ function pathKey (field: IndexedField, segments: string[] | null): string {
 function setDeclaredPaths (paths: Array<{ field: IndexedField, segments: string[] | null }>, serverEncoding: string = 'UTF8'): void {
   declaredPaths = new Set(paths.map((p) => pathKey(p.field, p.segments)));
   countsBytes = serverEncoding.toUpperCase() === 'SQL_ASCII';
+  servedDeclarations = new Map(); // until the reconciliation says which indexes are there
+}
+
+/**
+ * Record the declarations whose indexes are valid (called by the reconciler
+ * once the indexes are built or found; one still being built by another
+ * session is left out).
+ */
+function setServedDeclarations (declarations: Array<{ field: IndexedField, segments: string[] | null, types: string[] }>): void {
+  const served = new Map<string, Array<readonly string[]>>();
+  for (const { field, segments, types } of declarations) {
+    const key = pathKey(field, segments);
+    served.set(key, [...(served.get(key) ?? []), [...types]]);
+  }
+  servedDeclarations = served;
+}
+
+/**
+ * Whether an index of a declared path can serve `condition` in a read whose
+ * type filter is `readTypes` (null: none): the condition carries an index
+ * clause, and a valid index of its path holds every type the read can return.
+ * A declaration restricted by `types` is an index with `type IN (...)` in its
+ * predicate, which the planner uses only for a read of exact types among them.
+ */
+function indexServes (condition: NormalizedCondition, readTypes: readonly string[] | null): boolean {
+  if (indexClauseOf(condition) == null) return false;
+  const declarations = servedDeclarations.get(pathKey(condition.field, condition.path));
+  if (declarations == null) return false;
+  return declarations.some((types) => types.length === 0 ||
+    (readTypes != null && readTypes.length > 0 && readTypes.every((t) => !t.includes('*') && types.includes(t))));
 }
 
 /** The length of one character as the server counts it. */

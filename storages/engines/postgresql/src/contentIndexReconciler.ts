@@ -35,7 +35,7 @@
 import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 import { acquireAdvisoryLock, releaseAdvisoryLock } from './advisoryLock.ts';
-import { valueIndexPredicate, prefixIndexKey, setDeclaredPaths } from './contentIndexShape.ts';
+import { valueIndexPredicate, prefixIndexKey, setDeclaredPaths, setServedDeclarations } from './contentIndexShape.ts';
 const require = createRequire(import.meta.url);
 
 const crypto = require('node:crypto');
@@ -170,7 +170,13 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
     await acquireAdvisoryLock(client, CONTENT_INDEXES_LOCK_KEY, logger, { label: LOCK_LABEL, holderDoing: 'reconciling them' });
     let failed = false;
     try {
-      return await reconcileLocked(client, desired, logger);
+      const summary = await reconcileLocked(client, desired, logger);
+      // The reads lean on an index only once it is valid: a declaration with
+      // an index another session is still building is left out.
+      const building = new Set(summary.building);
+      setServedDeclarations(declared.flatMap((declaration, i) =>
+        buildIndexStatements(declaration).some((o) => o.kind === 'index' && building.has(o.name)) ? [] : [paths[i]]));
+      return summary;
     } catch (err) {
       failed = true;
       throw err;
