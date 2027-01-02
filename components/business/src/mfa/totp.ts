@@ -42,7 +42,7 @@ function base32Encode (buf: Buffer): string {
 
 /** RFC 4648 Base32 decode; tolerant of padding, whitespace and lower case. */
 function base32Decode (str: string): Buffer {
-  const clean = String(str).toUpperCase().replace(/=+$/, '').replace(/\s+/g, '');
+  const clean = String(str).toUpperCase().replace(/\s+/g, '').replace(/=+$/, '');
   let bits = 0;
   let value = 0;
   const out: number[] = [];
