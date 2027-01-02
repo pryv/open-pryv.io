@@ -26,9 +26,46 @@ export const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it 
  * call, a kind a later release adds) is judged by what it holds, so that an
  * unknown kind is the weakest subject (no platform-wide permission, the
  * second factor always missing, this core's accounts only).
+ *
+ * No subject at all: nothing reaches these readings without one (every call
+ * comes through the /system gate). Where a reading must still pick, a reach
+ * (`isLimitedToThisCore`, `mayBeRedirected`) reads it as limited, and a
+ * writer's name (`updatedByOf`, `actorOf`) or a check the key never needs
+ * (`isStepUpMissing`, the review conflict) as the key, as before.
  */
 export function isKeyLike (subject: AdminSubject | undefined): boolean {
   return subject?.kind === 'key' || subject?.kind === 'setup';
+}
+
+/**
+ * Whether the subject reads and changes this core's accounts only (an
+ * administrator session, whose grant may cover this core alone, and any kind
+ * but the admin key and the setup session).
+ */
+export function isLimitedToThisCore (subject: AdminSubject | undefined): boolean {
+  return !isKeyLike(subject);
+}
+
+/** Whether an act held on another core may answer a redirect (307) to it: the admin key and the setup session only (no other credential is sent elsewhere). */
+export function mayBeRedirected (subject: AdminSubject | undefined): boolean {
+  return isKeyLike(subject);
+}
+
+/** Whether a lockout guard of the portal applies to the subject: any subject but the admin key (bound to no origin). */
+export function guardsPortalLockout (subject: AdminSubject | undefined): boolean {
+  return subject != null && subject.kind !== 'key';
+}
+
+/**
+ * The second factor behind the subject, for a write that requires one:
+ * `not-needed` (the admin key, a setup session, a signed core-to-core call),
+ * `proven` (a session whose sign-in passed one), `missing` (any other
+ * session, and any other kind).
+ */
+export function secondFactorShown (subject: AdminSubject | undefined): 'not-needed' | 'proven' | 'missing' {
+  if (subject == null || isKeyLike(subject) || subject.kind === 'peer') return 'not-needed';
+  if (subject.kind === 'session' && subject.session?.secondFactor === true) return 'proven';
+  return 'missing';
 }
 
 /**

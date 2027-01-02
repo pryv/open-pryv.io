@@ -13,7 +13,7 @@ import { buildEffectiveConfig, scopesFromStores } from 'business/src/effectiveCo
 import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFingerprints.ts';
 import { sharedSecretsKeyCores } from 'business/src/platformConfig/secrets.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
-import { holdsPlatformPermission, isKeyLike } from './helpers/ownerGate.ts';
+import { holdsPlatformPermission, isLimitedToThisCore, mayBeRedirected } from './helpers/ownerGate.ts';
 import { filesReport } from 'business/src/platformConfig/filesReport.ts';
 import { hostingsOf, placeHosting, DEFAULT_HOSTING } from 'business/src/admin/scopes.ts';
 import { closedOf, closedInFiles, joined } from 'business/src/admin/coreAvailability.ts';
@@ -163,7 +163,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // the admin key and the setup session) reads the accesses of this core's
       // accounts only (its grant may cover this core alone). The admin key
       // keeps the platform-wide read.
-      if (!isKeyLike((context as { adminSubject?: AdminSubject }).adminSubject) && !platform.isSingleCore) {
+      if (isLimitedToThisCore((context as { adminSubject?: AdminSubject }).adminSubject) && !platform.isSingleCore) {
         const stored = entry.usernameToken ?? entry.username;
         const holderCore = typeof stored === 'string' ? await platform.getUserCoreByPreHashedUsername(stored) : null;
         if (holderCore !== platform.coreId) return next(errors.unknownResource('access', params.accessId));
@@ -473,7 +473,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
     // No redirect but for the admin key and the setup session (a browser
     // drops its header on it; another credential is not sent elsewhere).
-    if (!isKeyLike((context as { adminSubject?: AdminSubject }).adminSubject)) {
+    if (!mayBeRedirected((context as { adminSubject?: AdminSubject }).adminSubject)) {
       return errors.invalidOperation(message, { homeCoreUrl: usable });
     }
     result.redirect = usable;

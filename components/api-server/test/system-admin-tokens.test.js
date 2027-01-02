@@ -39,6 +39,7 @@ const { TOKEN_PERMISSIONS } = require('business/src/admin/permissions.ts');
 const { MAX_LIVE_TOKENS } = require('business/src/admin/tokens.ts');
 const { SYSTEM_ROUTES } = require('api-server/src/routes/system-permissions.ts');
 const apiMethods = require('audit/src/ApiMethods.ts');
+const { setTokenRefusalWindowForTests } = require('api-server/src/routes/tokenRefusalBudget.ts');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
@@ -199,6 +200,19 @@ describe('[SATK] script tokens', function () {
     assert.equal(list.status, 200, JSON.stringify(list.body));
     assert.deepEqual(list.body.tokens.map((x) => [x.name, x.state]).sort(), [['satk headers', 'active'], ['satk mailer', 'active'], ['satk nightly', 'active']]);
     assert.ok(!JSON.stringify(list.body).includes(minted.secret.slice(9)), 'no secret in the list');
+    // `here`: whether this core takes each token now (the row's state is the platform's).
+    const nightly = list.body.tokens.find((x) => x.name === 'satk nightly');
+    assert.deepEqual(nightly.here, { usable: true, reason: null, permissions: ['users:read', 'managedStorage:read'] });
+    await withInjectedConfig({ admin: { scriptTokens: { accept: false, maxTtlDays: 30 } } }, async () => {
+      const off = await coreRequest.get('/system/admin/tokens').set(asSession(own.session));
+      assert.deepEqual(off.body.tokens.map((x) => [x.name, x.state, x.here.reason]).sort(),
+        [['satk headers', 'active', 'core-policy'], ['satk mailer', 'active', 'core-policy'], ['satk nightly', 'active', 'core-policy']]);
+    });
+    await withInjectedConfig({ admin: { scriptTokens: { maxTtlDays: 30 } } }, async () => {
+      const capped = await coreRequest.get('/system/admin/tokens').set(asSession(own.session));
+      assert.deepEqual(capped.body.tokens.map((x) => [x.name, x.here.reason]).sort(),
+        [['satk headers', 'ttl-cap'], ['satk mailer', 'ttl-cap'], ['satk nightly', null]]);
+    });
     // An auditor lists them too, with the admin key under break-glass.
     assert.equal((await coreRequest.get('/system/admin/tokens').set(asSession(await sessionOf(service.userId)))).status, 200);
     await withInjectedConfig({ auth: { adminAccessKeyScope: 'break-glass' } }, async () => {
@@ -299,7 +313,7 @@ describe('[SATK] script tokens', function () {
     assert.equal(res.body.error.data.id, 'token-limit-reached');
   });
 
-  it('[SATK5] a valid token gets 404 on every other route of the /system table, each refusal recorded with its route; and outside /system', async () => {
+  it('[SATK5] a valid token gets 404 on every other route of the /system table, the refusals recorded once (the bound); and outside /system', async () => {
     const own = await owner();
     const target = await freshUser('satktgt');
     const minted = await mint(own.session, { permissions: [...TOKEN_PERMISSIONS] });
@@ -313,25 +327,39 @@ describe('[SATK] script tokens', function () {
       assert.equal(res.status, 404, e.method + ' ' + e.path + ': ' + res.status + ' ' + JSON.stringify(res.body).slice(0, 200));
     }
     if (trailKept) {
-      const recs = await trail(PLATFORM_TRAIL_USER_ID, 'admin.token.refused', since, others.length);
-      assert.equal(recs.length, others.length, 'one record per refused call');
-      for (const r of recs) {
-        assert.equal(r.content.record.target.tokenId, minted.token.id);
-        assert.equal(r.content.record.result.reason, 'route');
-        assert.equal(r.content.record.subject.via, 'admin-token');
-        assert.equal(r.content.record.subject.userId, own.userId);
-      }
-      const routes = new Set(recs.map((r) => r.content.record.target.methodId).filter((m) => m != null));
-      for (const e of others.filter((x) => x.methodId != null)) assert.ok(routes.has(e.methodId), 'recorded: ' + e.methodId);
+      // More than a hundred refusals of one token for one reason within the minute: one record.
+      const recs = await trail(PLATFORM_TRAIL_USER_ID, 'admin.token.refused', since, 2);
+      assert.equal(recs.length, 1, 'one record for the pair (token, route)');
+      const r = recs[0];
+      assert.equal(r.content.record.target.tokenId, minted.token.id);
+      assert.equal(r.content.record.target.methodId, others[0].methodId ?? undefined, 'the first refused route');
+      assert.equal(r.content.record.result.reason, 'route');
+      assert.equal(r.content.record.result.suppressed, undefined);
+      assert.equal(r.content.record.subject.via, 'admin-token');
+      assert.equal(r.content.record.subject.userId, own.userId);
     }
     // Outside /system the header is no credential at all.
     assert.equal((await coreRequest.get('/reg/admin/servers').set(asToken(minted.secret))).status, 404, '/reg/admin');
-    assert.notEqual((await coreRequest.delete('/users/' + target.username).set(asToken(minted.secret))).status, 200, 'account deletion');
-    assert.notEqual((await coreRequest.get('/' + target.username + '/events').set(asToken(minted.secret))).status, 200, 'a user API call');
+    const del = await coreRequest.delete('/users/' + target.username).set(asToken(minted.secret));
+    // The deletion route answers a refused credential as an unknown resource.
+    assert.equal(del.status, 404, 'account deletion: ' + JSON.stringify(del.body));
+    assert.equal(del.body.error?.id, 'unknown-resource');
+    const call = await coreRequest.get('/' + target.username + '/events').set(asToken(minted.secret));
+    assert.ok([401, 403].includes(call.status), 'a user API call: ' + call.status + ' ' + JSON.stringify(call.body));
     assert.ok(await usersRepository.getUserById(target.userId), 'the account is still there');
   });
 
   it('[SATK6] the ways a token ends or is refused at use: each 404, recorded with its reason', async () => {
+    // Every refusal recorded here (no bound): the bound has its own test, [SATK11].
+    setTokenRefusalWindowForTests(0);
+    try {
+      await endsAndRefusals();
+    } finally {
+      setTokenRefusalWindowForTests(null);
+    }
+  });
+
+  async function endsAndRefusals () {
     const own = await owner();
     const since = secondsNow();
     const reasons = [];
@@ -357,6 +385,10 @@ describe('[SATK] script tokens', function () {
     assert.equal((await users(t2.secret)).status, 200);
     await roles.revokeSessionsOf(db, svc.userId, Date.now());
     await refused(await users(t2.secret), 'holder', 'sessions revoked');
+    // A token minted for it within the clock tolerance would be refused too: the mint says so.
+    const tooSoon = await mintReq(asSession(own.session), { name: 'satk soon', permissions: ['users:read'], holderUserId: svc.userId });
+    assert.equal(tooSoon.status, 400, JSON.stringify(tooSoon.body));
+    assert.equal(tooSoon.body.error.data.id, 'holder-recently-revoked');
     // An expiring grant that expired.
     const exp = await freshUser('satkexp');
     await roles.grantRole(db, exp.userId, { role: 'auditor', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now(), expiresAt: Date.now() + 3000 });
@@ -410,6 +442,29 @@ describe('[SATK] script tokens', function () {
       const recs = await trail(PLATFORM_TRAIL_USER_ID, 'admin.token.refused', since, reasons.length);
       assert.deepEqual(recs.filter((r) => r.time < unknownSince).map((r) => r.content.record.result.reason).sort(), [...reasons].sort());
       assert.equal(recs.filter((r) => r.time >= unknownSince).length, 0, 'nothing recorded for what names no token');
+    }
+  }
+
+  it('[SATK11] the refusal records are bounded per token and reason: one per window, the next with `suppressed`; also on a core that takes no token', async () => {
+    const own = await owner();
+    const minted = await mint(own.session, { permissions: ['users:read'] });
+    setTokenRefusalWindowForTests(1500);
+    try {
+      const since = secondsNow();
+      for (let i = 0; i < 6; i++) assert.equal((await coreRequest.get('/system/admin/roles').set(asToken(minted.secret))).status, 404);
+      // Another reason of the same token has its own window.
+      await withInjectedConfig({ admin: { scriptTokens: { accept: false } } }, async () => {
+        for (let i = 0; i < 3; i++) assert.equal((await users(minted.secret)).status, 404, 'accept false');
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      assert.equal((await coreRequest.get('/system/admin/roles').set(asToken(minted.secret))).status, 404);
+      if (trailKept) {
+        const recs = await trail(PLATFORM_TRAIL_USER_ID, 'admin.token.refused', since, 3);
+        const byReason = recs.map((r) => [r.content.record.result.reason, r.content.record.result.suppressed ?? 0]).sort();
+        assert.deepEqual(byReason, [['core-policy', 0], ['route', 0], ['route', 5]], JSON.stringify(recs.map((r) => r.content.record.result)));
+      }
+    } finally {
+      setTokenRefusalWindowForTests(null);
     }
   });
 

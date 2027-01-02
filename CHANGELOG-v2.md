@@ -7,26 +7,32 @@
 - New credential `Authorization: AdminToken pryv-adm-<43 characters>` on `/system`, for a script that runs where
   no one signs in (a mailer, a reporting job, a disaster-recovery box). **Off until a core's own configuration file
   sets `admin.scriptTokens.accept: true`**: set it on every core a script calls (a multi-core script calls each
-  core). No breaking change: nothing changes on a core that does not set it.
+  core). No breaking change: a core that does not set it refuses every token (404) and every mint; the only thing
+  it does with a token is record a refusal of a known one, at most once a minute per token and reason.
 - It reaches two reads and nothing else: `GET /system/admin/users` (the core's accounts, with their emails) and
   `GET /system/admin/managed-storage/accounts/:username` (an account's managed-store status). The permissions a
   token may carry (`users:read`, `managedStorage:read`) and the routes that take one are closed lists in code. A
   token never writes, never reaches a step-up act, never mints a credential (claim codes, roles, the managed store's
   root access: from a script, use `bin/admin.js managed-storage root create --json` on the account's core), and is
-  refused from a browser (a request with an `Origin` header; no CORS header is sent). Every refusal answers 404.
+  refused with an `Origin` header (a browser's cross-origin call; no CORS header is sent). Every refusal answers 404.
 - A token hangs off an account holding an administrator role (its holder: the minting owner, or a service
   identity such as an account granted `auditor` at `core:<id>`). On each core it gives the permissions listed on it
   that the holder's grants give there now, under that core's `admin.localPolicy`; it ends when the holder's role
-  ends, with `bin/admin.js sessions revoke <holder>`, when it expires (always: `expiresInDays`, default 90) or is
+  ends, with `bin/admin.js sessions revoke <holder>` (a token minted up to 60 seconds after the revocation is refused
+  too, for a minting core whose clock is ahead), when it expires (always: `expiresInDays`, default 90) or is
   revoked.
 - New routes: `POST /system/admin/tokens { name, permissions, expiresInDays?, holderUserId? }` (a platform owner's
   administrator session with a recent second factor; never the admin key; answers `{ token, secret }` once, 201, not
   cached), `GET /system/admin/tokens` (`adminTokens:read`, or the admin key, break-glass too: each token with its
-  `state` on this core), `DELETE /system/admin/tokens/:tokenId` (`adminTokens:write` with a recent second factor, or
-  the admin key, break-glass too; idempotent). Mint refusals: 400 `invalid-parameters-format` (`data.allowed` lists
-  the permissions), 400 `invalid-operation` with `data.id` `script-tokens-off`, `holder-without-role`,
-  `token-limit-reached` (100 live tokens on the platform); revoke: 404 for an unknown id, 400
-  `ambiguous-token-id`.
+  row's `state`, the same on every core, `active | expired | revoked | holder-without-role`, the last also after a
+  `sessions revoke` of a holder who keeps its role; and `here: { usable, reason, permissions }`, whether the core that
+  answers takes it now, `reason` one of `core-policy | revoked | expired | holder | ttl-cap | no-permission`; a read
+  only: it deletes nothing), `DELETE /system/admin/tokens/:tokenId` (`adminTokens:write` with a recent second
+  factor, or the admin key, break-glass too; idempotent). The mint and the revocation delete the rows ended for more
+  than 30 days. Mint refusals: 400 `invalid-parameters-format` (`data.allowed` lists the permissions), 400
+  `invalid-operation` with `data.id` `script-tokens-off`, `holder-without-role`, `holder-recently-revoked` (its
+  sessions were revoked under a minute ago: the token would be refused), `token-limit-reached` (100 live tokens on
+  the platform); revoke: 404 for an unknown id, 400 `ambiguous-token-id`.
 - New permissions `adminTokens:read` (`owner`, `operator`, `auditor`) and `adminTokens:write` (`owner`; step-up,
   platform-only); new portal capability `adminTokens` (never locked by `admin.lockdown`).
 - New configuration keys, per core and in the files only (never in the platform store):
@@ -37,7 +43,9 @@
   then (an effect only where tokens exist).
 - Audit: new method ids `system.adminTokens.create`, `system.adminTokens.delete` (platform trail, never the secret
   nor its hash), `system.adminTokens.list` (a read, not recorded), `admin.token.refused` (a known token refused by
-  the gate: its id, the route's method id, the reason), `admin.cli.token.revoked`, and the holder's own trail rows
+  the gate: its id, the route's method id, the reason; at most one record per token and reason per minute in each
+  API process, the next one with `result.suppressed`, the refusals left out; every refusal keeps its log line),
+  `admin.cli.token.revoked`, and the holder's own trail rows
   `admin.token.created`, `admin.token.revoked`. A use is recorded by the route's method with `subject.via:
   admin-token`, the token id and name (audit access `admin-token`); `GET /system/admin/audit?subject=admin-token`
   selects them. An audit filter that lists method ids one by one must add the new ids to keep them.
@@ -51,9 +59,10 @@
 - `node bin/admin.js managed-storage status <username> --json` prints `{ username, accountId, enabled, streams,
   events, reserved: [{ id, name, blocksRoot }] }`; `managed-storage root create <username> --json` prints
   `{ username, accountId, accessId, apiEndpoint, existing }` (`existing: true` when the root existed; the
-  `apiEndpoint` carries the root's token: keep the output out of shared logs). In both, stdout holds that one JSON
-  object and a newline, nothing else: logs and errors stay on stderr, the exit codes and the platform-trail record
-  are those of the text form. Without `--json` the output is unchanged. `--json` is refused on `root delete`.
+  `apiEndpoint` carries the root's token: keep the output out of shared logs; `recorded: false` is added when the
+  platform-trail record failed after the mint). In both, stdout holds that one JSON object and a newline, nothing
+  else: logs and errors stay on stderr, the exit codes and the platform-trail record are those of the text form.
+  Without `--json` the output is unchanged. `--json` is refused on `root delete`.
 
 ### Operator tool: `bin/admin.js users list`, the account list from a core's shell
 

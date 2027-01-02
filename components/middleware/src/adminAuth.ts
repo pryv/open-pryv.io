@@ -17,7 +17,7 @@ import { readLocalPolicy } from 'business/src/admin/localPolicy.ts';
 import { readSetupState } from 'business/src/admin/setupState.ts';
 import { readAdminConfig, portalUrl } from 'business/src/admin/config.ts';
 import { hashToken } from 'business/src/admin/codes.ts';
-import { resolveScriptToken } from 'business/src/admin/tokens.ts';
+import { resolveScriptToken, tokenHereContext } from 'business/src/admin/tokens.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'business/src/auth/peerSignature.ts';
 
@@ -41,8 +41,9 @@ import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'bu
  * - a script token (`Authorization: AdminToken pryv-adm-...`, see
  *   `business/src/admin/tokens.ts`), on the routes that accept `token`, on a
  *   core whose files set `admin.scriptTokens.accept: true`, once setup is
- *   finished, never from a browser (a request with an `Origin` is refused and
- *   gets no CORS header): it holds the permissions listed on it that the
+ *   finished, never with an `Origin` header (a browser's cross-origin call:
+ *   refused, no CORS header; no browser holds a token as an ambient
+ *   credential): it holds the permissions listed on it that the
  *   allow-list keeps and its holder's grants give on this core. A step-up
  *   permission is never reached. A known token refused here is recorded
  *   (`onTokenRefused`, with the reason); an unknown value is logged only.
@@ -308,9 +309,8 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
      */
     async function tokenGate (token: string, rule: AdminRouteRule | null): Promise<void> {
       const store = opts.store();
-      const adminConfig = readAdminConfig(config);
-      const resolved = await resolveScriptToken(store, token, now(),
-        { core: coreContext(config), policy: readLocalPolicy(config), maxTtlMs: adminConfig.scriptTokens.maxTtlMs });
+      const here = tokenHereContext(config);
+      const resolved = await resolveScriptToken(store, token, now(), here);
       if (resolved == null) return refuse('unknown script token');
       const known = resolved.ok
         ? { tokenId: resolved.token.id, tokenName: resolved.token.name, holder: resolved.token.holder }
@@ -323,7 +323,7 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
         }
         refuse('script token refused: ' + reason);
       }
-      if (!adminConfig.scriptTokens.accept) return await refuseToken('core-policy');
+      if (!here.accept) return await refuseToken('core-policy');
       if (req.headers.origin != null) return await refuseToken('origin');
       if (!resolved.ok) return await refuseToken(resolved.reason);
       if (rule == null || rule.auth !== 'admin' || !accepts(rule, 'token') || rule.permission == null) return await refuseToken('route');

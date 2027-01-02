@@ -66,6 +66,12 @@ export type RoleRow = {
   updatedAt: number;
   /** Admin sessions created before this time are refused (sessions cannot be listed to delete them). */
   sessionsRevokedAt?: number | null;
+  /**
+   * When its sessions were revoked (`revokeSessionsOf`, not a new row's stamp): the script tokens it holds minted
+   * up to this time plus the clock tolerance are refused (a token is minted on another core's clock and lives
+   * far longer than a session).
+   */
+  tokensRevokedAt?: number | null;
   /** The account removed its second factor at this time: its admin sessions whose factor was proven before read `secondFactor: false`. */
   secondFactorClearedAt?: number | null;
 };
@@ -247,12 +253,16 @@ export async function revokeRole (db: AdminStore, userId: string, opts: { role?:
   return true;
 }
 
-/** Refuse every admin session of this account created before `now`. False when it holds no role. */
+/**
+ * Refuse every admin session of this account created before `now`, and every
+ * script token it holds minted before `now` (with the clock tolerance of
+ * tokens.ts). False when it holds no role.
+ */
 export async function revokeSessionsOf (db: AdminStore, userId: string, now: number): Promise<boolean> {
   const done = await updatePlatformKv(db, roleKey(userId), (raw) => {
     const current = parseRow(raw);
     if (current == null) return null;
-    return { next: JSON.stringify({ ...current, sessionsRevokedAt: now, updatedAt: now }), result: true };
+    return { next: JSON.stringify({ ...current, sessionsRevokedAt: now, tokensRevokedAt: now, updatedAt: now }), result: true };
   });
   return done != null;
 }

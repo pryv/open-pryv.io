@@ -20,7 +20,7 @@
 //   node bin/admin.js roles grant <userId | username> --role <r> --scope <s> [--expires 30d] [--force]
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
 //   node bin/admin.js sessions revoke <userId | username>   # its script tokens too
-//   node bin/admin.js tokens list [--json]                  # the script tokens (AdminToken), never a secret
+//   node bin/admin.js tokens list [--json]                  # the script tokens (AdminToken), usable here or not, never a secret
 //   node bin/admin.js tokens revoke <tokenId>
 //   node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
 //                                                # one access deleted as accesses.delete does, without the owner's token
@@ -763,13 +763,15 @@ async function sessionsCommand (ctx, a) {
 
 /**
  * `tokens list [--json]`: every script token of the platform (the rows are
- * platform-wide) with its state as this core reads it (active, expired,
- * revoked, holder-without-role); ids, names, holders, never a secret.
- * Reads only, not recorded (as the route's list).
+ * platform-wide): the row's state (active, expired, revoked,
+ * holder-without-role) and whether this core takes it now (`here`: usable,
+ * or why not: core-policy, revoked, expired, holder, ttl-cap, no-permission);
+ * ids, names, holders, never a secret. Reads only (deletes nothing), not
+ * recorded (as the route's list).
  */
-async function tokensListCommand ({ db }, a) {
-  const { listTokens } = require('../components/business/src/admin/tokens.ts');
-  const list = await listTokens(db, Date.now());
+async function tokensListCommand ({ config, db }, a) {
+  const { listTokens, tokenHereContext } = require('../components/business/src/admin/tokens.ts');
+  const list = await listTokens(db, Date.now(), tokenHereContext(config));
   if (a.json) {
     process.stdout.write(JSON.stringify({ tokens: list }) + '\n');
     return 0;
@@ -780,6 +782,7 @@ async function tokensListCommand ({ db }, a) {
   }
   for (const t of list) {
     console.log([t.id, t.state, JSON.stringify(t.name), 'holder ' + t.holder, t.permissions.join(','), 'expires ' + iso(t.expiresAt),
+      t.here.usable ? 'usable here (' + t.here.permissions.join(',') + ')' : 'not usable here: ' + t.here.reason,
       ...(t.revokedAt != null ? ['revoked ' + iso(t.revokedAt) + ' by ' + t.revokedBy] : [])].join('\t'));
   }
   return 0;
@@ -1074,10 +1077,11 @@ async function managedStorageCommand ({ config }, a) {
     const { created, access } = minted;
     // Recorded whenever a token is printed, an existing root's too: every
     // disclosure of a root token is in the platform trail.
-    await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id, created: created ? 'true' : 'false' });
+    const recorded = await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id, created: created ? 'true' : 'false' });
     if (a.json) {
-      // One JSON object on stdout, nothing else (logs and errors go to stderr).
-      process.stdout.write(JSON.stringify({ username: account.username, accountId: account.id, accessId: access.id, apiEndpoint: access.apiEndpoint, existing: !created }) + '\n');
+      // One JSON object on stdout, nothing else (logs and errors go to stderr); `recorded: false` when the
+      // platform-trail record failed after the mint (the warning is on stderr, as in the text form).
+      process.stdout.write(JSON.stringify({ username: account.username, accountId: account.id, accessId: access.id, apiEndpoint: access.apiEndpoint, existing: !created, ...(recorded ? {} : { recorded: false }) }) + '\n');
       return 0;
     }
     const rule = '='.repeat(72);
@@ -1769,9 +1773,10 @@ function printUsage (stream) {
     '  node bin/admin.js sessions revoke <userId|username>',
     '                                                refuse every administrator session opened until now,',
     '                                                and every script token the account holds minted until now',
-    '  node bin/admin.js tokens list [--json]        every script token (AdminToken) of the platform with its',
-    '                                                state on this core: id, name, holder, permissions, expiry;',
-    '                                                never a secret (none is stored); --json: one object',
+    '  node bin/admin.js tokens list [--json]        every script token (AdminToken) of the platform: id, name,',
+    '                                                holder, permissions, expiry, the row\'s state (the same on',
+    '                                                every core) and whether this core takes it now (usable here,',
+    '                                                or why not); never a secret (none is stored); --json: one object',
     '  node bin/admin.js tokens revoke <tokenId>     refuse a script token from its next request on every core',
     '                                                (the id of tokens list); recorded in the platform trail',
     '  node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]',
@@ -1868,8 +1873,9 @@ function printUsage (stream) {
     '                                                the account\'s root access (created, or the existing one);',
     '                                                its token is printed: keep the output out of shared logs;',
     '                                                --json: one object on stdout and nothing else { username,',
-    '                                                accountId, accessId, apiEndpoint, existing } (logs and',
-    '                                                errors on stderr, the same exit codes)',
+    '                                                accountId, accessId, apiEndpoint, existing }, with',
+    '                                                recorded: false when the platform-trail record failed (logs',
+    '                                                and errors on stderr, the same exit codes)',
     '  node bin/admin.js managed-storage root delete <username>',
     '                                                delete the root access and the accesses it created; the',
     '                                                managed data stays',

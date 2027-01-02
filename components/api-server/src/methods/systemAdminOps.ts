@@ -14,8 +14,6 @@ import { dnsRecordProblem, recordTypesOf, dnsWriteDiff, storeDnsRecord, removeDn
 import type { DnsPlatform, DnsRefusal } from './helpers/dnsRecords.ts';
 import { readDnsZone } from './helpers/dnsZone.ts';
 import type { ZonePlatform } from './helpers/dnsZone.ts';
-import { readAdminConfig } from 'business/src/admin/config.ts';
-import { isStepUpFresh } from 'business/src/admin/sessions.ts';
 import { activeGrants, effectivePermissions } from 'business/src/admin/roles.ts';
 import { coreContext } from 'business/src/admin/scopes.ts';
 import { readLocalPolicy } from 'business/src/admin/localPolicy.ts';
@@ -28,7 +26,7 @@ import { keyRootChangeDeclared, keyRootChangeWriteMessage, KEY_ROOT_CHANGE_WRITE
 import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { forceParam } from './helpers/platformConfigShared.ts';
 import { KEY_ROOT_UNSET_MESSAGE } from 'business/src/platformConfig/secrets.ts';
-import { holdsPlatformPermission, isKeyLike } from './helpers/ownerGate.ts';
+import { holdsPlatformPermission, isStepUpMissing } from './helpers/ownerGate.ts';
 import { APIError, factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
 import { getPlatform } from 'platform';
@@ -136,12 +134,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /** An administrator session without a recent second factor (the admin key and the setup session have none to give). */
   function stepUpMissing (subject: AdminSubject | undefined): boolean {
-    if (subject == null || isKeyLike(subject) || subject.kind === 'peer') return false;
-    // Any other kind than a session cannot prove a second factor.
-    if (subject.kind !== 'session') return true;
-    // The gate always sets the session row of a session subject: without it, refuse.
-    if (subject.session == null) return true;
-    return !isStepUpFresh(subject.session, Date.now(), readAdminConfig(config).session.stepUpMs);
+    // The shared reading (helpers/ownerGate.ts): any kind but a session, the key, the setup session and a peer call has none.
+    return isStepUpMissing(subject, config);
   }
 
   /**

@@ -732,8 +732,8 @@ if (configReader.get('hostings') != null) {
 
 // Setup and administration keys (portal.site names a configured hosted site,
 // setup.*, auth.adminAccessKeyScope, admin.session.*, admin.localPolicy,
-// admin.lockdown, portal.customCapabilities, platform.configStore): the
-// boot-time rule.
+// admin.lockdown, admin.scriptTokens.*, portal.customCapabilities,
+// platform.configStore): the boot-time rule.
 try {
   const { describeAdminConfig } = require('../components/business/src/admin/config.ts');
   const report = describeAdminConfig(configReader);

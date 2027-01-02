@@ -187,10 +187,67 @@ describe('[ADTK] script tokens', function () {
     const listed = await tokens.listTokens(db, now + 1);
     const byName = Object.fromEntries(listed.map((t) => [t.name, t.state]));
     assert.deepEqual(byName, { expired: 'expired', active: 'active', revoked: 'revoked', orphan: 'holder-without-role' });
-    assert.ok(!listed.some((t) => t.id === old.view.id), 'swept');
-    assert.equal([...db.kv.keys()].filter((k) => k.startsWith(KEYS.adminTokenPrefix)).length, 4, 'the old row deleted');
+    assert.ok(!listed.some((t) => t.id === old.view.id), 'swept by the next mint');
+    const tokenRows = () => [...db.kv.keys()].filter((k) => k.startsWith(KEYS.adminTokenPrefix));
+    assert.equal(tokenRows().length, 4, 'the old row deleted');
     for (const t of listed) assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'createdBy', 'createdOn', 'expiresAt', 'holder', 'id', 'name', 'permissions', 'revokedAt', 'revokedBy', 'state']);
     assert.ok(active.view.id && expired.view.id && orphan.view.id);
+    // A read never deletes: a row ended long ago (written by hand) stays and is listed, until a revocation sweeps.
+    const ancient = { v: 1, name: 'ancient', holder: 'adtk-holder', permissions: ['users:read'], createdAt: now - 90 * DAY, expiresAt: now - 60 * DAY, createdBy: 'adtk-owner', createdOn: 'adtk-core' };
+    db.kv.set(KEYS.adminTokenPrefix + 'f'.repeat(64), JSON.stringify(ancient));
+    const again = await tokens.listTokens(db, now + 2);
+    assert.equal(tokenRows().length, 5, 'the list deleted nothing');
+    assert.equal(again.find((t) => t.name === 'ancient').state, 'expired');
+    await tokens.revokeToken(db, active.view.id, { now: now + 3, by: 'adtk-owner' });
+    assert.equal(tokenRows().length, 4, 'the revocation swept it');
+  });
+
+  it('[ADTK9] sessions revoke with the clock tolerance: a token minted on a core 90 s ahead is refused, one minted after the tolerance is not; a new row\'s stamp has no tolerance', async () => {
+    const db = memoryStore();
+    const t0 = Date.now();
+    await withHolder(db, 'adtk-holder', 'owner', 'platform', t0 - 10 * 60 * 1000);
+    // Minted on a core whose clock is 90 s ahead, then `sessions revoke` on a core at the right time.
+    const ahead = await tokens.mintToken(db, mintOpts({ now: t0 + 90 * 1000, expiresAt: t0 + DAY }));
+    const within = await tokens.mintToken(db, mintOpts({ name: 'adtk within', now: t0 + 50 * 1000, expiresAt: t0 + DAY }));
+    await revokeSessionsOf(db, 'adtk-holder', t0 + 40 * 1000);
+    const at = t0 + 120 * 1000;
+    assert.equal((await tokens.resolveScriptToken(db, ahead.token, at, CTX)).reason, 'holder', '90 s ahead: still refused (within 40 s + 60 s)');
+    assert.equal((await tokens.resolveScriptToken(db, within.token, at, CTX)).reason, 'holder');
+    const after = await tokens.mintToken(db, mintOpts({ name: 'adtk after', now: t0 + 101 * 1000, expiresAt: t0 + DAY }));
+    assert.equal((await tokens.resolveScriptToken(db, after.token, at, CTX)).ok, true, 'minted past the tolerance');
+    const { readRoleRow } = await import('../../src/admin/roles.ts');
+    const role = await readRoleRow(db, 'adtk-holder');
+    assert.equal(role.tokensRevokedAt, t0 + 40 * 1000);
+    assert.equal(tokens.holderRecentlyRevoked(role, t0 + 99 * 1000), true);
+    assert.equal(tokens.holderRecentlyRevoked(role, t0 + 101 * 1000), false);
+    // A new row (a role given to an account that held none) stamps sessionsRevokedAt only: a token minted at once works.
+    await withHolder(db, 'adtk-new', 'auditor', 'platform', t0);
+    const fresh = await tokens.mintToken(db, mintOpts({ name: 'adtk fresh', holder: 'adtk-new', now: t0 + 1, expiresAt: t0 + DAY }));
+    assert.equal((await tokens.resolveScriptToken(db, fresh.token, t0 + 2, CTX)).ok, true);
+    assert.equal(tokens.holderRecentlyRevoked(await readRoleRow(db, 'adtk-new'), t0 + 2), false);
+  });
+
+  it('[ADTK10] the list says, per core, whether this core takes each token now and why not', async () => {
+    const db = memoryStore();
+    await withHolder(db, 'adtk-owner-h', 'owner', 'platform');
+    await withHolder(db, 'adtk-aud', 'auditor', 'core:adtk-other');
+    const now = Date.now();
+    const ok = await tokens.mintToken(db, mintOpts({ name: 'ok', holder: 'adtk-owner-h', permissions: ['users:read', 'managedStorage:read'] }));
+    await tokens.mintToken(db, mintOpts({ name: 'long', holder: 'adtk-owner-h', expiresAt: now + 60 * DAY }));
+    await tokens.mintToken(db, mintOpts({ name: 'elsewhere', holder: 'adtk-aud' }));
+    const gone = await tokens.mintToken(db, mintOpts({ name: 'gone', holder: 'adtk-owner-h' }));
+    await tokens.revokeToken(db, gone.view.id, { now, by: 'adtk-owner' });
+    const here = { ...CTX, accept: true, maxTtlMs: 45 * DAY };
+    const byName = async (ctx) => Object.fromEntries((await tokens.listTokens(db, now + 1, ctx)).map((t) => [t.name, [t.state, t.here]]));
+    assert.deepEqual(await byName(here), {
+      ok: ['active', { usable: true, reason: null, permissions: ['users:read', 'managedStorage:read'] }],
+      long: ['active', { usable: false, reason: 'ttl-cap', permissions: [] }],
+      elsewhere: ['active', { usable: false, reason: 'no-permission', permissions: [] }],
+      gone: ['revoked', { usable: false, reason: 'revoked', permissions: [] }]
+    });
+    const off = await byName({ ...here, accept: false });
+    for (const [name, [, h]] of Object.entries(off)) assert.deepEqual(h, { usable: false, reason: 'core-policy', permissions: [] }, name);
+    assert.equal((await tokens.listTokens(db, now + 1)).find((t) => t.id === ok.view.id).here, undefined, 'without a core context: no here');
   });
 
   it('[ADTK6] the mint refuses a name, a permission outside the allow-list, a past expiry; past MAX_LIVE_TOKENS live tokens, TokenLimitError', async () => {

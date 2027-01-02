@@ -27,6 +27,13 @@ Tests `[ASBK1]` to `[ASBK5]`.
   its grant from the holder's row, `admin.act` in the holder's trail).
 - Tests: `[ADTK]` (business), `[ADTG]` (the gate), `[SATK]` (HTTP, both engines: among them a valid token against
   every other route of the table, and the two-route pin), `[MGS10]` (`managed-storage --json`).
+- The records of refused tokens are bounded per process (`api-server/src/routes/tokenRefusalBudget.ts`, `[TKRB]`,
+  `[SATK11]`). `revokeSessionsOf` also stamps `tokensRevokedAt` on the role row, read by the tokens with a
+  60-second clock tolerance (a new row's `sessionsRevokedAt` keeps none); the sweep of ended rows runs at the mint
+  and the revocation, never at the list; the list and the gate judge a row with one function (`judge`,
+  `tokenHereContext`). The inline subject readings of the hardening are named helpers of `ownerGate.ts`
+  (`isLimitedToThisCore`, `mayBeRedirected`, `guardsPortalLockout`, `secondFactorShown`), the admin ops copy of
+  `isStepUpMissing` is gone, and `[ASBK8]` pins the remaining "not a session" readings.
 
 ### AES-256-GCM: the tag length is pinned on every cipher
 

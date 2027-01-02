@@ -23,7 +23,7 @@ import { heldSiteNames, heldSiteNamesMessage } from './helpers/hostedSiteNames.t
 import type { HostingsChange } from './helpers/hostingsChange.ts';
 import { closedOf, closedInFiles, joined, availableFrom } from 'business/src/admin/coreAvailability.ts';
 import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { holdsPlatformPermission, isKeyLike, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
+import { holdsPlatformPermission, guardsPortalLockout, secondFactorShown, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
   stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct, valueRefusal,
@@ -375,7 +375,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (!changes.has(key)) return null;
     const origin = subject?.requestOrigin;
     // Any subject but the admin key (bound to no origin): a new kind is guarded too.
-    if (origin == null || subject == null || subject.kind === 'key') return null;
+    if (origin == null || !guardsPortalLockout(subject)) return null;
     const candidate = changes.get(key);
     const value = candidate === undefined ? config.getLocal(configPath(key)) : candidate;
     if (isTrustedApp(parseTrustedApps(value).apps, PORTAL_APP_ID, origin)) return null;
@@ -400,9 +400,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   function secondFactorRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
     const keys = [...changes].filter(([key, value]) => value !== undefined && keyDef(key)?.adminMfa === true && !turnsOnOwnSecondFactor(subject, key))
       .map(([key]) => key);
-    if (keys.length === 0 || subject == null || isKeyLike(subject) || subject.kind === 'peer') return null;
-    // A session whose sign-in passed a second factor; any other kind has none to show.
-    if (subject.kind === 'session' && subject.session?.secondFactor === true) return null;
+    // A session whose sign-in passed a second factor, or a subject that needs none; any other kind has none to show.
+    if (keys.length === 0 || secondFactorShown(subject) !== 'missing') return null;
     return new APIError('would-lock-out',
       `With this value of "${keys.join('", "')}" administrators need a second factor on the cores that apply it, and the sign-in behind this session did not pass one: ` +
       'sign in again with your second factor (set one up in the account app first), then repeat the request.',

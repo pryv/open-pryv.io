@@ -205,25 +205,36 @@ script calls); elsewhere every token is refused, and so is a mint.
   createdBy, createdOn, revokedAt, revokedBy }, secret }` is not cached; the secret is shown once: only its SHA-256
   is stored (`admin-token/<sha256>` in the platform store), never in a log or an audit record. Refusals: 400
   `invalid-parameters-format` (name, days, an unknown parameter, a permission outside the list, with the allowed
-  names in `data.allowed`), 400 `invalid-operation` with `data.id` `script-tokens-off`, `holder-without-role` or
-  `token-limit-reached`, 403 with `data.stepUp: true`, 404 for a caller without `adminTokens:write`.
+  names in `data.allowed`), 400 `invalid-operation` with `data.id` `script-tokens-off`, `holder-without-role`,
+  `holder-recently-revoked` (the holder's sessions were revoked under a minute ago: such a token would be refused,
+  mint it a minute later) or `token-limit-reached`, 403 with `data.stepUp: true`, 404 for a caller without
+  `adminTokens:write`.
 - **List.** `GET /system/admin/tokens` (`adminTokens:read`, or the admin key, break-glass too) answers every token
-  with its `state` on this core: `active`, `expired`, `revoked`, `holder-without-role`. The id is the first 16 hex
-  characters of the hash. `node bin/admin.js tokens list [--json]` on a shell.
+  with two readings. `state` is the row's, the same on every core: `active` (neither expired nor revoked, its holder
+  holds a grant), `expired`, `revoked`, `holder-without-role` (no active grant, or its sessions were revoked with
+  `sessions revoke` after the mint while it keeps its role). `here: { usable, reason, permissions }` says whether
+  the core that answers takes it now, as its gate judges it, and with which permissions; `reason`: `core-policy`
+  (this core takes no token), `revoked`, `expired`, `holder`, `ttl-cap` (its lifetime exceeds this core's cap) or
+  `no-permission` (its holder's grants give none of its permissions here). To know where a token works, read the
+  list on each core. The id is the first 16 hex characters of the hash. The list is a read: it deletes nothing.
+  `node bin/admin.js tokens list [--json]` on a shell.
 - **Revoke.** `DELETE /system/admin/tokens/:tokenId` (`adminTokens:write` with a recent second factor, or the admin
   key, break-glass too: the incident path never needs a sign-in), idempotent (a revoked token answers 200 as it
   is); `node bin/admin.js tokens revoke <tokenId>` on a shell. A token also ends when its holder's role row is
   deleted or its last grant expires or is revoked, with `bin/admin.js sessions revoke <holder>` (a token minted
-  until then stays refused, also once the holder gets a role again), and when the holder's account is erased.
-  Expired and revoked rows are deleted 30 days after their end.
+  until then, and up to 60 seconds after for a minting core whose clock is ahead, stays refused, also once the
+  holder gets a role again), and when the holder's account is erased. The mint and the revocation delete the rows
+  expired or revoked for more than 30 days.
 - **Rotation.** No rotation in place: mint a second token with the same name and permissions, deploy it, revoke
   the first (two live tokens may share a name; their ids differ).
 - **Lifetime.** Always expiring. A core refuses a token whose lifetime (`expiresAt - createdAt`) exceeds its own
   `admin.scriptTokens.maxTtlDays`, whatever core minted it.
 - **Refusals at use.** Always 404, whatever the reason: a route that takes no token, a permission the token does
   not hold here, a holder without a grant, a core that takes none, expired, revoked, over this core's cap, a
-  request with an `Origin` header (a token is never a browser's: no CORS header is sent), setup not finished.
-  A known token refused this way is recorded (below); a value that names no token is a log line only.
+  request with an `Origin` header (a browser's cross-origin call: no CORS header is sent; no browser holds a token
+  as an ambient credential), setup not finished. A known token refused this way is recorded (below), at most once
+  a minute per token and reason in each API process, also on a core that takes no token; a value that names no
+  token is a log line only. Every refusal keeps its log line.
 - **Break-glass.** `auth.adminAccessKeyScope` does not change what a token reaches. Under break-glass the admin key
   keeps the list and the revocation of tokens, never the mint.
 - **Lockdown.** Token reads are reads: a lockdown never refuses them, and the `adminTokens` capability (the portal's
@@ -506,8 +517,9 @@ use is recorded by the method of the route it calls (both routes a token reaches
 `subject: { via: 'admin-token', userId: <holder>, tokenId, tokenName, role, scope }` (audit access `admin-token`),
 and in the holder's own trail as `admin.act` with the token id. A known token the gate refuses is recorded as
 `admin.token.refused`, with `target: { tokenId, methodId }` and `result: { status: 404, reason }` (`reason`: `route`,
-`permission`, `holder`, `core-policy`, `expired`, `revoked`, `ttl-cap`, `origin`, `setup-pending`); a value that names
-no token is a log line only. `GET /system/admin/audit?subject=admin-token` lists the acts of every token,
+`permission`, `holder`, `core-policy`, `expired`, `revoked`, `ttl-cap`, `origin`, `setup-pending`), at most once a
+minute per token and reason in each API process: the next record of the pair carries `result.suppressed`, the
+refusals left out since the previous one (their log lines stay); a value that names no token is a log line only. `GET /system/admin/audit?subject=admin-token` lists the acts of every token,
 `subject=<holder id>` those of one holder. An audit filter that lists method ids one by one adds these ids to keep
 them.
 

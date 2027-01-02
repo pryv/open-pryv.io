@@ -174,8 +174,9 @@ POST /system/admin/managed-storage/accounts/alice/root
   `invalid-operation`). `--json` (on `status` and `root create`) prints one JSON object on stdout
   and nothing else, for scripts: `status` `{ username, accountId, enabled, streams, events,
   reserved: [{ id, name, blocksRoot }] }`, `root create` `{ username, accountId, accessId,
-  apiEndpoint, existing }`; logs and errors stay on stderr, the exit codes and the record are
-  those of the text form.
+  apiEndpoint, existing }` (and `recorded: false` when the platform-trail record failed after the
+  mint, as the text form warns on stderr); logs and errors stay on stderr, the exit codes and the
+  record are those of the text form.
 - An access named `platform:root` that an account created before these names were reserved (not a
   platform access) holds the root's name: the mint then answers `invalid-operation` naming that
   access (`data.accessId`), and `managed-storage status` lists such accesses. The account holder

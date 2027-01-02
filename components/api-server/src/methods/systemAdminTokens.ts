@@ -12,7 +12,7 @@ import { TOKEN_PERMISSIONS } from 'business/src/admin/permissions.ts';
 import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { readRoleRow, hasActiveGrant } from 'business/src/admin/roles.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
-import { mintToken, listTokens, revokeToken, isTokenName, isTokenIdInput, TokenLimitError, DAY_MS, MAX_LIVE_TOKENS } from 'business/src/admin/tokens.ts';
+import { mintToken, listTokens, revokeToken, isTokenName, isTokenIdInput, holderRecentlyRevoked, tokenHereContext, TokenLimitError, DAY_MS, MAX_LIVE_TOKENS } from 'business/src/admin/tokens.ts';
 import { coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
@@ -24,13 +24,14 @@ import * as storages from 'storages';
  * themselves: business/src/admin/tokens.ts).
  *
  *   system.adminTokens.create   mint (an administrator session of a platform owner, a recent second factor)
- *   system.adminTokens.list     every token with its state on this core (not recorded)
+ *   system.adminTokens.list     every token: its row's state, and whether this core takes it now (`here`); not recorded
  *   system.adminTokens.delete   revoke (a platform owner with a recent second factor, or the admin key)
  *
  * A mint is refused, with its target recorded, when this core does not take
  * script tokens (`admin.scriptTokens.accept`), a permission is outside the
  * allow-list, the lifetime exceeds this core's cap, the holder (default: the
- * caller) holds no active grant, or the platform holds MAX_LIVE_TOKENS live
+ * caller) holds no active grant or had its sessions revoked under a minute
+ * ago (the token would be refused), or the platform holds MAX_LIVE_TOKENS live
  * tokens. The secret is answered once, never stored nor recorded.
  */
 
@@ -86,8 +87,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         return errors.invalidParametersFormat('`holderUserId` must be an account id, 1 to 128 of A-Z a-z 0-9 . _ - (GET /system/admin/roles/by-username/:username gives it).', {});
       }
       const now = Date.now();
-      if (!hasActiveGrant(await readRoleRow(store(), holder), now)) {
+      const holderRole = await readRoleRow(store(), holder);
+      if (!hasActiveGrant(holderRole, now)) {
         return invalidOperation('The holder of a script token must hold an administrator role now: grant it one first (a token gives what the holder\'s grants give, on each core).', 'holder-without-role');
+      }
+      // A token minted now would already be refused: the holder's sessions (and tokens) were revoked under a minute ago.
+      if (holderRecentlyRevoked(holderRole, now)) {
+        return invalidOperation('The holder\'s sessions and script tokens were revoked less than a minute ago (bin/admin.js sessions revoke): a token minted now would be refused too; mint it in a minute.', 'holder-recently-revoked');
       }
       let minted;
       try {
@@ -111,14 +117,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       });
       result.token = view;
       result.secret = minted.token;
-      await auditAdminAct(holder, 'admin.token.created', { tokenId: view.id, name: view.name, permissions: view.permissions, expiresAt: view.expiresAt, createdBy: view.createdBy });
+      await auditAdminAct(holder, 'admin.token.created', { tokenId: view.id, tokenName: view.name, permissions: view.permissions, expiresAt: view.expiresAt, createdBy: view.createdBy });
     }),
     inActorTrail());
 
   systemAPI.register('system.adminTokens.list',
     auditAs('subject'),
     wrap(async (_context: TokensContext, _params, result: ResultBag) => {
-      result.tokens = await listTokens(store(), Date.now());
+      result.tokens = await listTokens(store(), Date.now(), tokenHereContext(config));
       result.maxLiveTokens = MAX_LIVE_TOKENS;
     }));
 
@@ -137,7 +143,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       setAuditDetails(context, { target: { tokenId: view.id, userId: view.holder }, diff: { alreadyRevoked: done.outcome === 'already-revoked' } });
       result.token = view;
       if (done.outcome === 'revoked') {
-        await auditAdminAct(view.holder, 'admin.token.revoked', { tokenId: view.id, name: view.name, revokedBy: view.revokedBy });
+        await auditAdminAct(view.holder, 'admin.token.revoked', { tokenId: view.id, tokenName: view.name, revokedBy: view.revokedBy });
       }
     }),
     inActorTrail());

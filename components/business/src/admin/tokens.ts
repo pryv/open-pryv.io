@@ -12,6 +12,10 @@ import { TOKEN_PERMISSIONS } from './permissions.ts';
 import type { AdminPermission } from './permissions.ts';
 import { readRoleRow, hasActiveGrant, effectivePermissions } from './roles.ts';
 import type { RoleRow, PermissionContext } from './roles.ts';
+import { STEP_UP_CLOCK_SKEW_MS } from './sessions.ts';
+import { readAdminConfig } from './config.ts';
+import { coreContext } from './scopes.ts';
+import { readLocalPolicy } from './localPolicy.ts';
 
 /**
  * Script tokens: named, expiring bearer credentials for scripts
@@ -23,7 +27,8 @@ import type { RoleRow, PermissionContext } from './roles.ts';
  * the holder's grants under that core's local policy. So a token never
  * exceeds a role, a scope or a local policy, and the holder's role ending
  * (its row deleted, its last grant expired or revoked, `sessions revoke`,
- * which stamps `sessionsRevokedAt`) ends the token on every core at the next
+ * which stamps `tokensRevokedAt`: minted up to 60 s after it, the minting
+ * core's clock ahead, is refused too) ends the token on every core at the next
  * request.
  *
  * Row: platform KV `admin-token/<sha256(token)>` (listable, replicated, every
@@ -33,7 +38,7 @@ import type { RoleRow, PermissionContext } from './roles.ts';
  * is the right tool (codes.ts). No write per request (no "last used"). A
  * revocation keeps the row (so that a later use of the revoked token is
  * recorded); rows ended for more than `SWEEP_AFTER_MS` are deleted by the
- * list and mint calls.
+ * mint and the revocation (never by a read).
  *
  * The token id (lists, audit records, revocation) is the first 16 hex
  * characters of the hash; a lookup by id is a prefix read.
@@ -144,10 +149,57 @@ function isLive (row: TokenRow, now: number): boolean {
   return row.revokedAt == null && row.expiresAt > now;
 }
 
-/** Whether a holder's role row still gives a token of `row`: an active grant, and no revocation of its sessions at or after the mint. */
+/**
+ * How far the minting core's clock may be ahead of the core that revoked the
+ * holder's sessions: a token minted up to this after `tokensRevokedAt` is
+ * refused too (the tolerance of the step-up, sessions.ts).
+ */
+export const CLOCK_TOLERANCE_MS = STEP_UP_CLOCK_SKEW_MS;
+
+/**
+ * Whether a holder's role row still gives a token of `row`: an active grant;
+ * no stamp of a new row at or after the mint (`sessionsRevokedAt`: a token of
+ * a role held before stays dead once the account gets a role again); no
+ * `sessions revoke` at or after the mint, with the clock tolerance
+ * (`tokensRevokedAt`).
+ */
 function holderStands (role: RoleRow | null, row: TokenRow, now: number): role is RoleRow {
   if (role == null || !hasActiveGrant(role, now)) return false;
-  return !(role.sessionsRevokedAt != null && row.createdAt <= role.sessionsRevokedAt);
+  if (role.sessionsRevokedAt != null && row.createdAt <= role.sessionsRevokedAt) return false;
+  return !(typeof role.tokensRevokedAt === 'number' && row.createdAt <= role.tokensRevokedAt + CLOCK_TOLERANCE_MS);
+}
+
+/** Whether a token minted now for this holder would already be refused (its sessions were revoked within the tolerance). */
+export function holderRecentlyRevoked (role: RoleRow | null, now: number): boolean {
+  return typeof role?.tokensRevokedAt === 'number' && now <= role.tokensRevokedAt + CLOCK_TOLERANCE_MS;
+}
+
+/** What a core reads to judge a token: its place and local policy, its cap, whether it takes tokens at all. */
+export type TokenCoreContext = PermissionContext & { maxTtlMs: number };
+export type TokenHereContext = TokenCoreContext & { accept: boolean };
+
+/** This core's context for tokens, from its configuration (the gate, the list and the shell tool read the same). */
+export function tokenHereContext (config: { get: (key: string) => unknown }): TokenHereContext {
+  const { accept, maxTtlMs } = readAdminConfig(config).scriptTokens;
+  return { core: coreContext(config), policy: readLocalPolicy(config), maxTtlMs, accept };
+}
+
+/**
+ * A row as this core judges it now: refused with a reason, or the permissions
+ * it gives here (listed on it, in the allow-list, and given on this core by the
+ * holder's grants under this core's policy; possibly none).
+ */
+function judge (row: TokenRow, role: RoleRow | null, now: number, ctx: TokenCoreContext): { reason: TokenRefusal } | { role: RoleRow; permissions: Set<AdminPermission> } {
+  if (row.revokedAt != null) return { reason: 'revoked' };
+  if (row.expiresAt <= now) return { reason: 'expired' };
+  if (row.expiresAt - row.createdAt > ctx.maxTtlMs) return { reason: 'ttl-cap' };
+  if (!holderStands(role, row, now)) return { reason: 'holder' };
+  const given = effectivePermissions(role, now, { ...ctx, userId: row.holder }).permissions;
+  const permissions = new Set<AdminPermission>();
+  for (const p of row.permissions) {
+    if (TOKEN_PERMISSION_SET.has(p) && given.has(p as AdminPermission)) permissions.add(p as AdminPermission);
+  }
+  return { role, permissions };
 }
 
 type Stored = { hash: string; row: TokenRow | null };
@@ -217,22 +269,43 @@ export async function mintToken (db: AdminStore, opts: {
   return { token, view: viewOf(hash, row) };
 }
 
-/** Every token row with its state on this core now (read at `now`), by creation time; ended rows past the sweep delay are deleted first. */
-export async function listTokens (db: AdminStore, now: number): Promise<Array<TokenView & { state: TokenState }>> {
-  const stored = await readAll(db);
-  await sweepTokens(db, now, stored);
-  const out: Array<TokenView & { state: TokenState }> = [];
+/**
+ * Why a token is not usable on this core: it takes no token (`core-policy`),
+ * the row's own state (`revoked`, `expired`, `holder`), its lifetime exceeds
+ * this core's cap (`ttl-cap`), or its holder's grants give none of its
+ * permissions here (`no-permission`).
+ */
+export type TokenHereReason = 'core-policy' | 'revoked' | 'expired' | 'holder' | 'ttl-cap' | 'no-permission';
+export type TokenHere = { usable: boolean; reason: TokenHereReason | null; permissions: AdminPermission[] };
+export type ListedToken = TokenView & { state: TokenState; here?: TokenHere };
+
+/**
+ * Every token row, by creation time, with `state` (the row's, the same on
+ * every core: `active` = neither expired nor revoked and its holder holds a
+ * grant, no `sessions revoke` since the mint) and, with `here`, whether this
+ * core takes it now and with which permissions (as its gate judges it).
+ * Reads only: rows ended long ago are deleted by the mint and the revocation.
+ */
+export async function listTokens (db: AdminStore, now: number, here?: TokenHereContext): Promise<ListedToken[]> {
+  const out: ListedToken[] = [];
   const roles = new Map<string, RoleRow | null>();
-  for (const { hash, row } of stored) {
-    if (row == null || endOf(row) + SWEEP_AFTER_MS < now) continue;
+  for (const { hash, row } of await readAll(db)) {
+    if (row == null) continue;
+    if (!roles.has(row.holder)) roles.set(row.holder, await readHolderRole(db, row.holder));
+    const role = roles.get(row.holder) ?? null;
     let state: TokenState;
     if (row.revokedAt != null) state = 'revoked';
     else if (row.expiresAt <= now) state = 'expired';
-    else {
-      if (!roles.has(row.holder)) roles.set(row.holder, await readHolderRole(db, row.holder));
-      state = holderStands(roles.get(row.holder) ?? null, row, now) ? 'active' : 'holder-without-role';
+    else state = holderStands(role, row, now) ? 'active' : 'holder-without-role';
+    const listed: ListedToken = { ...viewOf(hash, row), state };
+    if (here != null) {
+      const judged = judge(row, role, now, here);
+      if (!here.accept) listed.here = { usable: false, reason: 'core-policy', permissions: [] };
+      else if ('reason' in judged) listed.here = { usable: false, reason: judged.reason, permissions: [] };
+      else if (judged.permissions.size === 0) listed.here = { usable: false, reason: 'no-permission', permissions: [] };
+      else listed.here = { usable: true, reason: null, permissions: [...judged.permissions] };
     }
-    out.push({ ...viewOf(hash, row), state });
+    out.push(listed);
   }
   return out.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
@@ -253,7 +326,8 @@ export type RevokeOutcome =
 /**
  * Revoke by id (16 to 64 hex characters of the hash): a compare-and-set of
  * the row that adds `revokedAt` / `revokedBy`; the row is kept. Revoking a
- * revoked token changes nothing (`already-revoked`).
+ * revoked token changes nothing (`already-revoked`). Then the rows ended for
+ * more than SWEEP_AFTER_MS are deleted (best-effort), as at a mint.
  */
 export async function revokeToken (db: AdminStore, id: string, opts: { now: number; by: string }): Promise<RevokeOutcome> {
   if (!isTokenIdInput(id)) return { outcome: 'unknown' };
@@ -271,6 +345,11 @@ export async function revokeToken (db: AdminStore, id: string, opts: { now: numb
     return { next: JSON.stringify(next), result: { outcome: 'revoked', row: next } };
   });
   if (done == null) return { outcome: 'unknown' };
+  try {
+    await sweepTokens(db, opts.now);
+  } catch {
+    // the next mint or revocation sweeps again
+  }
   return { outcome: done.result.outcome, view: viewOf(hash, done.result.row) };
 }
 
@@ -293,21 +372,15 @@ export type TokenResolution =
  * reason, or its permissions here (`ctx`: this core and its local policy,
  * `maxTtlMs`: this core's cap on a token's lifetime, whatever core minted it).
  */
-export async function resolveScriptToken (db: AdminStore, token: unknown, now: number, ctx: PermissionContext & { maxTtlMs: number }): Promise<TokenResolution | null> {
+export async function resolveScriptToken (db: AdminStore, token: unknown, now: number, ctx: TokenCoreContext): Promise<TokenResolution | null> {
   if (!isScriptTokenShape(token)) return null;
   const hash = hashScriptToken(token);
   const row = parseTokenRow(await db.getPlatformKv(KEYS.adminTokenPrefix + hash));
   if (row == null) return null;
   const known = { id: idOfHash(hash), name: row.name, holder: row.holder };
-  if (row.revokedAt != null) return { ok: false, reason: 'revoked', ...known };
-  if (row.expiresAt <= now) return { ok: false, reason: 'expired', ...known };
-  if (row.expiresAt - row.createdAt > ctx.maxTtlMs) return { ok: false, reason: 'ttl-cap', ...known };
-  const role = await readHolderRole(db, row.holder);
-  if (!holderStands(role, row, now)) return { ok: false, reason: 'holder', ...known };
-  const given = effectivePermissions(role, now, { ...ctx, userId: row.holder }).permissions;
-  const permissions = new Set<AdminPermission>();
-  for (const p of row.permissions) {
-    if (TOKEN_PERMISSION_SET.has(p) && given.has(p as AdminPermission)) permissions.add(p as AdminPermission);
-  }
-  return { ok: true, token: { ...known, role, permissions } };
+  // The row's own end first: no read of the holder's role for a token already over.
+  const role = row.revokedAt != null || row.expiresAt <= now ? null : await readHolderRole(db, row.holder);
+  const judged = judge(row, role, now, ctx);
+  if ('reason' in judged) return { ok: false, reason: judged.reason, ...known };
+  return { ok: true, token: { ...known, role: judged.role, permissions: judged.permissions } };
 }

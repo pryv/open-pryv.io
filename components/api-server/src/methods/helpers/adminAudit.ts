@@ -152,8 +152,8 @@ function attribution (kind: 'subject' | 'personal' | 'public', context: AdminAud
   }
   if (kind !== 'public' && subject != null) {
     // Each kind named: a kind this table does not know is never recorded as another one.
-    accessId = AUDIT_ACCESS_IDS[subject.kind] ?? 'admin-unknown';
-    record.via = AUDIT_VIAS[subject.kind] ?? subject.kind;
+    accessId = Object.hasOwn(AUDIT_ACCESS_IDS, subject.kind) ? AUDIT_ACCESS_IDS[subject.kind] : 'admin-unknown';
+    record.via = Object.hasOwn(AUDIT_VIAS, subject.kind) ? AUDIT_VIAS[subject.kind] : subject.kind;
     // A signed core-to-core call: the core it names (informative, the key is shared).
     if (subject.peerFrom != null) record.from = subject.peerFrom;
     if (subject.userId != null) record.userId = subject.userId;

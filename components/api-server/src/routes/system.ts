@@ -11,6 +11,7 @@ import type { AdminSubject, TokenRefusedInfo } from 'middleware/src/adminAuth.ts
 import { withInProcessMail } from '../methods/helpers/mailing.ts';
 import { clientIp } from 'middleware/src/clientIp.ts';
 import * as coreJoinBudget from './coreJoinBudget.ts';
+import { tokenRefusalBudget } from './tokenRefusalBudget.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -25,7 +26,7 @@ const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { validateMailTemplate } = require('mail/src/templateValidator.ts');
 const { effectiveTemplates } = require('mail/src/templateSet.ts');
 const { mailTemplateRules, sensitiveMailTypes } = require('business/src/emails/sensitiveTemplates.ts');
-const { holdsPlatformPermission, isStepUpMissing, isKeyLike, STEP_UP_MESSAGE } = require('../methods/helpers/ownerGate.ts');
+const { holdsPlatformPermission, isStepUpMissing, isLimitedToThisCore: subjectLimitedToThisCore, STEP_UP_MESSAGE } = require('../methods/helpers/ownerGate.ts');
 const { USERNAME_REGEXP_STR, USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } = require('../schema/helpers.ts');
 const USERNAME_RE = new RegExp(USERNAME_REGEXP_STR);
 const { adminRoute, digestOf, setAuditDetails, recordAdminAct } = require('../methods/helpers/adminAudit.ts');
@@ -76,7 +77,7 @@ function adminSubjectOf (req: PryvRequest): AdminSubject | undefined {
  * cover this core alone, and any other kind).
  */
 function isLimitedToThisCore (req: PryvRequest): boolean {
-  return !isKeyLike(adminSubjectOf(req));
+  return subjectLimitedToThisCore(adminSubjectOf(req));
 }
 
 /** The account an act changed, when it is on this core: the act is also recorded in its own trail. */
@@ -134,15 +135,20 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     },
     // A known script token refused (404 whatever the reason): recorded with
     // its id, the method id of the route it called and the reason, by its
-    // holder (never the token nor its hash).
+    // holder (never the token nor its hash); at most once per token id and
+    // reason per minute in this process, the next record counting the
+    // refusals left out (`suppressed`, tokenRefusalBudget.ts). Also on a core
+    // that takes no token (`accept: false`): a refusal is still logged there.
     onTokenRefused: async (req: PryvRequest, refusal: TokenRefusedInfo) => {
       if (req.context == null) return;
+      const { record, suppressed } = tokenRefusalBudget.take(refusal.tokenId + '/' + refusal.reason, Date.now());
+      if (!record) return;
       const methodId = matchRoute(req.method, req.path)?.methodId ?? undefined;
       const subject: AdminSubject = { kind: 'token', userId: refusal.holder, permissions: new Set(), denied: [], tokenId: refusal.tokenId, tokenName: refusal.tokenName };
       const context = Object.assign(Object.create(Object.getPrototypeOf(req.context)), req.context,
         { adminSubject: subject, access: null, auditIntegrityPayload: undefined });
       await recordAdminAct(context, 'admin.token.refused',
-        { target: { tokenId: refusal.tokenId, ...(methodId != null ? { methodId } : {}) }, result: { status: 404, reason: refusal.reason } });
+        { target: { tokenId: refusal.tokenId, ...(methodId != null ? { methodId } : {}) }, result: { status: 404, reason: refusal.reason, ...(suppressed > 0 ? { suppressed } : {}) } });
     }
   }), adminLockdown({ rule: ruleOf, config }),
   // Many /system routes answer without the API call dispatcher, which
